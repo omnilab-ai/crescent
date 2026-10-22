@@ -1,0 +1,34 @@
+# Secrets
+.env
+.env.local
+*.pem
+
+# Dependencies
+node_modules/
+
+# Builds
+dist/
+web/dev/
+server/dist/
+web/dist/
+
+# Logs / runtime
+*.log
+server.log
+web.log
+nohup.out
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Drizzle generated migrations output (push is the source of truth in phase 1)
+server/drizzle/meta/
+
+# Smoke test leftovers
+/tmp/
+
+# Runtime data (uploaded cabin backgrounds)
+server/data/

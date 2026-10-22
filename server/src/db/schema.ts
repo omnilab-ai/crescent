@@ -1,0 +1,351 @@
+import {
+  boolean,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+
+export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin"] as const;
+export type Section = (typeof SECTIONS)[number];
+
+// Sections that can appear on an activity_log row. Wider than SECTIONS (scopes)
+// because logins/logouts and cockpit-level reads have no scope row of their own.
+export const ACTIVITY_SECTIONS = [
+  "kanban",
+  "calendar",
+  "agents",
+  "vault",
+  "docs",
+  "admin",
+  "cockpit",
+] as const;
+export type ActivitySection = (typeof ACTIVITY_SECTIONS)[number];
+
+export const ACTIVITY_ACTIONS = [
+  "login",
+  "logout",
+  "create",
+  "update",
+  "move",
+  "delete",
+  "revoke",
+  "scope_change",
+  "api_call",
+] as const;
+export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
+
+export const CARD_COLUMNS = ["inbox", "backlog", "doing", "review", "done"] as const;
+export type CardColumn = (typeof CARD_COLUMNS)[number];
+
+export const EVENT_KINDS = ["event", "reminder"] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+/**
+ * Recurrence rules for calendar events, mirroring the Aura calendar model.
+ *
+ * - none: a single occurrence
+ * - daily / weekly / monthly / yearly: fixed-interval series
+ * - monthly-weekday: the Nth weekday of the month, e.g. 2nd Tuesday
+ *   (weekday 0=Sun..6=Sat, occurrence 1=first..5=fifth, -1=last)
+ */
+export const REPEAT_RULES = [
+  "none",
+  "daily",
+  "weekly",
+  "monthly",
+  "monthly-weekday",
+  "yearly",
+] as const;
+export type RepeatRule = (typeof REPEAT_RULES)[number];
+
+/**
+ * Custom field types a user can add to a board, Notion-database style.
+ *
+ * - date: "YYYY-MM-DD"
+ * - time: "HH:MM"
+ * - select / multi_select: option ids taken from field_defs.options
+ * - agent: an agent uuid
+ * - member: a free-text team-member label (e.g. a person's name)
+ */
+export const FIELD_TYPES = [
+  "date",
+  "time",
+  "select",
+  "multi_select",
+  "agent",
+  "member",
+] as const;
+export type FieldType = (typeof FIELD_TYPES)[number];
+
+export const users = pgTable("users", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const sessions = pgTable("sessions", {
+  token: text("token").primaryKey(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const agents = pgTable("agents", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  name: text("name").notNull().unique(),
+  tokenHash: text("token_hash").notNull().unique(),
+  active: boolean("active").default(true).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+});
+
+export const scopes = pgTable(
+  "scopes",
+  {
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    section: text("section").$type<Section>().notNull(),
+    canRead: boolean("can_read").default(false).notNull(),
+    canWrite: boolean("can_write").default(false).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.agentId, t.section], name: "scopes_agent_section_pk" })]
+);
+
+export const boards = pgTable("boards", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  name: text("name").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const cards = pgTable(
+  "cards",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    boardId: uuid("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    column: text("column").$type<CardColumn>().default("inbox").notNull(),
+    priority: integer("priority").default(0).notNull(),
+    assigneeAgentId: uuid("assignee_agent_id").references(() => agents.id, {
+      onDelete: "set null",
+    }),
+    dueDate: timestamp("due_date", { withTimezone: true }),
+    position: doublePrecision("position").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("cards_board_column_idx").on(t.boardId, t.column)]
+);
+
+/**
+ * User-defined fields for a board ("columns" in the Notion sense). `options`
+ * holds the choice list for select/multi_select; the other types leave it [].
+ */
+export const fieldDefs = pgTable("field_defs", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  boardId: uuid("board_id")
+    .notNull()
+    .references(() => boards.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  type: text("type").$type<FieldType>().notNull(),
+  options: jsonb("options")
+    .$type<{ id: string; label: string }[]>()
+    .default(sql`'[]'::jsonb`)
+    .notNull(),
+  position: doublePrecision("position").default(0).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
+ * Per-card values for the fields above. The value shape depends on the field
+ * type (see FieldType) but is stored as raw jsonb, so new field types need no
+ * migration. Deleting a field definition cascades its values away.
+ */
+export const cardFieldValues = pgTable(
+  "card_field_values",
+  {
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => cards.id, { onDelete: "cascade" }),
+    fieldId: uuid("field_id")
+      .notNull()
+      .references(() => fieldDefs.id, { onDelete: "cascade" }),
+    value: jsonb("value").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.cardId, t.fieldId], name: "card_field_values_pk" })]
+);
+
+/**
+ * Tabs over the same board: every view is a saved board configuration (which
+ * column to group by, how to sort). The cards are shared, the view config is
+ * not — same idea as a Notion database with several views.
+ */
+export const boardViews = pgTable("board_views", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  boardId: uuid("board_id")
+    .notNull()
+    .references(() => boards.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  viewType: text("view_type").$type<"kanban" | "table">().default("kanban").notNull(),
+  config: jsonb("config")
+    .$type<{
+      column?: string;
+      sort?: "position" | "priority" | "due" | "created";
+    }>()
+    .default(sql`'{}'::jsonb`)
+    .notNull(),
+  position: doublePrecision("position").default(0).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const events = pgTable("events", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  title: text("title").notNull(),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  kind: text("kind").$type<EventKind>().default("event").notNull(),
+  notes: text("notes"),
+  /**
+   * Separate end instant. Null means the event is open-ended (or all-day,
+   * where the day itself carries the meaning).
+   */
+  endsAt: timestamp("ends_at", { withTimezone: true }),
+  allDay: boolean("all_day").default(false).notNull(),
+  /**
+   * Recurrence rule for the series. Rows are stored raw: the API never
+   * expands occurrences server-side, the client does that from the rule
+   * plus `excludedDates`.
+   */
+  repeat: text("repeat").$type<RepeatRule>().default("none").notNull(),
+  /** 0=Sun..6=Sat. Used by monthly-weekday (and available for weekly). */
+  repeatWeekday: integer("repeat_weekday"),
+  /** 1=first..5=fifth, -1=last. Used by monthly-weekday. */
+  repeatOccurrence: integer("repeat_occurrence"),
+  /** End of the series (inclusive). Null = series never ends. */
+  repeatUntil: timestamp("repeat_until", { withTimezone: true }),
+  /** Instance exceptions: "YYYY-MM-DD" dates skipped in the series. */
+  excludedDates: jsonb("excluded_dates")
+    .$type<string[]>()
+    .default(sql`'[]'::jsonb`)
+    .notNull(),
+  /** UI accent colour (hex). */
+  color: text("color"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
+ * Append-only activity trail behind the Cockpit heatmap.
+ *
+ * actor_type decides which FK is set ('user' rows carry user_id, 'agent' rows
+ * carry agent_id); both FKs are nullable so a hard-deleted actor never blocks a
+ * write. FKs are ON DELETE SET NULL: the audit row survives, the aggregate
+ * endpoint simply omits rows whose actor no longer exists.
+ */
+export const activityLog = pgTable(
+  "activity_log",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    actorType: text("actor_type").$type<"user" | "agent">().notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "set null" }),
+    section: text("section").$type<ActivitySection>().notNull(),
+    action: text("action").$type<ActivityAction>().notNull(),
+    detail: text("detail"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("activity_log_created_at_idx").on(t.createdAt)]
+);
+
+/**
+ * Per-user UI preferences. One row per user (user_id is the primary key), so
+ * "unique user_id" and "at most one row" are the same guarantee. `prefs` is a
+ * jsonb bag so later phases can add keys without a migration.
+ */
+export const userPrefs = pgTable("user_prefs", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  prefs: jsonb("prefs")
+    .$type<UserPrefs>()
+    .default(sql`'{}'::jsonb`)
+    .notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
+ * Notion-style nested pages for the Workspace section. The tree is implicit in
+ * parentId; blocks live as jsonb on the page row (client rewrites the whole
+ * content array on save). Single-user installs have no workspaces table — the
+ * tree is user-global. Self-reference cascades: deleting a parent deletes the
+ * subtree.
+ */
+export const pages = pgTable("pages", {
+  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+  parentId: uuid("parent_id").references((): AnyPgColumn => pages.id, {
+    onDelete: "cascade",
+  }),
+  title: text("title").notNull().default("Untitled"),
+  icon: text("icon"),
+  content: jsonb("content")
+    .$type<unknown[]>()
+    .default(sql`'[]'::jsonb`)
+    .notNull(),
+  position: doublePrecision("position").default(0).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+export type UserPrefs = {
+  /** URL served by GET /api/user/background-image, or null for the default texture. */
+  backgroundImage?: string | null;
+};
+
+/**
+ * Sealed credentials (Vault). `passwordSealed` is an AES-256-GCM blob
+ * ("iv.tag.ct" base64 parts) — the raw key is derived from VAULT_SECRET and
+ * never stored; plaintext only ever leaves through the reveal route.
+ */
+export const vaultItems = pgTable(
+  "vault_items",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    ownerId: uuid("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    username: text("username"),
+    url: text("url"),
+    notes: text("notes"),
+    passwordSealed: text("password_sealed").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("vault_items_owner_idx").on(t.ownerId)]
+);
+
+export type User = typeof users.$inferSelect;
+export type Agent = typeof agents.$inferSelect;
+export type Scope = typeof scopes.$inferSelect;
+export type Board = typeof boards.$inferSelect;
+export type Card = typeof cards.$inferSelect;
+export type FieldDef = typeof fieldDefs.$inferSelect;
+export type CardFieldValue = typeof cardFieldValues.$inferSelect;
+export type BoardView = typeof boardViews.$inferSelect;
+export type CalendarEvent = typeof events.$inferSelect;
+export type Event = typeof events.$inferSelect;
+export type ActivityRow = typeof activityLog.$inferSelect;
+export type Page = typeof pages.$inferSelect;
+export type UserPrefsRow = typeof userPrefs.$inferSelect;

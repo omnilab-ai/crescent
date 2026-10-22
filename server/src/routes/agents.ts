@@ -1,0 +1,283 @@
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { z } from "zod";
+import { eq } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { agents, scopes } from "../db/schema.js";
+import { SECTIONS, type Section } from "../db/schema.js";
+import { generateAgentToken, sha256Hex } from "../lib/crypto.js";
+import { requireUserSession } from "../middleware/session.js";
+import { logActivity } from "../lib/activity.js";
+import type { AppEnv } from "../lib/types.js";
+
+const scopeEntrySchema = z.object({
+  section: z.enum(SECTIONS),
+  canRead: z.boolean().default(false),
+  canWrite: z.boolean().default(false),
+});
+
+const createAgentSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  scopes: z.array(scopeEntrySchema).optional(),
+});
+
+const putScopesSchema = z.object({
+  scopes: z.array(scopeEntrySchema).min(1).max(SECTIONS.length),
+});
+
+type ScopeRow = { section: Section; canRead: boolean; canWrite: boolean };
+
+/** Public shape of an agent. Never includes token_hash. */
+function publicAgent(agent: {
+  id: string;
+  name: string;
+  active: boolean;
+  createdAt: Date;
+  lastSeenAt: Date | null;
+}) {
+  return {
+    id: agent.id,
+    name: agent.name,
+    active: agent.active,
+    createdAt: agent.createdAt,
+    lastSeenAt: agent.lastSeenAt,
+  };
+}
+
+function fullScopeList(rows: ScopeRow[]): ScopeRow[] {
+  const bySection = new Map(rows.map((r) => [r.section, r]));
+  return SECTIONS.map(
+    (section) =>
+      bySection.get(section) ?? { section, canRead: false, canWrite: false }
+  );
+}
+
+export const agentAdminRoutes = new Hono<AppEnv>();
+agentAdminRoutes.use("*", requireUserSession);
+
+/** Activity rows for human agent-admin actions (create / revoke / delete / scope_change). */
+function logAgentAction(
+  c: Context<AppEnv>,
+  action: "create" | "revoke" | "delete" | "scope_change",
+  detail: string
+): void {
+  const user = c.get("user");
+  if (!user) return;
+  logActivity({ actorType: "user", userId: user.id, section: "agents", action, detail });
+}
+
+agentAdminRoutes.get("/agents", async (c) => {
+  const agentRows = await db.select().from(agents).orderBy(agents.createdAt);
+  const scopeRows = await db.select().from(scopes);
+  const byAgent = new Map<string, ScopeRow[]>();
+  for (const s of scopeRows) {
+    const list = byAgent.get(s.agentId) ?? [];
+    list.push({ section: s.section, canRead: s.canRead, canWrite: s.canWrite });
+    byAgent.set(s.agentId, list);
+  }
+  return c.json({
+    agents: agentRows.map((a) => ({
+      ...publicAgent(a),
+      scopes: fullScopeList(byAgent.get(a.id) ?? []),
+    })),
+  });
+});
+
+agentAdminRoutes.post("/agents", async (c) => {
+  const parsed = createAgentSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json(
+      { error: "invalid_body", message: "Invalid agent payload.", issues: parsed.error.issues },
+      400
+    );
+  }
+  const { name, scopes: requested } = parsed.data;
+
+  const token = generateAgentToken();
+  const tokenHash = sha256Hex(token);
+
+  try {
+    const [agent] = await db
+      .insert(agents)
+      .values({ name, tokenHash })
+      .returning({
+        id: agents.id,
+        name: agents.name,
+        active: agents.active,
+        createdAt: agents.createdAt,
+        lastSeenAt: agents.lastSeenAt,
+      });
+
+    if (requested?.length) {
+      await db.insert(scopes).values(
+        requested.map((s) => ({
+          agentId: agent.id,
+          section: s.section,
+          canRead: s.canRead,
+          canWrite: s.canWrite,
+        }))
+      );
+    }
+
+    const scopeRows = await db.select().from(scopes).where(eq(scopes.agentId, agent.id));
+
+    logAgentAction(c, "create", `agent "${agent.name}"`);
+
+    return c.json(
+      {
+        agent: {
+          ...publicAgent(agent),
+          scopes: fullScopeList(
+            scopeRows.map((s) => ({
+              section: s.section,
+              canRead: s.canRead,
+              canWrite: s.canWrite,
+            }))
+          ),
+        },
+        token,
+        warning:
+          "Store this token now — it is shown only once and cannot be recovered. The server keeps only a SHA-256 hash.",
+      },
+      201
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("agents_name_unique") || message.includes("duplicate key")) {
+      return c.json(
+        { error: "name_taken", message: `An agent named "${name}" already exists.` },
+        409
+      );
+    }
+    throw err;
+  }
+});
+
+// Two modes, one route:
+//   DELETE /agents/:id            -> SOFT revoke: `active = false`. The row stays
+//     for audit/assignee history; the token stops authenticating immediately
+//     (middleware returns 403 agent_revoked).
+//   DELETE /agents/:id?purge=true -> HARD delete of the row. Scope rows cascade;
+//     card assignees and activity rows fall back to SET NULL, so the audit trail
+//     survives while the agent itself disappears (and stops showing up in the
+//     heatmap / status widgets).
+agentAdminRoutes.delete("/agents/:id", async (c) => {
+  const id = c.req.param("id");
+  const purge = c.req.query("purge") === "true";
+
+  if (purge) {
+    // Fetch first so the activity row can name the agent that is being purged.
+    const [existing] = await db
+      .select({
+        id: agents.id,
+        name: agents.name,
+        active: agents.active,
+        createdAt: agents.createdAt,
+        lastSeenAt: agents.lastSeenAt,
+      })
+      .from(agents)
+      .where(eq(agents.id, id));
+    if (!existing) {
+      return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+    }
+
+    const deleted = await db
+      .delete(agents)
+      .where(eq(agents.id, id))
+      .returning({ id: agents.id });
+    if (deleted.length === 0) {
+      return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+    }
+
+    logAgentAction(c, "delete", `agent "${existing.name}" purged`);
+    return c.json({ agent: publicAgent(existing), deleted: true, purged: true });
+  }
+
+  const [updated] = await db
+    .update(agents)
+    .set({ active: false })
+    .where(eq(agents.id, id))
+    .returning({
+      id: agents.id,
+      name: agents.name,
+      active: agents.active,
+      createdAt: agents.createdAt,
+      lastSeenAt: agents.lastSeenAt,
+    });
+  if (!updated) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+  logAgentAction(c, "revoke", `agent "${updated.name}"`);
+  return c.json({ agent: publicAgent(updated), revoked: true });
+});
+
+agentAdminRoutes.get("/agents/:id/scopes", async (c) => {
+  const id = c.req.param("id");
+  const [agent] = await db.select({ id: agents.id }).from(agents).where(eq(agents.id, id));
+  if (!agent) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+  const scopeRows = await db.select().from(scopes).where(eq(scopes.agentId, id));
+  return c.json({
+    scopes: fullScopeList(
+      scopeRows.map((s) => ({
+        section: s.section,
+        canRead: s.canRead,
+        canWrite: s.canWrite,
+      }))
+    ),
+  });
+});
+
+agentAdminRoutes.put("/agents/:id/scopes", async (c) => {
+  const id = c.req.param("id");
+  const parsed = putScopesSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json(
+      { error: "invalid_body", message: "Invalid scopes payload.", issues: parsed.error.issues },
+      400
+    );
+  }
+
+  const [agent] = await db
+    .select({ id: agents.id, name: agents.name })
+    .from(agents)
+    .where(eq(agents.id, id));
+  if (!agent) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+
+  // Replace the full scope set (single source of truth per agent).
+  await db.delete(scopes).where(eq(scopes.agentId, id));
+  const merged = new Map<Section, { canRead: boolean; canWrite: boolean }>();
+  for (const s of parsed.data.scopes) {
+    merged.set(s.section, { canRead: s.canRead, canWrite: s.canWrite });
+  }
+  if (merged.size) {
+    await db.insert(scopes).values(
+      [...merged.entries()].map(([section, flags]) => ({
+        agentId: id,
+        section,
+        canRead: flags.canRead,
+        canWrite: flags.canWrite,
+      }))
+    );
+  }
+
+  const summary = SECTIONS.map((section) => {
+    const flags = merged.get(section);
+    const mode = !flags ? "-" : flags.canWrite ? "rw" : flags.canRead ? "r" : "-";
+    return `${section}:${mode}`;
+  }).join(" ");
+  logAgentAction(c, "scope_change", `agent "${agent.name}" ${summary}`);
+
+  return c.json({
+    scopes: fullScopeList(
+      [...merged.entries()].map(([section, flags]) => ({
+        section,
+        canRead: flags.canRead,
+        canWrite: flags.canWrite,
+      }))
+    ),
+  });
+});

@@ -1,0 +1,91 @@
+export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin"] as const;
+export type Section = (typeof SECTIONS)[number];
+
+export const CARD_COLUMNS = ["inbox", "backlog", "doing", "review", "done"] as const;
+export type CardColumn = (typeof CARD_COLUMNS)[number];
+
+export type User = { id: string; email: string; createdAt: string };
+
+export type ScopeFlags = { section: Section; canRead: boolean; canWrite: boolean };
+
+export type Agent = {
+  id: string;
+  name: string;
+  active: boolean;
+  createdAt: string;
+  lastSeenAt: string | null;
+  scopes: ScopeFlags[];
+};
+
+export type Board = {
+  id: string;
+  name: string;
+  createdAt: string;
+  cardCount: number;
+};
+
+export type Card = {
+  id: string;
+  boardId: string;
+  title: string;
+  description: string | null;
+  column: CardColumn;
+  priority: number;
+  assigneeAgentId: string | null;
+  assigneeName: string | null;
+  dueDate: string | null;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ScopeMode = "none" | "read" | "write";
+
+export type CockpitKanbanItem = {
+  id: string;
+  title: string;
+  column: CardColumn;
+  priority: number;
+  due_date: string | null;
+  assignee_agent_id: string | null;
+};
+
+export type CockpitEvent = {
+  id: string;
+  title: string;
+  starts_at: string;
+  kind: "event" | "reminder";
+};
+
+export type CockpitData = {
+  now: string;
+  pending_tasks: number;
+  background_image: string | null;
+  kanban_items: CockpitKanbanItem[];
+  upcoming_events: CockpitEvent[];
+};
+
+export type ActivityActor = {
+  type: "user" | "agent";
+  id: string;
+  label: string;
+  total: number;
+  per_day: Record<string, number>;
+};
+
+export type ActivityData = {
+  days: number;
+  since: string;
+  actors: ActivityActor[];
+};
+
+export type VaultItem = {
+  id: string;
+  title: string;
+  username: string | null;
+  url: string | null;
+  notes: string | null;
+  hasPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+};

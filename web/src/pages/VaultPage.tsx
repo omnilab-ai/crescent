@@ -1,0 +1,716 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api/client";
+import type { VaultItem } from "../types";
+
+/* ---------------------------------------------------------------------------
+   Crescent Vault — sealed credentials.
+
+   Frost rebuild: the toolbar and form sheet reuse the .fc-page contract; each
+   credential is an "Ice shelf telemetry" widget — a faceted glacier card with
+   HUD chips, a hairline crease set, and a sealed password strip at the foot.
+   ------------------------------------------------------------------------- */
+
+const VAULT_CSS = `
+/* ------------------------------------------------------------------ page */
+.vt-page { width: 100%; max-width: 1080px; margin: 0 auto; font-size: 13px; }
+.vt-page .fc-head { align-items: center; }
+.vt-page .fc-body { display: flex; flex-direction: column; gap: 16px; }
+.vt-count {
+  margin-left: auto;
+  font-family: var(--frost-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--frost-ink-2);
+  background: var(--frost-glass);
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  padding: 4px 10px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.72), var(--frost-shadow);
+}
+
+/* ------------------------------------------------------------- toolbar */
+.vt-toolbar { display: flex; align-items: center; gap: 10px; }
+.vt-toolbar .vt-add {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  border: 1px solid rgba(2, 132, 199, 0.55);
+  color: #ffffff;
+  font-weight: 600;
+  border-radius: 10px;
+  min-height: 36px;
+  padding: 8px 15px;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: var(--frost-glow);
+  transition: box-shadow .2s ease, background .2s ease, border-color .2s ease;
+}
+.vt-toolbar .vt-add:hover {
+  background: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
+  border-color: rgba(2, 132, 199, 0.72);
+  box-shadow: rgba(14, 165, 233, 0.42) 0 8px 20px -8px;
+}
+.vt-toolbar .vt-add:focus-visible,
+.vt-page .btn:focus-visible,
+.vt-btn:focus-visible { outline: 2px solid #0ea5e9; outline-offset: 2px; }
+
+/* ------------------------------------------------------------ form sheet */
+.vt-sheet { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.vt-sheet-title { font-size: 13px; font-weight: 600; color: var(--frost-ink); }
+.vt-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.vt-field { display: flex; flex-direction: column; gap: 5px; }
+.vt-field.vt-span2 { grid-column: 1 / -1; }
+.vt-field label {
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+.vt-field input, .vt-field textarea {
+  font: inherit;
+  color: var(--frost-ink);
+  background: rgba(255,255,255,0.8);
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius-sm);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.vt-field textarea { min-height: 64px; resize: vertical; font-family: var(--frost-mono); font-size: 12px; }
+.vt-pwrow { display: flex; align-items: center; gap: 8px; }
+.vt-pwrow input { flex: 1; min-width: 0; }
+.vt-gen {
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--frost-ice-deep);
+  background: var(--frost-ice-wash);
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius-sm);
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.vt-gen:hover { background: var(--frost-ice-wash-2); }
+.vt-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ------------------------------------------------------------- cards grid */
+.vt-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
+
+/* ------------------------------------------------- ice shelf telemetry card */
+.vt-card {
+  position: relative;
+  overflow: hidden;
+  min-height: 148px;
+  border-radius: var(--frost-radius);
+  border: 1px solid var(--frost-hair);
+  background: linear-gradient(170deg, #f4fbff 0%, #e4f4fd 38%, #cfeaf9 66%, #b6dcf1 100%);
+  box-shadow: var(--frost-shadow);
+  transition: transform .18s ease, box-shadow .18s ease;
+  display: flex;
+  flex-direction: column;
+}
+.vt-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--frost-shadow-lift), var(--frost-glow);
+}
+.vt-facet { position: absolute; inset: 0; pointer-events: none; }
+.vt-facet::before {
+  content: "";
+  position: absolute; inset: 0;
+  background: linear-gradient(115deg, rgba(255,255,255,.75) 0 18%, transparent 18% 42%, rgba(255,255,255,.42) 42% 58%, transparent 58%);
+}
+.vt-facet::after {
+  content: "";
+  position: absolute; inset: 0;
+  background: linear-gradient(25deg, rgba(255,255,255,.6) 0 14%, transparent 14% 52%, rgba(255,255,255,.35) 52% 70%, transparent 70%);
+}
+.vt-crease {
+  position: absolute; top: 0; bottom: 0; width: 1px;
+  background: linear-gradient(180deg, transparent, rgba(255,255,255,.9), transparent);
+}
+.vt-shade {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(120deg, rgba(255,255,255,.45), transparent 40%, rgba(3,105,161,.08));
+}
+
+/* HUD chips (top-left) */
+.vt-hud {
+  position: absolute; top: 10px; left: 10px; z-index: 2;
+  display: flex; flex-direction: column; gap: 4px; align-items: flex-start;
+}
+.vt-chip {
+  display: inline-flex; align-items: baseline; gap: 5px;
+  background: rgba(255,255,255,.86);
+  border: 1px solid rgba(255,255,255,0.95);
+  border-radius: 3px;
+  padding: 3px 8px;
+  box-shadow: 0 2px 6px -3px rgba(15,23,42,0.28);
+  max-width: 210px;
+}
+.vt-chip .k {
+  font-family: var(--frost-mono);
+  font-size: 8.5px; letter-spacing: 0.12em; color: #5b7e96;
+}
+.vt-chip .v {
+  font-family: var(--frost-mono);
+  font-size: 10.5px; color: #123449;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Title block (top-right) */
+.vt-title {
+  position: absolute; top: 10px; right: 12px; z-index: 2;
+  text-align: right; max-width: 55%;
+  display: flex; flex-direction: column; gap: 3px; align-items: flex-end;
+}
+.vt-title b { font-size: 15px; font-weight: 700; color: #123449; line-height: 1.2; }
+.vt-title span {
+  font-family: var(--frost-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #4d7791;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  display: block; max-width: 100%;
+}
+
+/* Bottom password strip */
+.vt-passrow {
+  margin-top: auto;
+  margin-left: 12px; margin-right: 12px; margin-bottom: 12px;
+  padding: 8px 10px;
+  display: flex; align-items: center; gap: 8px;
+  background: rgba(255,255,255,.72);
+  border: 1px solid var(--frost-hair-soft);
+  border-radius: var(--frost-radius-sm);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.6);
+  position: relative; z-index: 2;
+}
+.vt-pass {
+  flex: 1; min-width: 0;
+  font-family: var(--frost-mono);
+  font-size: 11.5px; color: var(--frost-ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vt-btn {
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--frost-ink-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vt-btn:hover { color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
+.vt-btn.vt-revealed { color: var(--frost-teal); }
+.vt-btn.vt-copied { color: var(--frost-teal); }
+.vt-btn.vt-confirm {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+.vt-passrow .vt-right { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+
+/* Edit sheet inside a card */
+.vt-edit { position: relative; z-index: 2; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+
+/* ------------------------------------------------------------ empty state */
+.vt-empty {
+  padding: 42px 24px;
+  text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.vt-empty h2 { font-size: 14.5px; font-weight: 600; color: var(--frost-ink); }
+.vt-empty p { font-size: 12.5px; color: var(--frost-ink-2); max-width: 420px; margin: 0; }
+
+/* --------------------------------------------------------------- mobile */
+@media (max-width: 720px) {
+  .vt-cards { grid-template-columns: 1fr; }
+  .vt-grid2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .vt-page { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+}
+`;
+
+const PASS_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+
+const GEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&*+?=";
+
+function generatePassword(): string {
+  const length = 16 + Math.floor(Math.random() * 5); // 16..20
+  const bytes = new Uint32Array(length);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < length; i++) out += GEN_ALPHABET[bytes[i] % GEN_ALPHABET.length];
+  return out;
+}
+
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "--";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+type Draft = {
+  title: string;
+  url: string;
+  username: string;
+  password: string;
+  notes: string;
+};
+
+const EMPTY_DRAFT: Draft = { title: "", url: "", username: "", password: "", notes: "" };
+
+export function VaultPage() {
+  const [items, setItems] = useState<VaultItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const confirmTimer = useRef<number | null>(null);
+  const copyTimer = useRef<number | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<{ items: VaultItem[] }>("/api/user/vault");
+      setItems(data.items);
+      setError(null);
+    } catch {
+      setError("Could not load the vault. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+    };
+  }, [load]);
+
+  const draftValid = useMemo(() => draft.title.trim().length > 0, [draft.title]);
+
+  async function createItem() {
+    if (!draftValid || saving) return;
+    setSaving(true);
+    try {
+      const body: Record<string, string> = { title: draft.title.trim() };
+      if (draft.username) body.username = draft.username;
+      if (draft.url) body.url = draft.url;
+      if (draft.notes) body.notes = draft.notes;
+      if (draft.password) body.password = draft.password;
+      await api<{ item: VaultItem }>("/api/user/vault", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      setDraft(EMPTY_DRAFT);
+      setSheetOpen(false);
+      await load();
+    } catch {
+      setError("Could not seal that credential. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function startEdit(item: VaultItem) {
+    setEditingId(item.id);
+    setEditDraft({
+      title: item.title,
+      url: item.url ?? "",
+      username: item.username ?? "",
+      password: "",
+      notes: item.notes ?? "",
+    });
+    // leave any revealed password visible while editing metadata
+  }
+
+  async function saveEdit() {
+    if (!editingId || saving) return;
+    setSaving(true);
+    try {
+      const body: Record<string, string> = { title: editDraft.title.trim() };
+      if (editDraft.username) body.username = editDraft.username;
+      if (editDraft.url) body.url = editDraft.url;
+      if (editDraft.notes) body.notes = editDraft.notes;
+      if (editDraft.password) body.password = editDraft.password; // blank = unchanged
+      await api<{ item: VaultItem }>(`/api/user/vault/${editingId}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+      setEditingId(null);
+      setEditDraft(EMPTY_DRAFT);
+      await load();
+    } catch {
+      setError("Could not update that credential. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reveal(item: VaultItem) {
+    if (revealed[item.id]) {
+      // already revealed
+      return;
+    }
+    try {
+      const data = await api<{ password: string }>(`/api/user/vault/${item.id}/reveal`, {
+        method: "POST",
+      });
+      setRevealed((prev) => ({ ...prev, [item.id]: data.password }));
+    } catch {
+      setError("Could not unseal that password.");
+    }
+  }
+
+  async function copy(item: VaultItem) {
+    try {
+      let value = revealed[item.id];
+      if (!value) {
+        const data = await api<{ password: string }>(`/api/user/vault/${item.id}/reveal`, {
+          method: "POST",
+        });
+        value = data.password;
+        setRevealed((prev) => ({ ...prev, [item.id]: value }));
+      }
+      await navigator.clipboard.writeText(value);
+      setCopiedId(item.id);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopiedId(null), 1200);
+    } catch {
+      setError("Could not copy the password.");
+    }
+  }
+
+  function requestDelete(item: VaultItem) {
+    if (confirmId !== item.id) {
+      setConfirmId(item.id);
+      if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
+      confirmTimer.current = window.setTimeout(() => setConfirmId(null), 4000);
+      return;
+    }
+    // second click inside the 4s window — fire the actual delete
+    if (confirmTimer.current) window.clearTimeout(confirmTimer.current);
+    setConfirmId(null);
+    void (async () => {
+      try {
+        await api(`/api/user/vault/${item.id}`, { method: "DELETE" });
+        setItems((prev) => prev.filter((it) => it.id !== item.id));
+      } catch {
+        setError("Could not delete that credential.");
+      }
+    })();
+  }
+
+  return (
+    <div className="fc-page vt-page">
+      <style>{VAULT_CSS}</style>
+
+      <div className="fc-head">
+        <h1 className="fc-title">
+          Vault{" "}
+          <span className="fc-subtitle">
+            Sealed credentials
+          </span>
+        </h1>
+        <span className="vt-count">{items.length} sealed</span>
+      </div>
+
+      <div className="fc-body">
+        <div className="vt-toolbar">
+          <button
+            type="button"
+            className="vt-add"
+            onClick={() => {
+              setDraft(EMPTY_DRAFT);
+              setSheetOpen((open) => !open);
+            }}
+          >
+            Add credential
+          </button>
+          {error && <span style={{ color: "#b91c1c", fontSize: 12 }}>{error}</span>}
+        </div>
+
+        {sheetOpen && (
+          <div className="fc-panel vt-sheet">
+            <div className="vt-sheet-title">Seal a new credential</div>
+            <div className="vt-grid2">
+              <div className="vt-field">
+                <label htmlFor="vt-new-title">Title</label>
+                <input
+                  id="vt-new-title"
+                  value={draft.title}
+                  onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                  placeholder="Mail server, side project..."
+                />
+              </div>
+              <div className="vt-field">
+                <label htmlFor="vt-new-url">URL</label>
+                <input
+                  id="vt-new-url"
+                  value={draft.url}
+                  onChange={(e) => setDraft({ ...draft, url: e.target.value })}
+                  placeholder="https://..."
+                />
+              </div>
+              <div className="vt-field">
+                <label htmlFor="vt-new-user">Username</label>
+                <input
+                  id="vt-new-user"
+                  value={draft.username}
+                  onChange={(e) => setDraft({ ...draft, username: e.target.value })}
+                  autoComplete="off"
+                />
+              </div>
+              <div className="vt-field">
+                <label htmlFor="vt-new-pw">Password</label>
+                <div className="vt-pwrow">
+                  <input
+                    id="vt-new-pw"
+                    type="text"
+                    value={draft.password}
+                    onChange={(e) => setDraft({ ...draft, password: e.target.value })}
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    className="vt-gen"
+                    onClick={() => setDraft({ ...draft, password: generatePassword() })}
+                  >
+                    Generate
+                  </button>
+                </div>
+              </div>
+              <div className="vt-field vt-span2">
+                <label htmlFor="vt-new-notes">Notes</label>
+                <textarea
+                  id="vt-new-notes"
+                  value={draft.notes}
+                  onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="vt-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setSheetOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!draftValid || saving}
+                onClick={createItem}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="fc-panel vt-empty">
+            <h2>Loading...</h2>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="fc-panel vt-empty">
+            <h2>No credentials sealed yet</h2>
+            <p>Everything you save here is AES-256-GCM encrypted on the server.</p>
+            <button
+              type="button"
+              className="vt-add"
+              onClick={() => {
+                setDraft(EMPTY_DRAFT);
+                setSheetOpen(true);
+              }}
+            >
+              Add credential
+            </button>
+          </div>
+        ) : (
+          <div className="vt-cards">
+            {items.map((item) => {
+              if (editingId === item.id) {
+                return (
+                  <div key={item.id} className="vt-card">
+                    <div className="vt-facet">
+                      <span className="vt-crease" style={{ left: "24%", transform: "rotate(9deg)" }} />
+                      <span className="vt-crease" style={{ left: "52%", transform: "rotate(-7deg)" }} />
+                      <span className="vt-crease" style={{ left: "78%", transform: "rotate(14deg)" }} />
+                      <div className="vt-shade" />
+                    </div>
+                    <div className="vt-edit">
+                      <div className="vt-grid2">
+                        <div className="vt-field">
+                          <label htmlFor={`vt-e-title-${item.id}`}>Title</label>
+                          <input
+                            id={`vt-e-title-${item.id}`}
+                            value={editDraft.title}
+                            onChange={(e) => setEditDraft({ ...editDraft, title: e.target.value })}
+                          />
+                        </div>
+                        <div className="vt-field">
+                          <label htmlFor={`vt-e-url-${item.id}`}>URL</label>
+                          <input
+                            id={`vt-e-url-${item.id}`}
+                            value={editDraft.url}
+                            onChange={(e) => setEditDraft({ ...editDraft, url: e.target.value })}
+                          />
+                        </div>
+                        <div className="vt-field">
+                          <label htmlFor={`vt-e-user-${item.id}`}>Username</label>
+                          <input
+                            id={`vt-e-user-${item.id}`}
+                            value={editDraft.username}
+                            onChange={(e) => setEditDraft({ ...editDraft, username: e.target.value })}
+                            autoComplete="off"
+                          />
+                        </div>
+                        <div className="vt-field">
+                          <label htmlFor={`vt-e-pw-${item.id}`}>Password</label>
+                          <div className="vt-pwrow">
+                            <input
+                              id={`vt-e-pw-${item.id}`}
+                              type="text"
+                              value={editDraft.password}
+                              placeholder="unchanged"
+                              onChange={(e) =>
+                                setEditDraft({ ...editDraft, password: e.target.value })
+                              }
+                              autoComplete="new-password"
+                            />
+                            <button
+                              type="button"
+                              className="vt-gen"
+                              onClick={() =>
+                                setEditDraft({ ...editDraft, password: generatePassword() })
+                              }
+                            >
+                              Generate
+                            </button>
+                          </div>
+                        </div>
+                        <div className="vt-field vt-span2">
+                          <label htmlFor={`vt-e-notes-${item.id}`}>Notes</label>
+                          <textarea
+                            id={`vt-e-notes-${item.id}`}
+                            value={editDraft.notes}
+                            onChange={(e) => setEditDraft({ ...editDraft, notes: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                      <div className="vt-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => {
+                            setEditingId(null);
+                            setEditDraft(EMPTY_DRAFT);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={saving}
+                          onClick={saveEdit}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              const isRevealed = revealed[item.id] !== undefined;
+              const desc = item.url || item.notes || "";
+              return (
+                <div key={item.id} className="vt-card">
+                  <div className="vt-facet">
+                    <span className="vt-crease" style={{ left: "24%", transform: "rotate(9deg)" }} />
+                    <span className="vt-crease" style={{ left: "52%", transform: "rotate(-7deg)" }} />
+                    <span className="vt-crease" style={{ left: "78%", transform: "rotate(14deg)" }} />
+                    <div className="vt-shade" />
+                  </div>
+
+                  <div className="vt-hud">
+                    <span className="vt-chip">
+                      <span className="k">USER</span>
+                      <span className="v">{item.username || "\u2014"}</span>
+                    </span>
+                    <span className="vt-chip">
+                      <span className="k">PW</span>
+                      <span className="v">{isRevealed || item.hasPassword ? "SSH" : "-"}</span>
+                    </span>
+                    <span className="vt-chip">
+                      <span className="k">UPD</span>
+                      <span className="v">{shortDate(item.updatedAt)}</span>
+                    </span>
+                  </div>
+
+                  <div className="vt-title">
+                    <b>{item.title}</b>
+                    {desc && <span title={desc}>{desc}</span>}
+                  </div>
+
+                  <div className="vt-passrow">
+                    <span className="vt-pass">
+                      {isRevealed ? revealed[item.id] : PASS_MASK}
+                    </span>
+                    <button
+                      type="button"
+                      className={`vt-btn${isRevealed ? " vt-revealed" : ""}`}
+                      title={isRevealed ? "Hide" : "Reveal"}
+                      onClick={() => (isRevealed
+                        ? setRevealed((prev) => {
+                            const next = { ...prev };
+                            delete next[item.id];
+                            return next;
+                          })
+                        : reveal(item))}
+                    >
+                      {isRevealed ? "Hide" : "Reveal"}
+                    </button>
+                    <button
+                      type="button"
+                      className={`vt-btn${copiedId === item.id ? " vt-copied" : ""}`}
+                      onClick={() => copy(item)}
+                    >
+                      {copiedId === item.id ? "Copied" : "Copy"}
+                    </button>
+                    <span className="vt-right">
+                      <button type="button" className="vt-btn" onClick={() => startEdit(item)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className={`vt-btn${confirmId === item.id ? " vt-confirm" : ""}`}
+                        onClick={() => requestDelete(item)}
+                      >
+                        {confirmId === item.id ? "Confirm" : "Delete"}
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

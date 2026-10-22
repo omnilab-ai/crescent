@@ -1,0 +1,2097 @@
+/* ===========================================================================
+   Crescent — CSS foundation
+   ---------------------------------------------------------------------------
+   Base: crescent-design/ref/approved-template.css (rules copied verbatim).
+   Below the template block: the app layer the React app still needs, plus the
+   merged design tokens. A later markup port swaps the app markup onto the
+   template class names; those selectors are all present here.
+   =========================================================================== */
+
+/* ---------- design tokens ---------- */
+
+:root {
+  /* type: system stacks only — no font downloads. */
+  /* chrome tokens (approved pane-final take) */
+  --bg: #f6f6f6;
+  --bg-raised: rgba(246, 248, 250, 0.78);
+  --bg-raise2: rgba(255, 255, 255, 0.86);
+  --sidebar: #f6f8fa;
+  --border: #d0d7de;
+  --border-strong: #aeb6bf;
+  --text: #1f2328;
+  --muted: #656d76;
+  --hover: #eceff3;
+  --active: #e3edff;
+  --ring: rgba(0, 83, 253, 0.3);
+  --accent-solid: #0053fd;
+  --ok: #1a7f37;
+  --radius: 10px;
+  --pane-shadow: 0 4px 18px rgba(31, 35, 40, 0.1);
+
+  /* crop anchor so the pano's brightest Milky Way band sits behind the
+     center clock (band centre ~ 68% down sky_full.jpg). Tune here. */
+  --sky-position: center 82%;
+  color-scheme: light;
+  font-family: "Segoe WPC", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+  --font-sans: "Segoe WPC", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "DejaVu Sans Mono", "Liberation Mono", Consolas, monospace;
+  --chrome: #f6f8fa;
+  --chrome-line: #d0d7de;
+  --chrome-hover: #eceff3;
+  --chrome-select: #e3edff;
+  --ink: #1f2328;
+  --ink-muted: #656d76;
+  --nous: #0053fd;
+  --nous-hover: #218bff;
+  --wall: #f2f1ed;
+  --wall-coarse: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='wallNoise11' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.6' numOctaves='4' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.44 0 0 0 0 0.43 0 0 0 0 0.40 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='1.5' intercept='-0.3'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23wallNoise11)' opacity='0.15'/%3E%3C/svg%3E");
+  --wall-mid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='wallNoise4' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.7' numOctaves='3' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.60 0 0 0 0 0.55 0 0 0 0 0.47 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='2' intercept='-0.75'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23wallNoise4)' opacity='0.08'/%3E%3C/svg%3E");
+  --wall-fine: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='wallNoise23' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='2.1' numOctaves='2' seed='23' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.56 0 0 0 0 0.51 0 0 0 0 0.43 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='1.5' intercept='-0.3'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23wallNoise23)' opacity='0.06'/%3E%3C/svg%3E");
+  --regolith-crater: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cdefs%3E%3CradialGradient id='cra' cx='40%25' cy='36%25' r='64%25'%3E%3Cstop offset='0%25' stop-color='%2355524b' stop-opacity='0.26'/%3E%3Cstop offset='56%25' stop-color='%2355524b' stop-opacity='0.12'/%3E%3Cstop offset='84%25' stop-color='%23ffffff' stop-opacity='0.60'/%3E%3Cstop offset='100%25' stop-color='%23ffffff' stop-opacity='0'/%3E%3C/radialGradient%3E%3CradialGradient id='crb' cx='58%25' cy='62%25' r='58%25'%3E%3Cstop offset='0%25' stop-color='%2355524b' stop-opacity='0.18'/%3E%3Cstop offset='60%25' stop-color='%2355524b' stop-opacity='0.08'/%3E%3Cstop offset='86%25' stop-color='%23ffffff' stop-opacity='0.45'/%3E%3Cstop offset='100%25' stop-color='%23ffffff' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Cellipse cx='52' cy='58' rx='30' ry='27' fill='url(%23cra)'/%3E%3Cellipse cx='170' cy='44' rx='17' ry='15' fill='url(%23crb)'/%3E%3Cellipse cx='196' cy='150' rx='34' ry='30' fill='url(%23cra)'/%3E%3Cellipse cx='96' cy='176' rx='20' ry='18' fill='url(%23crb)'/%3E%3Cellipse cx='30' cy='214' rx='14' ry='12' fill='url(%23crb)'/%3E%3Cellipse cx='132' cy='118' rx='11' ry='10' fill='url(%23crb)'/%3E%3Cellipse cx='214' cy='214' rx='12' ry='11' fill='url(%23cra)'/%3E%3C/svg%3E");
+  --trim: #d0d7de;
+  --trim-strong: #aeb6bf;
+  --glass-bg: rgba(246,248,250,0.78);
+  --glass-fill: rgba(246,248,250,0.84);
+  --glass-top: rgba(255,255,255,0.90);
+  --bezel: #d0d7de;
+  --text-primary: #1f2328;
+  --text-secondary: #656d76;
+  --text-muted: #656d76;
+  --accent: #0053fd;
+  --accent-2: #218bff;
+  --warn: #9a6700;
+  --danger: #cf222e;
+  --alert-amber: #9a6700;
+  --data-cyan: #0053fd;
+  --data-cyan-dim: rgba(0,83,253,0.62);
+  --hair: rgba(31,35,40,0.10);
+  --mullion: rgba(255,255,255,0.26);
+  --sky-overlay: rgba(4,8,24,0.45);
+  --sky-text: rgba(255,255,255,0.97);
+  --sky-text-2: rgba(226,234,255,0.78);
+  --sky-text-3: rgba(255,255,255,0.95);
+  --sky-text-4: rgba(224,232,255,0.74);
+
+  /* ---------------------------------------------------------------------------
+     Frost Console tokens (non-cockpit surfaces).
+     Glacier-white frosted panels, ice-cyan accents, steel hairlines, ink text.
+     The cabin background-wall system below stays untouched and keeps painting
+     underneath these panels.
+     --------------------------------------------------------------------------- */
+  --frost-base: linear-gradient(180deg, #fbfdff 0%, #f4f8fc 52%, #eaf1f8 100%);
+  --frost-panel: linear-gradient(180deg, #f8fafc 0%, #eef2f7 100%);
+  --frost-panel-flat: #ffffff;
+  --frost-panel-2: #f7fafd;
+  --frost-panel-3: #eef3f9;
+  --frost-panel-4: #e6edf5;
+  --frost-glass: rgba(248, 250, 252, 0.85);
+  --frost-ice: #0ea5e9;
+  --frost-ice-bright: #22d3ee;
+  --frost-ice-deep: #0369a1;
+  --frost-ice-wash: rgba(14, 165, 233, 0.08);
+  --frost-ice-wash-2: rgba(14, 165, 233, 0.14);
+  --frost-teal: #14b8a6;
+  --frost-teal-wash: rgba(20, 184, 166, 0.10);
+  --frost-amber: #f59e0b;
+  --frost-amber-wash: rgba(245, 158, 11, 0.10);
+  --frost-rose: #ef4444;
+  --frost-rose-wash: rgba(239, 68, 68, 0.09);
+  --frost-ink: #0f172a;
+  --frost-ink-2: rgba(15, 23, 42, 0.62);
+  --frost-ink-3: rgba(15, 23, 42, 0.45);
+  --frost-hair: rgba(15, 23, 42, 0.10);
+  --frost-hair-soft: rgba(15, 23, 42, 0.08);
+  --frost-hair-strong: rgba(15, 23, 42, 0.14);
+  --frost-shadow: rgba(15, 23, 42, 0.10) 0 10px 30px -18px;
+  --frost-shadow-lift: rgba(15, 23, 42, 0.14) 0 18px 38px -22px;
+  --frost-glow: rgba(14, 165, 233, 0.30) 0 6px 16px -8px;
+  --frost-radius: 12px;
+  --frost-radius-sm: 8px;
+  --frost-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --frost-steel: #64748b;
+
+  /* Shell chrome geometry (stage 1 layout). The sidebar is 224px wide on the
+     desktop stack, collapses to a 56px icon rail on tablets and gives way to
+     the bottom tab bar on phones; the status strip is 44px tall. */
+  --fc-sidebar-w: 224px;
+  --fc-rail-w: 56px;
+  --fc-topbar-h: 44px;
+
+  /* Cabin background: the default wallpaper is "Glacier Dawn" — a calm
+     layered gradient: a cool sky wash on top, a glacier field below, ONE
+     very soft cyan glow in the upper left and a barely-there fine grain
+     (feTurbulence, baseFrequency 2.2). Nothing warmer than #eef4fa.
+     The other wallpapers are the `html[data-bg="…"]` blocks below.
+     Settings overrides all of it with the user's uploaded image. */
+  --ice-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='iceGrain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='2.2' numOctaves='2' seed='19' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.42 0 0 0 0 0.50 0 0 0 0 0.60 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='0.85' intercept='-0.3'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23iceGrain)' opacity='0.05'/%3E%3C/svg%3E");
+  --glacier-wall:
+    radial-gradient(
+      ellipse 46% 38% at 14% 4%,
+      rgba(34, 211, 238, 0.1) 0%,
+      rgba(34, 211, 238, 0.045) 44%,
+      rgba(34, 211, 238, 0) 74%
+    ),
+    var(--ice-grain),
+    linear-gradient(180deg, #f8fbfe 0%, #f1f6fb 42%, rgba(241, 246, 251, 0) 72%),
+    linear-gradient(180deg, #eef4fa 0%, #e7eef8 58%, #e3ecf7 100%);
+  --bg-image: var(--glacier-wall);
+  --bg-image-size: cover, 200px 200px, cover, cover;
+  --bg-image-position: center, 0 0, center, center;
+  --bg-image-repeat: no-repeat, repeat, no-repeat, no-repeat;
+}
+
+/* ===========================================================================
+   WALLPAPER PRESETS
+   ---------------------------------------------------------------------------
+   Every preset repaints --bg-image (plus its size / position / repeat) on
+   <html>. The custom properties the uploaded image sets are inline, so an
+   uploaded photo always wins over the preset underneath it.
+   =========================================================================== */
+
+html[data-bg="glacier"] {
+  --bg-image: var(--glacier-wall);
+  --bg-image-size: cover, 200px 200px, cover, cover;
+  --bg-image-position: center, 0 0, center, center;
+  --bg-image-repeat: no-repeat, repeat, no-repeat, no-repeat;
+}
+
+/* Aurora: tall, calm ribbons of teal / cyan / violet drifting diagonally
+   over the glacier base. */
+html[data-bg="aurora"] {
+  --bg-image:
+    linear-gradient(
+      104deg,
+      rgba(20, 184, 166, 0) 12%,
+      rgba(20, 184, 166, 0.1) 26%,
+      rgba(20, 184, 166, 0) 40%
+    ),
+    linear-gradient(
+      104deg,
+      rgba(34, 211, 238, 0) 30%,
+      rgba(34, 211, 238, 0.12) 44%,
+      rgba(34, 211, 238, 0) 58%
+    ),
+    linear-gradient(
+      104deg,
+      rgba(139, 92, 246, 0) 48%,
+      rgba(139, 92, 246, 0.1) 62%,
+      rgba(139, 92, 246, 0) 78%
+    ),
+    linear-gradient(
+      104deg,
+      rgba(14, 165, 233, 0) 8%,
+      rgba(14, 165, 233, 0.08) 20%,
+      rgba(14, 165, 233, 0) 32%
+    ),
+    var(--ice-grain),
+    linear-gradient(180deg, #eef4fa 0%, #e7eef8 58%, #e3ecf7 100%);
+  --bg-image-size: cover, cover, cover, cover, 200px 200px, cover;
+  --bg-image-position: center, center, center, center, 0 0, center;
+  --bg-image-repeat: no-repeat, no-repeat, no-repeat, no-repeat, repeat, no-repeat;
+}
+
+/* Dusk: a deep-navy night field with a crisp little star field and a faint
+   horizon glow — for the people who prefer the dark. */
+html[data-bg="dusk"] {
+  --bg-image:
+    radial-gradient(
+      ellipse 120% 42% at 50% 104%,
+      rgba(56, 189, 248, 0.16) 0%,
+      rgba(56, 189, 248, 0.05) 34%,
+      rgba(56, 189, 248, 0) 68%
+    ),
+    url("data:image/svg+xml,%3Csvg%20xmlns%3D'http://www.w3.org/2000/svg'%20width%3D'200'%20height%3D'200'%3E%3Cpath%20d%3D'M113.7%2078.2h.01M103.7%20155.5h.01M12.7%2037.7h.01M69.0%2080.7h.01M54.9%2089.1h.01M24.2%20135.8h.01M137.1%20141.6h.01M132.8%2089.8h.01M142.8%20155.1h.01M37.8%2027.6h.01M51.7%2028.0h.01M100.6%2054.6h.01M132.8%2096.3h.01M166.4%2022.0h.01M141.5%2075.9h.01M3.0%20132.5h.01M180.6%2096.3h.01M107.8%20178.6h.01M182.5%20136.0h.01M43.5%2044.0h.01M76.0%2094.7h.01M67.9%20143.3h.01M144.0%2027.3h.01M66.1%20164.4h.01M52.9%20153.9h.01M125.6%20160.7h.01M90.8%2084.2h.01M103.2%2034.2h.01M141.8%20152.4h.01M157.9%20149.7h.01M83.8%20151.0h.01M161.4%20195.7h.01M133.9%20181.7h.01M188.3%20177.6h.01M73.5%20153.1h.01M166.2%2096.0h.01M156.0%20103.0h.01M129.4%20131.0h.01M30.3%2037.6h.01M181.1%2018.0h.01M169.3%2079.3h.01M57.6%2060.8h.01M119.6%20149.5h.01M162.0%2034.9h.01'%20fill%3D'none'%20stroke%3D'%23ffffff'%20stroke-width%3D'1.0'%20stroke-linecap%3D'round'%20opacity%3D'0.16'/%3E%3Cpath%20d%3D'M88.4%20150.1h.01M2.6%20188.8h.01M120.2%20156.2h.01M54.3%20108.1h.01M100.2%2055.1h.01M175.2%20161.7h.01M51.3%2097.7h.01M183.6%20122.8h.01M133.0%2063.8h.01M80.0%20115.7h.01M114.8%203.6h.01M183.8%2042.7h.01M101.0%2077.6h.01M147.4%2045.1h.01M27.5%2073.3h.01M59.2%2080.7h.01M120.1%2048.2h.01M158.5%20130.7h.01M33.9%20166.1h.01M99.8%2014.6h.01M135.7%20146.0h.01M140.5%2099.3h.01M109.6%2095.6h.01M33.0%20177.2h.01M34.4%2021.5h.01M132.1%2066.5h.01M141.5%206.7h.01M33.8%20120.0h.01M194.6%2041.6h.01M180.5%20187.3h.01M100.1%2049.0h.01M159.8%20197.6h.01M5.1%20157.0h.01M87.8%20102.8h.01M89.0%2066.1h.01M88.2%20171.5h.01M51.6%205.1h.01M158.3%204.8h.01M57.4%2059.0h.01M22.9%2073.5h.01M192.0%20112.2h.01M81.2%20174.3h.01M18.7%2089.7h.01M11.6%20105.7h.01M141.2%2028.2h.01M8.3%20168.8h.01'%20fill%3D'none'%20stroke%3D'%23ffffff'%20stroke-width%3D'1.1'%20stroke-linecap%3D'round'%20opacity%3D'0.26'/%3E%3Cpath%20d%3D'M77.4%20156.5h.01M163.4%20194.2h.01M168.0%20187.5h.01M141.4%20157.5h.01M38.9%20102.4h.01M26.3%20195.9h.01M177.2%20140.0h.01M151.6%2037.5h.01M168.6%20194.3h.01M95.1%20137.6h.01M180.4%2029.3h.01M133.1%2014.1h.01M168.4%20116.3h.01M55.2%2096.0h.01M156.0%2071.7h.01M121.4%20178.4h.01M86.1%20189.2h.01M147.2%2051.5h.01M195.6%2016.2h.01M180.2%2081.6h.01M84.6%20133.0h.01M90.1%20116.1h.01M144.7%209.3h.01M190.2%2065.6h.01M158.8%20100.4h.01M140.9%2039.7h.01M101.5%2027.8h.01M103.6%2090.8h.01M181.3%20116.4h.01M158.6%20134.3h.01M39.8%2059.5h.01M140.7%20140.3h.01M74.8%2085.2h.01M82.7%20171.5h.01M23.3%2099.4h.01M142.4%20106.3h.01M168.4%20184.9h.01M128.1%20107.5h.01M137.9%20191.1h.01M126.0%20149.4h.01M32.9%2082.7h.01M120.9%20149.5h.01M85.7%2062.5h.01'%20fill%3D'none'%20stroke%3D'%23ffffff'%20stroke-width%3D'1.2'%20stroke-linecap%3D'round'%20opacity%3D'0.36'/%3E%3Cpath%20d%3D'M25.1%20177.3h.01M137.7%20135.4h.01M186.6%2065.5h.01M171.1%20188.2h.01M46.7%20106.1h.01M62.2%20153.0h.01M150.5%20162.2h.01M147.1%20150.0h.01M47.4%20136.5h.01M118.1%20149.2h.01M123.6%20194.5h.01M87.9%20171.6h.01M86.4%20102.8h.01M12.0%2080.0h.01M175.3%20174.4h.01M175.6%20106.4h.01M79.5%2053.5h.01M150.1%20147.1h.01M153.6%20143.2h.01M187.3%2091.7h.01M132.0%20174.8h.01M104.8%202.8h.01M41.0%2023.3h.01M125.6%20190.3h.01M42.3%20151.7h.01M62.9%20179.1h.01M17.0%20138.0h.01M121.2%20194.2h.01M100.4%2031.4h.01M83.2%2079.2h.01M150.4%20194.6h.01M132.2%20162.3h.01M13.3%20150.8h.01M33.6%2062.4h.01M69.9%20152.9h.01M191.5%20125.0h.01M112.8%20119.1h.01M70.4%20110.1h.01M96.0%20117.7h.01M143.4%2057.2h.01M122.1%2079.3h.01M195.9%20180.7h.01M61.0%20119.1h.01M126.1%20156.9h.01M112.4%20149.4h.01M173.3%20158.6h.01M62.3%20103.3h.01'%20fill%3D'none'%20stroke%3D'%23ffffff'%20stroke-width%3D'1.4'%20stroke-linecap%3D'round'%20opacity%3D'0.48'/%3E%3C/svg%3E"),
+    linear-gradient(180deg, #0b1220 0%, #0d1728 52%, #101a2e 100%);
+  --bg-image-size: cover, 200px 200px, cover;
+  --bg-image-position: center, 0 0, center;
+  --bg-image-repeat: no-repeat, repeat, no-repeat;
+}
+
+/* Paper: a near-flat sheet with the ultra-faint grain only. */
+html[data-bg="paper"] {
+  --bg-image:
+    var(--ice-grain),
+    linear-gradient(180deg, #f5f8fb 0%, #f5f8fb 100%);
+  --bg-image-size: 200px 200px, cover;
+  --bg-image-position: 0 0, center;
+  --bg-image-repeat: repeat, no-repeat;
+}
+
+/* ===========================================================================
+   APPROVED TEMPLATE — verbatim
+   =========================================================================== */
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: inherit;
+  background-color: var(--wall);
+  background-image: var(--regolith-crater), var(--wall-coarse), var(--wall-mid), var(--wall-fine);
+  background-size: 240px 240px, 320px 320px, 200px 200px, 160px 160px;
+  background-repeat: repeat, repeat, repeat, repeat;
+  background-position: 0 0, 26px 18px, 64px 42px, 13px 29px;
+  min-height: 100vh;
+  color: var(--text-primary);
+  position: relative;
+  overflow-x: hidden;
+}
+/* soft regolith lighting: bright top-left, falls off toward the lower right */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse 78% 64% at 36% -8%, rgba(255,255,255,0.72) 0%, rgba(255,255,255,0.40) 28%, rgba(250,250,247,0.15) 52%, rgba(250,250,247,0) 74%);
+}
+/* gentle vignette toward edges (neutral grey, not warm) */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse 128% 118% at 46% 40%, rgba(0,0,0,0) 54%, rgba(31,35,40,0.045) 80%, rgba(31,35,40,0.085) 100%);
+}
+.screen { display: none; position: relative; z-index: 1; min-height: 100vh; }
+.screen.active { display: block; }
+
+/* fine noise grain inside each frosted pane (~5%) */
+.pane::after, .cmdseg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.05;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='panegrain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23panegrain)'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+  background-repeat: repeat;
+  z-index: 3;
+}
+.cmdbar.pane::after, .cmdbar .cmdseg::after { content: none; }
+.pane {
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: blur(3px) saturate(112%);
+  -webkit-backdrop-filter: blur(3px) saturate(112%);
+  border-radius: 14px;
+  border: 1px solid var(--trim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-top),
+    0 4px 18px rgba(31,35,40,0.10);
+  transition: box-shadow .2s ease, border-color .2s ease;
+}
+.pane:hover {
+  border-color: var(--trim-strong);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 6px 22px rgba(31,35,40,0.13);
+}
+/* light glass panes lift a touch on hover; the sky bar keeps its own hover above */
+.pane:not(.cmdbar):hover {
+  border-color: var(--trim-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.95),
+    0 6px 22px rgba(31,35,40,0.13);
+}
+.pane.cmdbar,
+  .panel.pane,
+  .heatmap.pane {
+  background: var(--glass-fill);
+  backdrop-filter: blur(3px) saturate(112%);
+  -webkit-backdrop-filter: blur(3px) saturate(112%);
+}
+.pane        .cmdbar { background: rgba(255,254,249,0.08); }
+.cmdbar.pane::before { content: none; }
+.pane::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255,255,255,0.78);
+  pointer-events: none;
+  box-shadow: inset 0 1px 2px rgba(255,255,255,0.55);
+}
+.pane::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.7), transparent);
+  pointer-events: none;
+}
+/* light glass panes: hairline inner frame + soft top light catch */
+.pane:not(.cmdbar)::before {
+  border: 1px solid rgba(255,255,255,0.78);
+  box-shadow: inset 0 1px 2px rgba(255,255,255,0.55);
+}
+.pane:not(.cmdbar)::after {
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.7), transparent);
+}
+/* 1px hairline rule under every pane header — 7% white */
+.pane:not(.cmdbar) .panel-head,
+  .pane:not(.cmdbar) .hm-head,
+  .pane:not(.cmdbar) .kb-colhead {
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--hair);
+}
+.pane:not(.cmdbar) .brand {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hair);
+}
+/* Transmitted wall texture: fine wall grain inside every glass surface */
+.pane > .grain,
+  .cmdseg > .grain {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.05;
+  mix-blend-mode: multiply;
+  border-radius: inherit;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='grain' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.6' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.42 0 0 0 0 0.36 0 0 0 0 0.28 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='2' intercept='-0.5'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23grain)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  background-repeat: repeat;
+}
+.btn { width: 100%; padding: 11px 18px; border-radius: 999px; border: 1px solid rgba(217, 176, 106, 0.35); background: rgba(217, 176, 106, 0.12); font-size: 13px; font-weight: 600; cursor: pointer; color: #f4eedf; min-height: 38px; box-shadow: rgba(4,8,20,0.35) 0 10px 24px -12px; position: relative; z-index: 1; transition: box-shadow .2s ease, border-color .2s ease, background .2s ease; }
+.btn:hover { border-color: rgba(217, 176, 106, 0.6); background: rgba(217, 176, 106, 0.2); box-shadow: rgba(217,176,106,0.25) 0 10px 24px -10px; }
+.btn:active { transform: translateY(1px); }
+
+.dashboard { display: flex; min-height: 100vh; }
+.sidebar { width: 240px; position: fixed; left: 18px; top: 18px; bottom: 18px; padding: 20px 16px; display: flex; flex-direction: column; gap: 16px; border-radius: 14px; }
+.sidebar.pane {
+  /* the sidebar paints nothing of its own — the unified picture painted on
+     .dashboard runs through it (JOB: one background crop for the whole app) */
+  background: transparent;
+  border: 1px solid #d0d7de;
+  box-shadow: 0 4px 18px rgba(31,35,40,0.10);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  /* clip the pane instead of letting the agent list fly out of it */
+  overflow: hidden;
+}
+.sidebar.pane::before { border-color: rgba(255,255,255,0.9); box-shadow: none; }
+.sidebar.pane::after { content: none; }
+.brand { font-size: 19px; font-weight: 700; padding: 4px 6px; position: relative; z-index: 1; color: #1f2328; }
+.nav { display: flex; flex-direction: column; gap: 4px; position: relative; z-index: 1; }
+.nav-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 8px; font-size: 13px; color: #656d76; cursor: pointer; transition: background .15s ease, color .15s ease; }
+.nav-item:hover { background: #eceff3; color: #1f2328; }
+.nav-item:focus-visible { outline: 2px solid #0053fd; outline-offset: 1px; }
+.nav-item.active {
+  background: #e3edff;
+  color: #1f2328;
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 #0053fd, 0 0 0 2px rgba(0,83,253,0.30);
+}
+.nav-sep { height: 1px; background: linear-gradient(90deg, transparent, rgba(31,35,40,0.14), transparent); margin: 8px 6px; position: relative; z-index: 1; }
+.agents {
+  margin-top: auto;
+  position: relative;
+  z-index: 1;
+  /* the agent list scrolls inside the sidebar instead of growing past its
+     bottom edge — min-height:0 lets the flex item shrink below its content */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(31,35,40,0.28) transparent;
+  /* keeps the last row clear of the pane edge when scrolled */
+  padding-bottom: 6px;
+}
+.agents-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #656d76; margin-bottom: 8px; padding: 0 6px; }
+.agent-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 12px; color: #656d76; min-width: 0; }
+.agent-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: #57606a; box-shadow: 0 0 6px rgba(0,83,253,0.28); animation: breathe 2.8s ease-in-out infinite; }
+.agents .agent-row:nth-child(3) .dot { animation-delay: .6s; }
+.agents .agent-row:nth-child(4) .dot { animation-delay: 1.2s; }
+@keyframes breathe {
+  0%, 100% { opacity: .45; box-shadow: 0 0 3px rgba(0,83,253,0.16); }
+  50% { opacity: 1; box-shadow: 0 0 8px rgba(0,83,253,0.42); }
+}
+
+.main { flex: 1; margin-left: 276px; padding: 18px 20px 30px; display: flex; flex-direction: column; gap: 18px; }
+
+/* ---- Night command bar: Milky Way photo + dark overlay, light text ---- */
+.cmdbar {
+  display: grid;
+  grid-template-columns: 290px 1fr 340px;
+  border-radius: 14px;
+  overflow: hidden;
+}
+.cmdbar.pane {
+  background-color: #040818;
+  background-image: linear-gradient(var(--sky-overlay), var(--sky-overlay)), url("/assets/sky_full.jpg");
+  background-size: cover, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  border: none;
+  border-bottom: none;
+  box-shadow: none;
+}
+.cmdbar.pane:hover { border-bottom: none; box-shadow: none; }
+.cmdseg { position: relative; padding: 18px 20px; display: flex; align-items: center; gap: 16px; min-height: 178px; background: transparent; box-shadow: inset 0 -1px 3px rgba(2,4,14,0.26); transition: background .2s ease, box-shadow .2s ease; }
+.cmdseg:hover { background: rgba(255,255,255,0.055); box-shadow: inset 0 -1px 3px rgba(2,4,14,0.22); }
+.cmdseg + .cmdseg { border-left: 1px solid var(--mullion); }
+.cmdseg::before { border-radius: 0; }
+.cmdbar > .cmdseg:first-child::before, .cmdbar > .cmdseg:first-child::after { border-radius: 14px 0 0 14px; }
+.cmdbar > .cmdseg:last-child::before, .cmdbar > .cmdseg:last-child::after { border-radius: 0 14px 14px 0; }
+
+.cmdseg.moon-seg { background: transparent; box-shadow: inset 0 -1px 4px rgba(2,4,14,0.38); }
+.cmdseg.moon-seg:hover { background: rgba(255,255,255,0.055); box-shadow: inset 0 -1px 4px rgba(2,4,14,0.32); }
+
+.moon-pane {
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  position: relative;
+  overflow: hidden;
+  border-top: none;
+  border-bottom: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.30),
+    0 6px 16px rgba(2,4,14,0.55),
+    0 0 0 1px rgba(3,5,18,0.55),
+    0 0 26px rgba(176,196,255,0.22);
+  flex-shrink: 0;
+  z-index: 2;
+  background: #04060e;
+}
+.moon-photo { position: absolute; left: 50%; top: 50%; width: 114%; height: 114%; transform: translate(-50%, -50%); object-fit: cover; display: block; }
+.moon-term { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.moon-info { position: relative; z-index: 1; }
+.moon-title { font-size: 13px; font-weight: 600; color: rgba(255,255,255,0.96); text-shadow: 0 1px 3px rgba(2,4,14,0.75), 0 0 12px rgba(4,8,24,0.6); }
+.moon-sub { font-size: 12px; font-family: var(--font-mono); color: rgba(228,236,255,0.76); margin-top: 3px; text-shadow: 0 1px 3px rgba(2,4,14,0.75); }
+
+.clock-center { flex: 1; text-align: center; position: relative; z-index: 1; }
+.clock-big { font-family: var(--font-mono); font-size: 56px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.clock-date { font-family: var(--font-mono); font-size: 13px; margin-top: 6px; }
+.stats-right { text-align: right; margin-left: auto; position: relative; z-index: 1; }
+.stats-line { font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+.stats-sub { font-family: var(--font-mono); font-size: 12px; margin-top: 3px; }
+.mini-meter { margin-top: 10px; height: 8px; width: 176px; margin-left: auto; border-radius: 6px; background: rgba(255,255,255,0.14); overflow: hidden; }
+.mini-meter > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent) 0%, var(--accent-2) 100%); }
+
+/* light text for all three sky-bar segments */
+.cmdbar .clock-big { color: rgba(255,255,255,0.97); text-shadow: 0 2px 10px rgba(2,6,20,0.6); }
+.cmdbar .clock-date { color: rgba(226,234,255,0.78); text-shadow: 0 1px 5px rgba(2,6,20,0.6); }
+.cmdbar .stats-line { color: rgba(255,255,255,0.95); text-shadow: 0 1px 5px rgba(2,6,20,0.55); }
+.cmdbar .stats-sub { color: rgba(224,232,255,0.74); text-shadow: 0 1px 5px rgba(2,6,20,0.55); }
+
+.grid2 { display: grid; grid-template-columns: 1.1fr 1fr; gap: 18px; }
+.panel { position: relative; padding: 18px 20px; border-radius: 14px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; position: relative; z-index: 1; }
+.panel-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.panel-link { font-size: 12px; font-weight: 600; color: #0053fd; cursor: pointer; }
+.panel-link:hover { color: #218bff; text-decoration: underline; }
+.task-row { display: flex; align-items: center; gap: 10px; padding: 10px 8px; border-radius: 8px; position: relative; z-index: 1; cursor: pointer; }
+.task-row:hover { background: rgba(0,83,253,0.07); }
+.task-name { flex: 1; font-size: 13px; }
+.chip { font-size: 10px; padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(0,83,253,0.24); background: rgba(0,83,253,0.08); color: #1f2328; }
+.prio { width: 6px; height: 6px; border-radius: 50%; }
+.prio.high { background: var(--danger); box-shadow: 0 0 5px rgba(207,34,46,0.35); }
+.prio.med { background: var(--warn); }
+.prio.low { background: #8c959f; }
+.ini { width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: rgba(0,83,253,0.10); color: #1f2328; border: 1.5px solid rgba(0,83,253,0.32); }
+.due { font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); }
+.date-sep { font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-muted); margin: 14px 0 8px; position: relative; z-index: 1; }
+.feed-row { display: flex; align-items: center; gap: 10px; padding: 9px 8px; position: relative; z-index: 1; border-radius: 8px; }
+.feed-row:hover { background: rgba(0,83,253,0.06); }
+.bell { width: 13px; height: 13px; color: var(--alert-amber); }
+.feed-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--alert-amber); }
+.feed-time { font-size: 11px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: #0053fd; }
+.feed-title { font-size: 13px; }
+
+.heatmap { position: relative; padding: 18px 20px; border-radius: 14px; }
+.hm-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; position: relative; z-index: 1; }
+.hm-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.hm-legend { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+.hm-sq { width: 10px; height: 10px; border-radius: 3px; border: 1px solid #d0d7de; }
+.hm-sq.l0 { background: rgba(0,83,253,0.06); }
+.hm-sq.l1 { background: rgba(0,83,253,0.24); }
+.hm-sq.l2 { background: rgba(0,83,253,0.48); }
+.hm-sq.l3 { background: rgba(0,83,253,0.72); }
+.hm-sq.l4 { background: #0053fd; }
+.hm-grid { display: grid; grid-template-columns: 90px repeat(30, 1fr); gap: 4px; align-items: center; position: relative; z-index: 1; overflow-x: auto; }
+.hm-rowlabel { font-size: 11px; color: var(--text-secondary); }
+.hm-cell { height: 13px; border-radius: 3px; border: 1px solid rgba(31,35,40,0.10); }
+
+.kb-head { position: relative; padding: 16px 20px; border-radius: 14px; margin-bottom: 16px; }
+.kb-title { font-size: 22px; font-weight: 600; position: relative; z-index: 1; }
+.kb-sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; position: relative; z-index: 1; }
+.kb-board { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; }
+.kb-col { position: relative; padding: 14px 14px 16px; border-radius: 14px; }
+.kb-colhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; position: relative; z-index: 1; }
+.kb-coltitle { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; }
+.kb-colcount { font-size: 10px; font-family: var(--font-mono); padding: 2px 6px; border-radius: 6px; border: 1px solid #d0d7de; background: rgba(31,35,40,0.05); color: #1f2328; }
+.kb-cards { display: flex; flex-direction: column; gap: 10px; position: relative; z-index: 1; }
+.kb-card { position: relative; padding: 12px 12px 14px; border-radius: 8px; background: rgba(255,255,255,0.82); border: 1px solid #d0d7de; box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 3px rgba(31,35,40,0.08); }
+.kb-card:hover { border-color: rgba(0,83,253,0.45); box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 0 0 2px rgba(0,83,253,0.14), 0 3px 10px rgba(31,35,40,0.10); }
+.kb-card::before { content: ''; position: absolute; inset: 6px; border: 1px solid rgba(31,35,40,0.07); border-radius: 6px; pointer-events: none; }
+.kb-card-title { font-size: 12px; font-weight: 500; position: relative; z-index: 1; margin-bottom: 8px; color: #1f2328; }
+.kb-card-meta { display: flex; align-items: center; justify-content: space-between; position: relative; z-index: 1; }
+.kb-left { display: flex; align-items: center; gap: 6px; }
+.kb-assignee { font-size: 10px; padding: 2px 6px; border-radius: 6px; border: 1px solid #d0d7de; background: #f6f8fa; color: #656d76; }
+.kb-due { font-size: 10px; font-family: var(--font-mono); color: var(--text-muted); }
+
+.placeholder { position: relative; padding: 48px 36px; text-align: center; border-radius: 14px; }
+.ph-badge { display: inline-block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(0,83,253,0.28); background: rgba(0,83,253,0.08); color: #0053fd; position: relative; z-index: 1; }
+.ph-title { margin-top: 14px; font-size: 20px; font-weight: 600; position: relative; z-index: 1; }
+.ph-copy { margin-top: 8px; font-size: 13px; color: var(--text-secondary); position: relative; z-index: 1; }
+.ph-actions { margin-top: 20px; display: flex; gap: 18px; justify-content: center; position: relative; z-index: 1; }
+
+@media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } .kb-board { grid-template-columns: repeat(3, 1fr); overflow-x: auto; } }
+@media (max-width: 900px) {
+  .cmdbar { grid-template-columns: 1fr; }
+  /* stacked segments keep their layout but lose the white separator line */
+  .cmdseg + .cmdseg { border-left: none; border-top: none; }
+  .cmdbar > .cmdseg:first-child::before, .cmdbar > .cmdseg:first-child::after { border-radius: 14px 14px 0 0; }
+  .cmdbar > .cmdseg:last-child::before, .cmdbar > .cmdseg:last-child::after { border-radius: 0 0 14px 14px; }
+  .sidebar { position: sticky; width: auto; left: auto; top: auto; bottom: auto; margin: 14px; flex-direction: row; align-items: center; overflow-x: auto; }
+  /* the desktop pane clip is undone so the sideways nav still scrolls */
+  .sidebar.pane { overflow-x: auto; overflow-y: hidden; }
+  .nav { flex-direction: row; }
+  .agents { display: none; }
+  .main { margin-left: 0; }
+  .hm-grid { grid-template-columns: 80px repeat(30, 12px); }
+}
+@media (max-width: 390px) { .clock-big { font-size: 40px; } .kb-board { grid-template-columns: 1fr; } .moon-pane { width: 96px; height: 96px; } }
+
+/* ===========================================================================
+   LOGIN — restored pre-port layout (moon strip beside the frosted card)
+   ---------------------------------------------------------------------------
+   Copied back from the pre-port stylesheet so the restored login markup
+   (.login-page / .login-strip / .login-card / .login-brand) renders the exact
+   layout that was approved before the port.
+   =========================================================================== */
+
+/* ---------- login page: strip column + card column ---------- */
+
+.login-page {
+  min-height: 100%;
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 380px);
+  align-content: center;
+  justify-content: center;
+  align-items: stretch;
+  gap: 18px;
+  padding: 20px;
+  /* the login keeps its approved flat backdrop — the unified cabin picture
+     lives on .dashboard and must never bleed in here */
+  background-color: var(--bg);
+  background-image: none;
+}
+
+.login-card {
+  width: 100%;
+  background: rgba(246, 248, 250, 0.85);
+  backdrop-filter: blur(3px) saturate(112%);
+  -webkit-backdrop-filter: blur(3px) saturate(112%);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 24px;
+  display: grid;
+  align-content: center;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 18px rgba(31, 35, 40, 0.1);
+}
+
+.login-brand {
+  text-align: center;
+  margin-bottom: 18px;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.login-brand h1 {
+  font-family: var(--font-sans);
+}
+
+/* ---------- login: moon command strip beside the frosted pane ---------- */
+
+.login-strip {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  padding: 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  justify-content: space-between;
+  background-color: rgba(4, 8, 24, 0.55);
+  background-image: linear-gradient(var(--sky-overlay), var(--sky-overlay)), url("/assets/sky_full.jpg");
+  background-size: cover, cover;
+  background-position: center, center;
+  box-shadow: 0 4px 18px rgba(31, 35, 40, 0.1);
+}
+
+.login-strip-moon {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.login-strip .cmd-moon {
+  width: 74px;
+  height: 74px;
+}
+
+.login-strip-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.96);
+  text-shadow: 0 1px 3px rgba(2, 4, 14, 0.75);
+}
+
+.login-strip-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: rgba(228, 236, 255, 0.76);
+  margin-top: 3px;
+  text-shadow: 0 1px 3px rgba(2, 4, 14, 0.75);
+}
+
+.login-strip-time {
+  font-family: var(--font-mono);
+  font-size: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.97);
+  text-shadow: 0 2px 10px rgba(2, 6, 20, 0.6);
+}
+
+.login-strip-date {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: rgba(226, 234, 255, 0.78);
+  margin-top: 4px;
+  text-shadow: 0 1px 5px rgba(2, 6, 20, 0.6);
+}
+
+/* the moon disc shared with the command bar */
+.cmd-moon {
+  position: relative;
+  width: 110px;
+  height: 110px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #04060e;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 6px 16px rgba(2, 4, 14, 0.55),
+    0 0 0 1px rgba(3, 5, 18, 0.55),
+    0 0 26px rgba(176, 196, 255, 0.22);
+}
+
+.cmd-moon-photo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 114%;
+  height: 114%;
+  transform: translate(-50%, -50%);
+  object-fit: cover;
+  display: block;
+}
+
+.cmd-moon-term {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* ---------- login slogan: typing line in the strip's middle gap ---------- */
+
+/* light monospace line over the night sky */
+
+.login-slogan {
+  position: relative;
+  z-index: 1;
+  align-self: flex-start;
+  width: 100%;
+  min-height: 1.4em;
+  /* middle flex child: the moon row stays on top, the clock at the bottom */
+  margin: auto 0;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.96);
+  text-shadow: 0 1px 3px rgba(2, 4, 14, 0.75);
+  white-space: pre-wrap;
+}
+
+.login-slogan::after {
+  content: "▋";
+  color: currentColor;
+  margin-left: 0.1em;
+  animation: blink 1.05s steps(1, end) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-slogan::after {
+    animation: none;
+  }
+}
+
+/* ===========================================================================
+   APP LAYER — the rules the React app still needs on top of the approved
+   template. Everything here is app-side; the template block above stays
+   verbatim so a later markup port binds to it unchanged.
+   =========================================================================== */
+
+/* ---------- base ---------- */
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+::selection {
+  background: var(--active);
+  color: var(--text);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+}
+
+h1 {
+  font-size: 1.35rem;
+}
+
+h2 {
+  font-size: 1.05rem;
+}
+
+h3 {
+  font-size: 0.95rem;
+}
+
+a {
+  color: var(--accent-2);
+}
+
+.boot-screen {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--muted);
+}
+
+/* ---------- app shell ---------- */
+
+.shell {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  height: 100%;
+}
+
+/* the template floats .sidebar as a glass pane; inside the app shell it stays
+   a plain column so the current grid shell keeps working */
+.shell .sidebar {
+  position: static;
+  inset: auto;
+  width: auto;
+  margin: 0;
+  padding: 16px 10px;
+  border-radius: 0;
+  /* paints nothing of its own — the unified picture shows through */
+  background: transparent;
+  border: 1px solid var(--border);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  flex-direction: column;
+  align-items: stretch;
+  /* clip the column instead of letting the agent list fly out of it */
+  overflow: hidden;
+}
+
+.shell .sidebar::before,
+.shell .sidebar::after {
+  content: none;
+}
+
+.content {
+  overflow: auto;
+  padding: 24px;
+}
+
+/* react-router links keep the template nav look, without underlines */
+a.nav-item {
+  text-decoration: none;
+}
+
+/* ---------- cabin background (moon-surface default, user upload on top) ---------- */
+
+/* ONE unified picture behind the whole app chrome. .dashboard is the only
+   element whose box spans both the (fixed) sidebar and the scrolling main, so
+   the paint lives here. `background-attachment: fixed` anchors a single
+   viewport-relative crop that sidebar and main share at every scroll offset —
+   no more mismatched crops. The user upload arrives as --bg-image on <html>,
+   so it reaches this element too. */
+.dashboard {
+  background-color: var(--bg);
+  background-image: var(--bg-image);
+  background-size: var(--bg-image-size);
+  background-position: var(--bg-image-position);
+  background-repeat: var(--bg-image-repeat);
+  background-attachment: fixed;
+}
+
+/* .main and .cockpit no longer paint the texture themselves — they let the
+   .dashboard picture run straight through them. */
+.main,
+.cockpit {
+  background: transparent;
+}
+
+/* ---------- pages ---------- */
+
+.page {
+  max-width: 1280px;
+  margin: 0 auto;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.page-header-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.muted,
+.hint {
+  color: var(--frost-ink-2);
+  font-size: 0.85rem;
+}
+
+.error-text {
+  color: #b91c1c;
+  background: var(--frost-rose-wash);
+  border: 1px solid rgba(239, 68, 68, 0.28);
+  padding: 8px 12px;
+  border-radius: var(--frost-radius-sm);
+}
+
+.warning-text {
+  color: #b45309;
+  background: var(--frost-amber-wash);
+  border: 1px solid rgba(245, 158, 11, 0.30);
+  padding: 10px 12px;
+  border-radius: var(--frost-radius-sm);
+}
+
+.empty-state {
+  border: 1px dashed var(--frost-hair-strong);
+  border-radius: var(--frost-radius);
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--frost-ink-2);
+  background: var(--frost-glass);
+  backdrop-filter: blur(10px) saturate(118%);
+  -webkit-backdrop-filter: blur(10px) saturate(118%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+}
+
+.placeholder .placeholder-moon {
+  font-size: 2.6rem;
+  opacity: 0.6;
+}
+
+/* ---------- buttons ---------- */
+
+/* Frost Console: the shared .btn is a frosted ghost control — ice-cyan wash
+   fill, steel hairline, ink text. The variants layer back on top of it. */
+.btn {
+  background: var(--frost-ice-wash);
+  border: 1px solid var(--frost-hair);
+  color: var(--frost-ink);
+  font-weight: 500;
+  box-shadow: var(--frost-shadow);
+  transition: box-shadow .2s ease, border-color .2s ease, background .2s ease,
+    color .2s ease;
+}
+
+.btn:hover {
+  background: var(--frost-ice-wash-2);
+  border-color: rgba(14, 165, 233, 0.32);
+  color: var(--frost-ice-deep);
+  box-shadow: var(--frost-shadow-lift);
+}
+
+/* Inside the app shell the ghost control keeps its compact width. */
+.shell .btn:not(.btn-primary):not(.btn-danger):not(.btn-ghost):not(.btn-block) {
+  width: auto;
+}
+
+.shell .btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* the accent action: ice-cyan gradient with white text */
+.btn-primary {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  border: 1px solid rgba(2, 132, 199, 0.55);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: var(--frost-glow);
+}
+
+.btn-primary:hover {
+  background: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
+  border-color: rgba(2, 132, 199, 0.72);
+  color: #ffffff;
+  box-shadow: rgba(14, 165, 233, 0.42) 0 8px 20px -8px;
+}
+
+.btn:focus-visible,
+.btn-primary:focus-visible {
+  outline: 2px solid #0ea5e9;
+  outline-offset: 2px;
+}
+
+.cockpit-widget-btn:focus-visible,
+.cockpit-kanban-row:focus-visible,
+.cockpit-event-row:focus-visible {
+  outline: 2px solid #0053fd;
+  outline-offset: 2px;
+}
+
+.btn-danger {
+  background: var(--frost-rose-wash);
+  border-color: rgba(239, 68, 68, 0.32);
+  color: #b91c1c;
+  box-shadow: none;
+}
+
+.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.48);
+  color: #991b1b;
+}
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--frost-ink-2);
+  box-shadow: none;
+}
+
+/* the ghost button stays a ghost on hover — the shared .btn:hover would
+   otherwise fill it with the ice-cyan wash */
+.btn-ghost:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--frost-ink);
+  box-shadow: none;
+}
+
+.btn-block {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.btn-sm {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 0.78rem;
+}
+
+.icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--frost-ink-2);
+  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+  cursor: pointer;
+  font-size: 1.1rem;
+  line-height: 1;
+  transition: background .18s ease, border-color .18s ease, color .18s ease;
+}
+
+.icon-btn:hover {
+  color: var(--frost-ice-deep);
+  background: var(--frost-ice-wash);
+  border-color: rgba(14, 165, 233, 0.28);
+}
+
+/* ---------- fields ---------- */
+
+.field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+  flex: 1;
+}
+
+.field > span {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/* Frost Console: in-app labels read as uppercase tracked micro-labels. */
+.shell .field > span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--frost-ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+.field input,
+.field textarea,
+.field select,
+.select {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 10px 12px;
+  font: inherit;
+  min-height: 42px;
+  width: 100%;
+  box-shadow: inset 0 1px 2px rgba(31, 35, 40, 0.06);
+}
+
+/* Frost Console inputs: white plate, steel hairline, soft inset. */
+.shell .field input,
+.shell .field textarea,
+.shell .field select,
+.shell .select {
+  background: var(--frost-panel-flat);
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 10px;
+  color: var(--frost-ink);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.shell .field input::placeholder,
+.shell .field textarea::placeholder {
+  color: var(--frost-ink-3);
+}
+
+.field textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+
+.field input:focus,
+.field textarea:focus,
+.field select:focus {
+  outline: none;
+  border-color: #0053fd;
+  box-shadow:
+    0 0 0 3px rgba(0, 83, 253, 0.18),
+    inset 0 1px 2px rgba(31, 35, 40, 0.05);
+}
+
+/* Frost Console focus: ice-cyan halo. */
+.shell .field input:focus,
+.shell .field textarea:focus,
+.shell .field select:focus {
+  border-color: rgba(14, 165, 233, 0.7);
+  box-shadow:
+    0 0 0 3px rgba(14, 165, 233, 0.16),
+    inset 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* ---------- modal ---------- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 6, 12, 0.72);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal {
+  background: var(--frost-panel);
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  width: min(460px, 100%);
+  max-height: min(86vh, 720px);
+  overflow: auto;
+  box-shadow: var(--frost-shadow-lift);
+}
+
+.modal-wide {
+  width: min(640px, 100%);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--frost-hair);
+}
+
+.modal-body {
+  padding: 16px;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+  align-items: center;
+}
+
+.confirm-message {
+  margin: 0;
+  color: var(--frost-ink-2);
+}
+
+/* ---------- chips / badges ---------- */
+
+/* the template's .chip is the approved task-row chip; app surfaces keep the pill */
+.card .chip,
+.scope-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-family: var(--frost-mono);
+  font-size: 0.72rem;
+  color: var(--frost-ink-2);
+  background: var(--frost-panel-2);
+  white-space: nowrap;
+}
+
+.card .chip.chip-priority-2,
+.scope-chips .chip.chip-priority-2 {
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.38);
+  background: var(--frost-amber-wash);
+}
+
+.card .chip.chip-priority-3,
+.scope-chips .chip.chip-priority-3 {
+  color: #b91c1c;
+  border-color: rgba(239, 68, 68, 0.36);
+  background: var(--frost-rose-wash);
+}
+
+.badge {
+  font-size: 0.68rem;
+  border-radius: 999px;
+  padding: 2px 8px;
+  vertical-align: middle;
+  margin-left: 6px;
+  font-family: var(--frost-mono);
+  letter-spacing: 0.06em;
+}
+
+.badge-ok {
+  color: #0f766e;
+  border: 1px solid rgba(20, 184, 166, 0.38);
+  background: var(--frost-teal-wash);
+}
+
+.badge-off {
+  color: var(--frost-ink-3);
+  border: 1px solid var(--frost-hair);
+  background: var(--frost-panel-2);
+}
+
+/* ---------- kanban ---------- */
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(200px, 1fr));
+  gap: 12px;
+  align-items: start;
+  overflow-x: auto;
+  padding-bottom: 12px;
+}
+
+.column {
+  background: var(--frost-glass);
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius);
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+}
+
+.column-drop-target {
+  border-color: rgba(14, 165, 233, 0.6);
+  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.45);
+}
+
+.column-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+  text-transform: capitalize;
+}
+
+.column-header .count {
+  color: var(--frost-ink-3);
+  font-size: 0.8rem;
+  flex: 1;
+  font-family: var(--frost-mono);
+}
+
+.column-cards {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.card {
+  background: var(--frost-panel-flat);
+  border: 1px solid var(--frost-hair);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: grab;
+}
+
+.card:hover {
+  border-color: rgba(14, 165, 233, 0.45);
+}
+
+.card-dragging {
+  opacity: 0.5;
+}
+
+.card h3 {
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+
+.card-desc {
+  color: var(--frost-ink-2);
+  font-size: 0.82rem;
+  margin: 4px 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.priority-3 {
+  border-left: 3px solid var(--frost-rose);
+}
+
+.priority-2 {
+  border-left: 3px solid var(--frost-amber);
+}
+
+.add-card-btn {
+  background: transparent;
+  border: 1px dashed var(--frost-hair-strong);
+  color: var(--frost-ink-3);
+  border-radius: 10px;
+  padding: 8px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  min-height: 40px;
+}
+
+.add-card-btn:hover {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-ice-wash);
+}
+
+/* ---------- agents ---------- */
+
+.agent-list {
+  display: grid;
+  gap: 14px;
+}
+
+.agent-card {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.agent-card-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.agent-actions {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.scope-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scope-chips .chip.scope-rw {
+  color: #0f766e;
+  border-color: rgba(20, 184, 166, 0.42);
+  background: var(--frost-teal-wash);
+}
+
+.scope-chips .chip.scope-r {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.40);
+  background: var(--frost-ice-wash);
+}
+
+.scope-chips .chip.scope-none {
+  opacity: 0.55;
+}
+
+.scope-editor {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.scope-toggles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.scope-toggle {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  min-height: 52px;
+}
+
+.scope-toggle .scope-section {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.scope-toggle.mode-read {
+  border-color: rgba(0, 83, 253, 0.5);
+  box-shadow: 0 0 0 2px rgba(0, 83, 253, 0.12);
+}
+
+.scope-toggle.mode-write {
+  border-color: rgba(26, 127, 55, 0.55);
+  box-shadow: 0 0 0 2px rgba(26, 127, 55, 0.12);
+}
+
+.token-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.token-code {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 0.78rem;
+  word-break: break-all;
+  user-select: all;
+}
+
+/* ---------- settings ---------- */
+
+.settings-section {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 14px;
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.settings-bg-preview {
+  width: 100%;
+  max-width: 420px;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+  background-image: var(--bg-image);
+  background-size: var(--bg-image-size);
+  background-position: var(--bg-image-position);
+  background-repeat: var(--bg-image-repeat);
+  overflow: hidden;
+  display: grid;
+}
+
+.settings-bg-preview > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.settings-bg-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-bg-file {
+  display: none;
+}
+
+.settings-bg-note {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ---------- cockpit widgets ---------- */
+
+.cockpit-card {
+  background: rgba(246, 248, 250, 0.78);
+  backdrop-filter: blur(3px) saturate(112%);
+  -webkit-backdrop-filter: blur(3px) saturate(112%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 18px rgba(31, 35, 40, 0.1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+}
+
+.cockpit-widget-btn {
+  cursor: pointer;
+}
+
+.cockpit-widget-btn:hover {
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 6px 22px rgba(31, 35, 40, 0.13);
+}
+
+.cockpit-card-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.cockpit-card-value {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.cockpit-card-empty {
+  color: var(--muted);
+}
+
+.cockpit-card-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cockpit-card-hint {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.cockpit-clock-date {
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-family: var(--font-mono);
+}
+
+.cockpit-clock-time {
+  font-family: var(--font-mono);
+  font-size: 1.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.cockpit-kanban-row,
+.cockpit-event-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-height: 44px;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cockpit-kanban-row:hover,
+.cockpit-event-row:hover {
+  border-color: rgba(0, 83, 253, 0.45);
+  box-shadow: 0 0 0 2px rgba(0, 83, 253, 0.14);
+}
+
+.cockpit-date-sep {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 12px 2px 6px;
+}
+
+.cockpit-event-group:first-child .cockpit-date-sep {
+  margin-top: 0;
+}
+
+.cockpit-bell {
+  color: var(--warn);
+  flex: none;
+}
+
+/* ---------- activity heatmap ---------- */
+
+.activity-panel {
+  margin-top: 14px;
+}
+
+.activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.activity-head h2 {
+  margin: 0;
+}
+
+.activity-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.activity-legend .activity-cell {
+  width: 10px;
+  height: 10px;
+}
+
+.activity-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.activity-grid {
+  display: grid;
+  gap: 3px;
+  align-items: center;
+  width: max-content;
+}
+
+.activity-tick {
+  font-size: 0.62rem;
+  line-height: 1;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: visible;
+  position: relative;
+  z-index: 1;
+}
+
+.activity-actor {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: rgba(246, 248, 250, 0.95);
+  padding-right: 10px;
+  max-width: 150px;
+  font-size: 0.78rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity-cell {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(31, 35, 40, 0.1);
+  background: rgba(4, 8, 24, 0.45);
+  box-sizing: border-box;
+}
+
+/* Blue intensity scale: rgba(0, 43, 177, 0.06) -> #0053fd full. */
+.activity-cell.lvl-1 {
+  background: rgba(0, 43, 177, 0.06);
+  border-color: transparent;
+}
+
+.activity-cell.lvl-2 {
+  background: rgba(0, 43, 177, 0.28);
+  border-color: transparent;
+}
+
+.activity-cell.lvl-3 {
+  background: rgba(0, 43, 177, 0.5);
+  border-color: transparent;
+}
+
+.activity-cell.lvl-4 {
+  background: rgba(0, 43, 177, 0.74);
+  border-color: transparent;
+}
+
+.activity-cell.lvl-5 {
+  background: #0053fd;
+  border-color: transparent;
+}
+
+/* ---------- frosted panes shared ---------- */
+
+/* Frost Console: glacier-white frosted panels with steel hairlines. */
+.column,
+.agent-card,
+.settings-section {
+  background: var(--frost-glass);
+  backdrop-filter: blur(10px) saturate(118%);
+  -webkit-backdrop-filter: blur(10px) saturate(118%);
+  border: 1px solid var(--frost-hair);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
+}
+
+/* mono for clocks, times, counts and labels */
+.cockpit-card-label,
+.card .chip,
+.scope-chips .chip,
+.activity-tick,
+.cockpit-date-sep,
+.kb-colcount {
+  font-family: var(--font-mono);
+}
+
+/* ---------- service worker update badge ---------- */
+
+.sw-update {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--frost-glass);
+  border: 1px solid rgba(14, 165, 233, 0.30);
+  border-radius: 999px;
+  box-shadow: var(--frost-glow);
+  backdrop-filter: blur(12px) saturate(1.3);
+  font-size: 0.8rem;
+}
+
+/* ---------- mobile ---------- */
+
+.bottom-nav {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .shell {
+    grid-template-columns: 1fr;
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  /* the stacked command bar segments keep their layout but draw no
+     horizontal white separator line */
+  .cmdseg + .cmdseg {
+    border-left: none;
+    border-top: none;
+  }
+
+  /* the login keeps a single column: the card below the moon strip */
+  .login-page {
+    grid-template-columns: minmax(0, 380px);
+  }
+
+  .login-strip {
+    min-height: 148px;
+  }
+
+  .shell .sidebar {
+    display: none;
+  }
+
+  .content {
+    padding: 16px 12px;
+  }
+
+  .bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    /* solid — a translucent bar lets list text bleed through behind labels */
+    background: #f8fafc;
+    border-top: 1px solid var(--frost-hair);
+    padding-bottom: env(safe-area-inset-bottom);
+    z-index: 40;
+  }
+
+  .bottom-nav-item {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 2px;
+    min-height: 56px;
+    padding: 6px 2px;
+    color: var(--frost-ink-3);
+    text-decoration: none;
+    font-size: 0.62rem;
+  }
+
+  .bottom-nav-item > span:last-child {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bottom-nav-item.active {
+    color: var(--frost-ice-deep);
+    box-shadow: inset 0 2px 0 var(--frost-ice);
+  }
+
+  /* the leading glyph (the emoji icon markup is going away with the port) */
+  .bottom-nav-item > span:not(:last-child) {
+    font-size: 1.05rem;
+    line-height: 1.15;
+  }
+
+  .board {
+    grid-template-columns: repeat(5, minmax(78vw, 1fr));
+  }
+
+  .activity-actor {
+    max-width: 96px;
+    font-size: 0.72rem;
+  }
+
+  .sw-update {
+    bottom: calc(86px + env(safe-area-inset-bottom));
+    right: 12px;
+  }
+
+  .field-row {
+    grid-template-columns: 1fr;
+  }
+
+  .shell .btn,
+  .icon-btn,
+  .add-card-btn {
+    min-height: 44px;
+  }
+
+  .icon-btn {
+    width: 44px;
+  }
+}
+
+/* ---------- kanban view tabs / toolbar / table / field manager (custom fields) ---------- */
+
+.kanban-view-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.kanban-tab {
+  background: var(--frost-panel-2);
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  color: var(--frost-ink-2);
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, color .18s ease;
+}
+
+.kanban-tab:hover {
+  border-color: rgba(14, 165, 233, 0.32);
+  color: var(--frost-ice-deep);
+}
+
+.kanban-tab-active {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-ice-wash);
+  color: var(--frost-ice-deep);
+  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.28);
+  font-weight: 600;
+}
+
+.kanban-tab-add {
+  padding: 7px 12px;
+  color: var(--frost-ink-3);
+}
+
+.kanban-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.kanban-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius);
+  background: var(--frost-glass);
+  backdrop-filter: blur(10px) saturate(118%);
+  -webkit-backdrop-filter: blur(10px) saturate(118%);
+  box-shadow: var(--frost-shadow);
+}
+
+.kanban-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.kanban-table th,
+.kanban-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.kanban-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 600;
+  color: var(--frost-ink-3);
+}
+
+.kanban-table tr:last-child td {
+  border-bottom: none;
+}
+
+.cell-input {
+  background: transparent;
+  border: none;
+  font: inherit;
+  color: inherit;
+  width: 100%;
+  min-width: 80px;
+  padding: 2px 0;
+}
+
+.cell-input:focus {
+  outline: none;
+  box-shadow: 0 2px 0 0 var(--frost-ice);
+}
+
+.field-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.field-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field-manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.field-manager-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius-sm);
+  background: var(--frost-panel-2);
+  flex-wrap: wrap;
+}
+
+.field-manager-name,
+.field-name-btn {
+  font-weight: 600;
+  font-size: 0.85rem;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.field-name-btn:hover {
+  text-decoration: underline;
+  color: var(--frost-ice-deep);
+}
+
+.field-manager-add {
+  border: 1px dashed var(--frost-hair-strong);
+  border-radius: var(--frost-radius-sm);
+  padding: 10px;
+  background: transparent;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  text-align: left;
+}
+
+.field-manager-add:hover {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-ice-wash);
+}
+
+.field-options-editor,
+.field-options-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.field-option-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.field-option-row input[type="text"],
+.select,
+input[type="date"],
+input[type="time"] {
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 0.85rem;
+  background: var(--frost-panel-flat);
+  color: var(--frost-ink, inherit);
+  min-height: 38px;
+}
+
+.select {
+  cursor: pointer;
+}
