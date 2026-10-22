@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { ActivityHeatmap } from "../components/ActivityHeatmap";
-import { CommandBar } from "../pages/CommandBar";
-import type { ActivityData, CockpitData } from "../types";
+import { CommandBar, type CommandBarActivityRow } from "../pages/CommandBar";
+import type { ActivityData, ActivityEvent, CockpitData } from "../types";
 import { CARD_COLUMNS } from "../types";
 
 /* ---------------------------------------------------------------------------
@@ -179,9 +179,10 @@ const COCKPIT_CSS = `
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 3px 0;
+  padding: 4px 0;
   font-family: var(--ck-mono);
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.02em;
   color: rgba(226, 234, 255, 0.82);
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
@@ -192,27 +193,31 @@ const COCKPIT_CSS = `
 }
 .ck-cmdb-actor {
   overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 10.5px;
+}
+.ck-cmdb-what {
+  flex: 1;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  flex: 1.2;
-  color: rgba(255, 255, 255, 0.94);
-}
-.ck-cmdb-count {
-  flex: none;
-  white-space: nowrap;
+  text-align: center;
 }
 .ck-cmdb-when {
   flex: none;
-  font-size: 9px;
+  font-size: 9.5px;
   color: rgba(224, 232, 255, 0.6);
   font-variant-numeric: tabular-nums;
+  margin-left: 2px;
 }
-.ck-cmdb-more {
-  padding: 2px 0 0;
-  font-family: var(--ck-mono);
-  font-size: 9px;
-  color: rgba(224, 232, 255, 0.6);
+.ck-cmdb-sep {
+  flex: none;
+  color: rgba(255, 255, 255, 0.4);
+  font-weight: 400;
 }
 .ck-cmdb-live {
   display: flex;
@@ -249,12 +254,17 @@ const COCKPIT_CSS = `
   align-items: stretch;
 }
 
-/* memo board panel — plain compact list, height matches its grid sibling */
+/* memo board panel — plain compact list, height matches its grid sibling;
+   paddings are sized so the widget's own natural height with two memo lines
+   ≈ the act widget's natural height (zero dead space either way) */
 .ck-memo {
   height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.ck-memo .ck-panel-head {
+  padding: 7px 14px 6px;
 }
 .ck-memo-icon {
   appearance: none;
@@ -283,7 +293,7 @@ const COCKPIT_CSS = `
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 2px 13px 6px;
+  padding: 2px 13px 2px;
   min-height: 0;
   flex: 1;
 }
@@ -291,7 +301,7 @@ const COCKPIT_CSS = `
   display: flex;
   align-items: baseline;
   gap: 6px;
-  padding: 7px 2px;
+  padding: 4px 2px;
   border-bottom: 1px solid var(--ck-line-soft);
   font-family: var(--ck-mono);
   font-size: 11px;
@@ -319,7 +329,8 @@ const COCKPIT_CSS = `
   color: var(--ck-ink-3);
 }
 
-/* heatmap panel (ActivityHeatmap component) */
+/* heatmap panel (ActivityHeatmap component) — panel renders its own height;
+   nothing below the grid is added or reserved */
 .ck-heat .activity-panel {
   margin-top: 0;
 }
@@ -340,10 +351,20 @@ const COCKPIT_CSS = `
   font-size: 9.5px;
   color: var(--ck-ink-3);
 }
+/* plain label styling: no white pill highlight behind actor names */
+.ck-heat .activity-actor {
+  background: none;
+  font-family: var(--ck-mono);
+  font-size: 11px;
+  color: var(--ck-ink-2);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
 .ck-heat .activity-scroll {
   overflow-x: auto;
   max-width: 100%;
-  padding: 0 14px 12px;
+  padding: 0 14px 4px;
   scrollbar-width: thin;
   scrollbar-color: rgba(14, 165, 233, 0.35) transparent;
 }
@@ -885,6 +906,107 @@ const COCKPIT_CSS = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* mono TEXT toolbar buttons (SELECT toggle + selection bar actions) */
+.ck-mboard-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  cursor: pointer;
+  font-family: var(--ck-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ck-ice-deep);
+  white-space: nowrap;
+}
+.ck-mboard-btn:hover {
+  color: var(--ck-ice);
+  text-decoration: underline;
+}
+.ck-mboard-btn[aria-pressed="true"] {
+  color: var(--ck-ink);
+  text-decoration: underline;
+}
+.ck-mboard-btn.danger:hover {
+  color: #b4232a;
+}
+.ck-mboard-btn:disabled {
+  color: var(--ck-ink-3);
+  text-decoration: none;
+  cursor: default;
+}
+/* compact selection bar shown while select mode is on */
+.ck-selbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--ck-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--ck-ink-2);
+}
+.ck-selbar-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ck-ink);
+}
+/* select mode: checkbox corner mark on stickers */
+.ck-sticker.selecting {
+  cursor: pointer;
+}
+.ck-stick-check {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  color: var(--ck-ice-deep);
+  border: 1px solid var(--ck-line);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.85);
+  z-index: 2;
+}
+.ck-stick-check.on {
+  background: var(--ck-ice);
+  color: #fff;
+  border-color: var(--ck-ice);
+}
+.ck-sticker.selected {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgba(14, 185, 233, 0.16), 0 2px 6px rgba(15, 23, 42, 0.12);
+}
+/* 3s frost-cyan halo on a memo entered from the widget row */
+@keyframes ckStickerFlash {
+  0%, 70% {
+    box-shadow: 0 0 0 5px rgba(14, 185, 233, 0.45), 0 0 22px 8px rgba(14, 185, 233, 0.35);
+  }
+  100% {
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+  }
+}
+.ck-sticker-flash {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 1px;
+  animation: ckStickerFlash 3s ease forwards;
+  z-index: 6;
+}
+@media (max-width: 760px) {
+  .ck-stick-check {
+    width: 44px;
+    height: 44px;
+    top: 0;
+    right: 0;
+    border-radius: 0 3px 0 0;
+    font-size: 18px;
+  }
+}
 .ck-mboard {
   position: relative;
   height: 54vh;
@@ -1111,6 +1233,42 @@ function relativeDay(dayKey: string, now: Date): string {
   return `${days}d ago`;
 }
 
+/** Compact age label for an ISO timestamp: 45s · 4m · 3h · 2d · then a date. */
+function relativeTime(iso: string, now: Date): string {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "—";
+  const secs = Math.max(0, Math.round((now.getTime() - then) / 1000));
+  if (secs < 60) return secs <= 5 ? "now" : `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  return new Date(then).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+/** Raw activity_log action → readable text; a non-equal verb keeps its value. */
+const EVENT_VERBS: Record<string, string> = {
+  create: "Created",
+  update: "Updated",
+  delete: "Deleted",
+  move: "Moved",
+  login: "Signed in",
+  logout: "Signed out",
+  revoke: "Revoked",
+  scope_change: "Changed scope",
+  api_call: "API call",
+};
+
+/** One-feed-row WHAT text: "Created card \"Fix nav\"" style — verb + the
+ *  detail's object label (the detail already names the object kind). */
+function eventWhat(event: ActivityEvent): string {
+  const verb = EVENT_VERBS[event.action] ?? event.action;
+  const detail = (event.detail ?? "").trim();
+  return detail ? `${verb} ${detail}` : verb;
+}
+
 /** Which age group a UTC day key belongs to (activity history pop-up). */
 function historyGroup(dayKey: string, now: Date): "Today" | "Yesterday" | "This week" | "Earlier" {
   const then = new Date(`${dayKey}T00:00:00Z`).getTime();
@@ -1243,7 +1401,7 @@ function startOfDay(d: Date): number {
 function ruleMatches(
   rule: FilterRule,
   item: CockpitData["kanban_items"][number],
-  assigneeName: string | null
+  assignedName: string | null
 ): boolean {
   switch (rule.field) {
     case "column":
@@ -1267,10 +1425,12 @@ function ruleMatches(
       return startOfDay(due) > startOfDay(target);
     }
     case "assignee": {
-      const has = Boolean(item.assignee_agent_id);
+      // Assignment is resolved 'assignedTo' ("user" or an agent id → display
+      // name via the /api/user/agents map), mirroring KanbanPage's assignedName.
+      const has = Boolean(assignedName);
       if (rule.op === "is empty") return !has;
       if (!has) return rule.op !== "is";
-      return rule.op === "is" ? assigneeName === rule.value : assigneeName !== rule.value;
+      return rule.op === "is" ? assignedName === rule.value : assignedName !== rule.value;
     }
   }
 }
@@ -1300,7 +1460,8 @@ export function CockpitPage() {
   const [data, setData] = useState<CockpitData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [strip, setStrip] = useState<ActivityEntry[]>([]);
+  /* Right-slice feed rows for the CommandBar's stats segment (see loadStrip). */
+  const [strip, setStrip] = useState<CommandBarActivityRow[]>([]);
   const [stripError, setStripError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [actOpen, setActOpen] = useState(false);
@@ -1309,6 +1470,10 @@ export function CockpitPage() {
   const [histError, setHistError] = useState<string | null>(null);
   const [memoOpen, setMemoOpen] = useState(false);
   const [memos, setMemos] = useState<Memo[] | null>(null);
+  const [focusMemoId, setFocusMemoId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selIds, setSelIds] = useState<string[]>([]);
+  const didDrag = useRef(false);
   const [memoError, setMemoError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -1343,19 +1508,38 @@ export function CockpitPage() {
     stripInflight.current = true;
     try {
       const res = await api<ActivityData>("/api/user/activity?days=3");
-      const entries: ActivityEntry[] = [];
-      for (const actor of res.actors) {
-        for (const [dayKey, count] of Object.entries(actor.per_day)) {
-          if ((count ?? 0) > 0) {
-            entries.push({ label: actor.label, dayKey, count });
-          }
-        }
+      const seen = new Date();
+      /* Primary rows: raw activity_log events from the server (newest first),
+       * one-to-one: WHO + WHAT (verb + quoted object) + relative age. */
+      let rows: CommandBarActivityRow[] = res.events.map((event) => ({
+        id: event.id,
+        actor: event.actor,
+        what: eventWhat(event),
+        at: relativeTime(event.at, seen),
+      }));
+      /* Fallback: events absent but aggregates show activity → per-actor rows
+       * reading "<actor> · n action(s) · <last active day>" (no per-event text
+       * exists at aggregate-only levels). Both empty → Pending-tasks panel. */
+      if (rows.length === 0) {
+        rows = res.actors
+          .filter((actor) => actor.total > 0)
+          .map((actor) => {
+            const last = Object.entries(actor.per_day)
+              .filter(([, count]) => (count ?? 0) > 0)
+              .sort((a, b) => (a[0] < b[0] ? 1 : -1))[0]?.[0];
+            return {
+              id: `${actor.id}-${last ?? "quiet"}`,
+              actor: actor.label,
+              what: `${actor.total} action${actor.total === 1 ? "" : "s"}`,
+              at: last ? relativeDay(last, seen) : "quiet",
+            };
+          });
       }
-      entries.sort((a, b) => (a.dayKey < b.dayKey ? 1 : a.dayKey > b.dayKey ? -1 : b.count - a.count));
-      setStrip(entries.slice(0, 6));
+      setStrip(rows.slice(0, 6));
       setStripError(null);
     } catch (err) {
       setStripError(err instanceof Error ? err.message : "Failed to load activity.");
+      setStrip([]);
     } finally {
       stripInflight.current = false;
     }
@@ -1444,20 +1628,59 @@ export function CockpitPage() {
   useEffect(() => {
     if (!actOpen && !memoOpen && !tbOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setActOpen(false);
-        setMemoOpen(false);
-        setEditingId(null);
-        setTbOpen(false);
+      if (event.key !== "Escape") return;
+      if (selectMode) {
+        setSelectMode(false);
+        setSelIds([]);
+        return;
       }
+      setActOpen(false);
+      setMemoOpen(false);
+      setEditingId(null);
+      setTbOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actOpen, memoOpen, tbOpen]);
+  }, [actOpen, memoOpen, tbOpen, selectMode]);
 
   useEffect(() => {
     void loadMemos();
   }, [loadMemos]);
+
+  /* Highlight-on-entry: the widget row click hands the memo id over here; the
+   * card rests under a frost-cyan halo for 3s, then it fades. */
+  useEffect(() => {
+    if (!focusMemoId) return;
+    const id = setTimeout(() => setFocusMemoId(null), 3000);
+    return () => clearTimeout(id);
+  }, [focusMemoId]);
+
+  /** Open the note board; focusId (a widget-row click) triggers the halo and a
+   *  soft scroll-to so the tapped memo is visible in a crowded board. */
+  function openMemoBoard(memoId?: string | null) {
+    setSelectMode(false);
+    setEditingId(null);
+    setMemoOpen(true);
+    if (memoId) setFocusMemoId(memoId);
+  }
+
+  /** Mass delete: only runs from the explicit DELETE button in select mode. */
+  async function deleteSelectedMemos() {
+    if (selIds.length === 0) return;
+    const ids = [...selIds];
+    try {
+      await Promise.all(
+        ids.map((id) => api(`/api/user/memos/${id}`, { method: "DELETE" }))
+      );
+      setMemos((prev) => (prev ?? []).filter((m) => !ids.includes(m.id)));
+      setMemoError(null);
+    } catch (err) {
+      setMemoError(err instanceof Error ? err.message : "Could not delete memo.");
+      void loadMemos();
+    }
+    setSelIds([]);
+    setSelectMode(false);
+  }
 
   const items = data?.kanban_items ?? [];
   const upcoming = (data?.upcoming_events ?? []).filter((event) => event.kind !== "reminder");
@@ -1486,9 +1709,16 @@ export function CockpitPage() {
   const eventGroups = groupByDay(upcoming, now);
   const pending = data?.pending_tasks ?? 0;
 
-  /* task board widget: AND-combined client filtering over already-fetched cards */
-  const itemName = (item: CockpitData["kanban_items"][number]): string | null =>
-    item.assignee_agent_id ? (agentById.current.get(item.assignee_agent_id)?.name ?? null) : null;
+  /* task board widget: AND-combined client filtering over already-fetched cards.
+     Assignment resolves the 'assignedTo' value ("user" → "Me", agent id → name
+     via /api/user/agents), falling back to the legacy assignee id the cockpit
+     endpoint still ships. Same resolvedName() pattern as KanbanPage. */
+  const itemName = (item: CockpitData["kanban_items"][number]): string | null => {
+    const value = item.assigned_to ?? (item.assignee_agent_id || null);
+    if (!value) return null;
+    if (value === "user") return "Me";
+    return agentById.current.get(value)?.name ?? value;
+  };
   const boardItems = sortBoardItems(
     items.filter((item) =>
       tbFilter.rules.every((rule) => ruleMatches(rule, item, itemName(item)))
@@ -1547,19 +1777,25 @@ export function CockpitPage() {
     setMemos((prev) => (prev ?? []).map((m) => (m.id === id ? res.item : m)));
   }
 
-  async function createMemo() {
+  /** POST /api/user/memos at an exact spot (defaults to a free spot); the
+   *  caller decides UI: openEditor===false adds the note silently (widget +). */
+  async function createMemo(opts?: { spot?: { x: number; y: number }; silent?: boolean }) {
     try {
-      const spot = findFreeSpot(memoList);
-      const text = `New memo ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+      const spot = opts?.spot ?? findFreeSpot(memoList);
+      const text = opts?.silent ? "" : `New memo ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
       const res = await api<{ item: Memo }>("/api/user/memos", {
         method: "POST",
         body: JSON.stringify({ ...spot, title: text, content: "" }),
       });
       setMemos((prev) => [res.item, ...(prev ?? [])]);
-      setEditingId(res.item.id);
-      setDraft(`${res.item.title}\n`);
+      if (!opts?.silent) {
+        setEditingId(res.item.id);
+        setDraft("");
+      }
+      return res.item;
     } catch (err) {
       setMemoError(err instanceof Error ? err.message : "Could not create memo.");
+      return null;
     }
   }
 
@@ -1580,7 +1816,7 @@ export function CockpitPage() {
   }
 
   function startDrag(event: React.PointerEvent<HTMLDivElement>, memo: Memo) {
-    if (isMobile || editingId === memo.id) return;
+    if (selectMode || isMobile || editingId === memo.id) return;
     const board = boardRef.current;
     if (!board) return;
     const rect = board.getBoundingClientRect();
@@ -1588,8 +1824,12 @@ export function CockpitPage() {
     const startX = event.clientX;
     const startY = event.clientY;
     event.preventDefault();
+    // any movement voids the trailing click so board click-to-pin never fires
+    let moved = false;
+    didDrag.current = false;
 
     const onMove = (ev: PointerEvent) => {
+      moved = true;
       setDragPos({
         id: memo.id,
         x: Math.min(94, Math.max(2, memo.x + ((ev.clientX - startX) / rect.width) * 100)),
@@ -1599,6 +1839,8 @@ export function CockpitPage() {
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      didDrag.current = moved;
+      if (moved) setTimeout(() => { didDrag.current = false; }, 50);
       const x = Math.min(94, Math.max(2, memo.x + ((ev.clientX - startX) / rect.width) * 100));
       const y = Math.min(94, Math.max(2, memo.y + ((ev.clientY - startY) / rect.height) * 100));
       setDragPos(null);
@@ -1657,40 +1899,45 @@ export function CockpitPage() {
               activity={
                 stripError || strip.length === 0
                   ? undefined
-                  : strip.map((entry) => ({
-                      actor: entry.label,
-                      actions: entry.count,
-                      at: relativeDay(entry.dayKey, now),
-                    }))
+                  : // raw rows from /api/user/activity, mapped one-to-one
+                    strip
               }
             />
 
             <section className="ck-instruments" aria-label="Instrument deck">
-              <article className="fc-panel ck-panel ck-memo" aria-labelledby="memo-title">
+              <article
+                className="fc-panel ck-panel ck-memo"
+                aria-labelledby="memo-title"
+                role="button"
+                tabIndex={0}
+                title="Open the quick-note board"
+                onClick={() => openMemoBoard()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openMemoBoard();
+                  }
+                }}
+                style={{ cursor: "pointer" }}
+              >
                 <div className="ck-panel-head">
-                  <h2 id="memo-title">Memo board</h2>
+                  <h2 id="memo-title">Quick note</h2>
                   <button
                     type="button"
                     className="ck-memo-icon"
-                    aria-label="Open memo board"
-                    onClick={() => setMemoOpen(true)}
+                    aria-label="Pin a new quick note"
+                    title="Pin a new quick note"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void createMemo({ silent: true });
+                    }}
                   >
                     +
                   </button>
                 </div>
                 <div
                   className="ck-memo-list"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setMemoOpen(true)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setMemoOpen(true);
-                    }
-                  }}
-                  // keyboard opens the pop-up without navigating anywhere
-                  style={{ cursor: "pointer" }}
+                  style={{ cursor: "inherit" }}
                 >
                   {memoError ? (
                     <div className="error-text" role="alert" onClick={(e) => e.stopPropagation()}>
@@ -1707,13 +1954,29 @@ export function CockpitPage() {
                       </button>
                     </div>
                   ) : (memos ?? []).length === 0 ? (
-                    <p className="ck-empty" onClick={(e) => e.stopPropagation()}>
-                      No memos pinned yet
-                    </p>
+                    // empty state is clickable too: the whole article opens the board
+                    <p className="ck-empty">No quick notes yet</p>
                   ) : (
                     <>
                       {memoList.slice(0, 4).map((memo) => (
-                        <div key={memo.id} className="ck-memo-line">
+                        <div
+                          key={memo.id}
+                          className="ck-memo-line"
+                          role="button"
+                          tabIndex={0}
+                          title={`Open this note — ${memo.title || "Untitled"}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openMemoBoard(memo.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openMemoBoard(memo.id);
+                            }
+                          }}
+                        >
                           <span className="ck-memo-line-title">{memo.title || "Untitled"}</span>
                           <span className="ck-memo-line-date">
                             ·{" "}
@@ -2113,9 +2376,9 @@ export function CockpitPage() {
             }
           }}
         >
-          <div className="ck-modal memos" role="dialog" aria-label="Memo board">
+          <div className="ck-modal memos" role="dialog" aria-label="Quick note board">
             <div className="ck-modal-head">
-              <h2>Memo board</h2>
+              <h2>Quick note board</h2>
               <button
                 type="button"
                 className="ck-modal-close"
@@ -2123,15 +2386,52 @@ export function CockpitPage() {
                 onClick={() => {
                   setMemoOpen(false);
                   setEditingId(null);
+                  setSelectMode(false);
+                  setSelIds([]);
                 }}
               >
                 ×
               </button>
             </div>
             <div className="ck-mboard-toolbar">
-              <span className="ck-mboard-hint">
-                Drag stickers to place them · click to edit — first line becomes the title
-              </span>
+              {selectMode ? (
+                <span className="ck-selbar" role="status">
+                  <span className="ck-selbar-count">{selIds.length} selected</span>
+                  <button
+                    type="button"
+                    className="ck-mboard-btn danger"
+                    disabled={selIds.length === 0}
+                    onClick={() => void deleteSelectedMemos()}
+                  >
+                    DELETE
+                  </button>
+                  <button
+                    type="button"
+                    className="ck-mboard-btn"
+                    onClick={() => {
+                      setSelectMode(false);
+                      setSelIds([]);
+                    }}
+                  >
+                    CANCEL
+                  </button>
+                </span>
+              ) : (
+                <span className="ck-mboard-hint">
+                  Drag stickers to place them · click to edit — first line becomes the title
+                </span>
+              )}
+              <button
+                type="button"
+                className="ck-mboard-btn"
+                aria-pressed={selectMode}
+                onClick={() => {
+                  setSelectMode((prev) => !prev);
+                  setSelIds([]);
+                }}
+              >
+                {selectMode ? "EXIT SELECT" : "SELECT"}
+              </button>
               <button
                 type="button"
                 className="ck-memo-icon"
@@ -2147,20 +2447,48 @@ export function CockpitPage() {
                   {memoError}
                 </div>
               )}
-              <div className="ck-mboard" ref={boardRef}>
+              <div
+                className="ck-mboard"
+                ref={boardRef}
+                // Clicking bare board surface pins a note at that position
+                // (click % coords) — works on an empty board too. Sticker
+                // pointer-downs stop propagation; a just-ended drag is ignored.
+                onClick={(e) => {
+                  if (selectMode || editingId) return;
+                  const target = e.target as Element;
+                  if (target.closest(".ck-sticker, .ck-mboard-btn, .ck-memo-icon")) return;
+                  if (didDrag.current) {
+                    didDrag.current = false;
+                    return;
+                  }
+                  const board = boardRef.current;
+                  if (!board) return;
+                  const rect = board.getBoundingClientRect();
+                  if (rect.width === 0 || rect.height === 0) return;
+                  const clampPct = (v: number) => Math.min(94, Math.max(2, Math.round(v)));
+                  void createMemo({
+                    spot: {
+                      x: clampPct(((e.clientX - rect.left) / rect.width) * 100),
+                      y: clampPct(((e.clientY - rect.top) / rect.height) * 100),
+                    },
+                  });
+                }}
+              >
                 {memoList.length === 0 ? (
                   <p className="ck-empty" style={{ padding: 14 }}>
-                    No memos yet — press + to pin one.
+                    Click anywhere on this board to pin a note there.
                   </p>
                 ) : (
                   memoList.map((memo) => {
                     const pos = positionOf(memo);
                     const editing = editingId === memo.id;
+                    const selected = selectMode && selIds.includes(memo.id);
+                    const flashing = focusMemoId === memo.id;
                     return (
                       <div
                         key={memo.id}
                         id={`ck-sticker-${memo.id}`}
-                        className={`ck-sticker${dragPos?.id === memo.id ? " dragging" : ""}${editing ? " editing" : ""}`}
+                        className={`ck-sticker${dragPos?.id === memo.id ? " dragging" : ""}${editing ? " editing" : ""}${selectMode ? " selecting" : ""}${selected ? " selected" : ""}${flashing ? " ck-sticker-flash" : ""}`}
                         style={
                           isMobile
                             ? undefined
@@ -2169,9 +2497,34 @@ export function CockpitPage() {
                                 top: `calc(${pos.y}% - 48px)`,
                               }
                         }
-                        onPointerDown={(e) => startDrag(e, memo)}
-                        onDoubleClick={() => startEditing(memo)}
+                        onPointerDown={(e) => {
+                          // bare-board click-to-pin must not fire for stickers
+                          e.stopPropagation();
+                          startDrag(e, memo);
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectMode && !editing) {
+                            e.preventDefault();
+                            setSelIds((prev) =>
+                              prev.includes(memo.id)
+                                ? prev.filter((id) => id !== memo.id)
+                                : [...prev, memo.id]
+                            );
+                          }
+                        }}
+                        onDoubleClick={() => {
+                          if (!selectMode) startEditing(memo);
+                        }}
                       >
+                        {selectMode && !editing && (
+                          <span
+                            className={`ck-stick-check${selected ? " on" : ""}`}
+                            aria-hidden="true"
+                          >
+                            {selected ? "✓" : ""}
+                          </span>
+                        )}
                         {editing ? (
                           <>
                             <textarea

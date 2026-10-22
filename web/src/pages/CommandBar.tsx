@@ -16,11 +16,15 @@ function relativeTime(target: Date, now: Date): string {
   return `in ${Math.round(hours / 24)}d`;
 }
 
-/** One compact activity row for the right segment. `at` is a precomputed
- *  relative-time label (the CommandBar stays dumb about dates). */
+/** One compact activity-log row for the right segment: WHO + WHAT + time.
+ *  `what` is precomputed in CockpitPage (the CommandBar stays dumb about the
+ *  activity-entry schema); for activity_log event entries it carries the
+ *  specific action/object text, falling back to a per-actor action count when
+ *  the server shipped only aggregates. */
 export type CommandBarActivityRow = {
+  id: string;
   actor: string;
-  actions: number;
+  what: string;
   at: string;
 };
 
@@ -144,22 +148,19 @@ export function CommandBar({ pending, nextEvent, activity }: CommandBarProps) {
               aria-label="Recent activity"
               title="Recent activity — click for full history"
             >
-              {activity.slice(0, 6).map((row, i) => (
+              {activity.slice(0, 6).map((row) => (
                 <div
-                  key={`${row.actor}-${row.at}-${i}`}
+                  key={row.id}
                   className="ck-cmdb-row"
-                  title={`${row.actor} · ${row.actions} action${row.actions === 1 ? "" : "s"} · ${row.at}`}
+                  title={`${row.actor} · ${row.what} · ${row.at}`}
                 >
                   <span className="ck-cmdb-actor">{row.actor}</span>
-                  <span className="ck-cmdb-count">
-                    {row.actions} action{row.actions === 1 ? "" : "s"}
-                  </span>
+                  <span className="ck-cmdb-sep" aria-hidden="true">&nbsp;·&nbsp;</span>
+                  <span className="ck-cmdb-what">{row.what}</span>
+                  <span className="ck-cmdb-sep" aria-hidden="true">&nbsp;·&nbsp;</span>
                   <span className="ck-cmdb-when">{row.at}</span>
                 </div>
               ))}
-              {(activity.length > 6) && (
-                <div className="ck-cmdb-more">+{activity.length - 6} more</div>
-              )}
               <div className="ck-cmdb-live" aria-hidden="true">
                 <span className="ck-cmdb-live-dot" />
                 <span className="ck-cmdb-live-label">LIVE</span>

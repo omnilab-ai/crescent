@@ -17,6 +17,14 @@ function dayKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+export type ActivityEvent = {
+  id: string;
+  actor: string;
+  action: string;
+  detail: string | null;
+  at: string;
+};
+
 export type ActivityActor = {
   type: "user" | "agent";
   id: string;
@@ -78,9 +86,13 @@ activityRoutes.get("/activity", async (c) => {
 
   const rows = await db
     .select({
+      id: activityLog.id,
       actorType: activityLog.actorType,
       userId: activityLog.userId,
       agentId: activityLog.agentId,
+      section: activityLog.section,
+      action: activityLog.action,
+      detail: activityLog.detail,
       createdAt: activityLog.createdAt,
     })
     .from(activityLog)
@@ -126,5 +138,23 @@ activityRoutes.get("/activity", async (c) => {
     }),
   ];
 
-  return c.json({ days, since: sinceDate.toISOString(), actors });
+  /* Raw who-did-what rows: newest first, capped at 24, drawn from the same
+   * windowed row set the aggregates above use (one query, no extra round-trip).
+   * Actor: user rows are "You"; agent rows resolve the agent's display name via
+   * the activeAgents map, falling back to "Agent" when the id cannot be
+   * resolved (e.g. the agent was renamed or removed). */
+  const agentNames = new Map(activeAgents.map((agent) => [agent.id, agent.name]));
+  const events: ActivityEvent[] = rows
+    .slice()
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, 24)
+    .map((row) => ({
+      id: row.id,
+      actor: row.actorType === "user" ? "You" : agentNames.get(row.agentId ?? "") ?? "Agent",
+      action: row.action,
+      detail: row.detail,
+      at: row.createdAt.toISOString(),
+    }));
+
+  return c.json({ days, since: sinceDate.toISOString(), actors, events });
 });

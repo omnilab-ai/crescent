@@ -1163,7 +1163,6 @@ type CardDraft = {
   description: string;
   column: CardColumn;
   priority: number;
-  assigneeAgentId: string;
   dueDate: string; // yyyy-mm-dd
   remindAt: string; // datetime-local, "" clears
   assignedTo: string; // "user" or an agent id, "" unassigned
@@ -1175,7 +1174,6 @@ const emptyDraft: CardDraft = {
   description: "",
   column: "inbox",
   priority: 0,
-  assigneeAgentId: "",
   dueDate: "",
   remindAt: "",
   assignedTo: "",
@@ -1201,7 +1199,6 @@ function toDraft(card: WorkingCard, fields: CardField[]): CardDraft {
     description: card.description ?? "",
     column: card.column,
     priority: card.priority,
-    assigneeAgentId: card.assigneeAgentId ?? "",
     dueDate: card.dueDate ? card.dueDate.slice(0, 10) : "",
     remindAt: toLocalInput(card.remindAt),
     assignedTo: card.assignedTo ?? "",
@@ -1224,7 +1221,6 @@ function draftToBody(draft: CardDraft) {
     title: draft.title,
     description: draft.description.trim() ? draft.description.trim() : null,
     priority: draft.priority,
-    assigneeAgentId: draft.assigneeAgentId || null,
     dueDate: draft.dueDate
       ? new Date(`${draft.dueDate}T00:00:00Z`).toISOString()
       : null,
@@ -2150,11 +2146,6 @@ export function KanbanPage() {
                             → {assignedName(card.assignedTo)}
                           </span>
                         )}
-                        {card.assigneeName && (
-                          <span className="kb-chip kb-chip--agent">
-                            {card.assigneeName}
-                          </span>
-                        )}
                         {fields.map((field) => {
                           const shown = fieldDisplay(
                             field,
@@ -2217,7 +2208,6 @@ export function KanbanPage() {
                   <th>Description</th>
                   <th>Column</th>
                   <th>Priority</th>
-                  <th>Assignee</th>
                   <th>Due</th>
                   <th>Remind</th>
                   <th>Assigned to</th>
@@ -2310,24 +2300,6 @@ export function KanbanPage() {
                           {PRIORITY_LABELS.map((label, i) => (
                             <option key={label} value={i}>
                               {label}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td>
-                        <select
-                          className="cell-input"
-                          value={card.assigneeAgentId ?? ""}
-                          onChange={(e) =>
-                            void patchCard(card, {
-                              assigneeAgentId: e.target.value || null,
-                            })
-                          }
-                        >
-                          <option value="">—</option>
-                          {activeAgents.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name}
                             </option>
                           ))}
                         </select>
@@ -2544,22 +2516,6 @@ export function KanbanPage() {
               </label>
             </div>
             <div className="field-row">
-              <label className="field">
-                <span>Assignee</span>
-                <select
-                  value={draft.assigneeAgentId}
-                  onChange={(e) =>
-                    setDraft({ ...draft, assigneeAgentId: e.target.value })
-                  }
-                >
-                  <option value="">Unassigned</option>
-                  {activeAgents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
               <label className="field">
                 <span>Due date</span>
                 <input

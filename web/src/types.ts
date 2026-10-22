@@ -60,6 +60,9 @@ export type CockpitKanbanItem = {
   priority: number;
   due_date: string | null;
   assignee_agent_id: string | null;
+  /** First-class assignment: "user" or an agent id ("" unassigned). New field;
+   *  assignee_agent_id is the legacy snapshot the cockpit endpoint still sends. */
+  assigned_to?: string | null;
 };
 
 export type CockpitEvent = {
@@ -85,10 +88,20 @@ export type ActivityActor = {
   per_day: Record<string, number>;
 };
 
+export type ActivityEvent = {
+  id: string;
+  actor: string;
+  action: string;
+  detail: string | null;
+  at: string;
+};
+
 export type ActivityData = {
   days: number;
   since: string;
   actors: ActivityActor[];
+  /** Raw activity_log rows (newest first) for who-did-what feed rows. */
+  events: ActivityEvent[];
 };
 
 export type VaultItem = {
