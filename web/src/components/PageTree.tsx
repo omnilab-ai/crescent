@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { DatabaseBlock, ShortcutBlock, TableBlock } from "../types";
+import type { ColumnsBlock, DatabaseBlock, ShortcutBlock, TableBlock } from "../types";
 
 export type PageBlock =
   | { type: "paragraph" | "heading"; text: string }
@@ -8,6 +8,7 @@ export type PageBlock =
   | { type: "divider" }
   | TableBlock
   | DatabaseBlock
+  | ColumnsBlock
   | ShortcutBlock;
 
 export type PageNode = {

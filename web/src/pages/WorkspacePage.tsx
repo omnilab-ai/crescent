@@ -9,6 +9,7 @@ import {
   type PageNode,
   type TreeEntry,
 } from "../components/PageTree";
+import type { ColumnAtomic } from "../types";
 
 /* ------------------------------------------------------------------ styles
    Frost Console workspace. Everything is namespaced `fc-ws-*` and resolves
@@ -959,7 +960,332 @@ const PAGE_CSS = `
 .fc-ws-block-x:focus-visible { opacity: 1; }
 .fc-ws-block-x:hover { color: #b91c1c; background: var(--frost-rose-wash); }
 .fc-ws-divider-x { font-family: var(--frost-mono); }
-.fc-ws-divider-row:hover .fc-ws-x { opacity: 1; }
+.fc-ws-divider-row:hover .fc-ws-row-btn { opacity: 1; }
+
+/* ---------- columns block: a sliced row of lanes ---------- */
+
+.fc-ws-columns {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  margin-top: 4px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.4);
+  padding: 6px 40px 6px 6px;
+}
+.fc-ws-lane {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 10px;
+}
+.fc-ws-lane + .fc-ws-lane { border-left: 1px solid var(--frost-hair-strong); }
+.fc-ws-lane-cap {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+.fc-ws-lane-x {
+  opacity: 0;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.fc-ws-lane:hover .fc-ws-lane-x,
+.fc-ws-lane-x:focus-visible { opacity: 1; }
+.fc-ws-lane-x:hover { color: #b91c1c; background: var(--frost-rose-wash); }
+.fc-ws-lane-text {
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--frost-ink);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.fc-ws-lane-text.is-heading { font-size: 16px; font-weight: 600; letter-spacing: -0.008em; color: var(--frost-ink); }
+.fc-ws-lane-text::placeholder { color: var(--frost-ink-3); }
+.fc-ws-lane-text:hover { border-color: var(--frost-hair-soft); }
+.fc-ws-lane-text:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.42);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.fc-ws-lane-row { display: flex; align-items: flex-start; gap: 4px; }
+.fc-ws-lane-gutter {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  color: var(--frost-ink-3);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.fc-ws-lane-check { margin-top: 5px; }
+.fc-ws-col-add {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--frost-ink-2);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 12px;
+  line-height: 1;
+}
+.fc-ws-col-add:hover { color: var(--frost-ice-deep); border-color: rgba(14, 165, 233, 0.38); background: var(--frost-ice-wash); }
+.fc-ws-col-add:disabled { opacity: 0.35; cursor: default; }
+
+/* ---------- configure modal (database binding) ---------- */
+
+.fc-ws-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.fc-ws-modal-back {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: rgba(14, 20, 30, 0.28);
+  backdrop-filter: blur(10px) saturate(110%);
+  -webkit-backdrop-filter: blur(10px) saturate(110%);
+}
+.fc-ws-modal-card {
+  position: relative;
+  width: min(420px, 100%);
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 18px 14px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 14px;
+  background: rgba(251, 253, 255, 0.93);
+  box-shadow: var(--frost-shadow-lift);
+  backdrop-filter: blur(18px) saturate(118%);
+  -webkit-backdrop-filter: blur(18px) saturate(118%);
+}
+.fc-ws-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--frost-ink);
+}
+.fc-ws-modal-close {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+}
+.fc-ws-modal-close:hover { color: #b91c1c; background: var(--frost-rose-wash); }
+.fc-ws-modal-search {
+  margin-top: 12px;
+  padding: 5px 9px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--frost-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-family: var(--frost-mono);
+}
+.fc-ws-modal-search:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.42);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.fc-ws-modal-list {
+  flex: 1;
+  min-height: 80px;
+  margin-top: 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+.fc-ws-db-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--frost-ink-2);
+  text-align: left;
+}
+.fc-ws-db-opt:hover { border-color: rgba(14, 165, 233, 0.34); background: var(--frost-ice-wash); }
+.fc-ws-db-opt.is-on {
+  border-color: rgba(14, 165, 233, 0.5);
+  color: var(--frost-ice-deep);
+  background: var(--frost-ice-wash);
+}
+.fc-ws-db-opt-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--frost-steel);
+  border-radius: 999px;
+}
+.fc-ws-db-opt.is-on .fc-ws-db-opt-dot { background: var(--frost-ice-deep); border-color: var(--frost-ice-deep); }
+.fc-ws-db-opt-id {
+  margin-left: auto;
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--frost-ink-3);
+}
+.fc-ws-modal-min {
+  padding: 14px 2px;
+  font-family: var(--frost-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--frost-ink-3);
+}
+.fc-ws-modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--frost-hair-strong);
+}
+.fc-ws-modal-none { font-family: var(--frost-mono); font-size: 10.5px; letter-spacing: 0.1em; color: var(--frost-ink-3); }
+
+/* configure affordance on the db card */
+.fc-ws-db-config {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--frost-ink-2);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.fc-ws-db-config:hover { color: var(--frost-ice-deep); border-color: rgba(14, 165, 233, 0.38); background: var(--frost-ice-wash); }
+
+/* shortcut target-type pick */
+.fc-ws-sc-kind {
+  flex: none;
+  display: flex;
+  gap: 0;
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.fc-ws-sc-kind button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.fc-ws-sc-kind button.is-on { color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
+.fc-ws-sc-picker {
+  margin-top: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 10px;
+  background: rgba(251, 253, 255, 0.94);
+  box-shadow: var(--frost-shadow-lift);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fc-ws-sc-page {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--frost-ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.fc-ws-sc-page:hover { border-color: rgba(14, 165, 233, 0.3); background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.fc-ws-sc-page-tag {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.16em;
+  color: var(--frost-ink-3);
+}
+.fc-ws-sc-btn {
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  color: var(--frost-ink);
+  text-decoration: none;
+  padding: 4px 12px;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 999px;
+  background: #ffffff;
+  cursor: pointer;
+}
+.fc-ws-sc-btn:hover { border-color: rgba(14, 165, 233, 0.42); background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.fc-ws-db-note { font-family: var(--frost-mono); }
+.fc-ws-db-name { min-width: 0; flex: 1; }
 
 /* ---------- phones: the rail folds above the sheet ---------- */
 
@@ -968,6 +1294,16 @@ const PAGE_CSS = `
 @media (max-width: 760px) {
   .fc-ws-body { grid-template-columns: minmax(0, 1fr); }
   .fc-ws-drawer-btn { display: inline-flex; }
+  /* no hover on touch: delete buttons must ALWAYS be visible */
+  .fc-ws-divider-row .fc-ws-row-btn,
+  .fc-ws-db .fc-ws-block-x,
+  .fc-ws-shortcut .fc-ws-block-x,
+  .fc-ws-twrap .fc-ws-block-x,
+  .fc-ws-columns .fc-ws-lane-x { opacity: 1; }
+  /* sliced lanes stack vertically on phones */
+  .fc-ws-columns { flex-direction: column; padding: 6px 46px 6px 6px; align-items: stretch; }
+  .fc-ws-lane + .fc-ws-lane { border-left: 0; border-top: 1px solid var(--frost-hair-strong); }
+  .fc-ws-db-row { flex-wrap: wrap; }
   .fc-ws-rail {
     position: static;
     min-height: 0;
@@ -994,6 +1330,7 @@ const BLOCK_LABELS: Record<PageBlock["type"], string> = {
   todo: "Checklist",
   bullet: "Bullet",
   divider: "Divider",
+  columns: "Slice",
   table: "Table",
   database: "Database link",
   shortcut: "Shortcut",
@@ -1008,6 +1345,8 @@ const isTextType = (t: PageBlock["type"]): t is "paragraph" | "heading" | "todo"
    structured blocks) */
 function buildBlock(type: PageBlock["type"]): PageBlock {
   if (type === "divider") return { type: "divider" };
+  if (type === "columns")
+    return { type: "columns", lanes: [[{ type: "paragraph", text: "" }], [{ type: "paragraph", text: "" }]] };
   if (type === "todo") return { type: "todo", text: "", checked: false };
   if (type === "table")
     return { type: "table", rows: [["", "", ""], ["", "", ""], ["", "", ""]] };
@@ -1025,7 +1364,8 @@ const SLASH_ITEMS: SlashItem[] = [
   { label: "Heading 2", type: "heading", tag: "H2", hint: "Sub-heading" },
   { label: "Checklist", type: "todo", tag: "TODO", hint: "Track tasks with checkboxes" },
   { label: "Bullet list", type: "bullet", tag: "BUL", hint: "Simple bullets" },
-  { label: "Slice line / Divider", type: "divider", tag: "HR", hint: "Full-width comment divider" },
+  { label: "Divider", type: "divider", tag: "HR", hint: "Full-width rule" },
+  { label: "Slice", type: "columns", tag: "SL", hint: "Split the row into 2+ columns" },
   { label: "Table", type: "table", tag: "TBL", hint: "3x3 grid, first row header" },
   { label: "Database link", type: "database", tag: "DB", hint: "Linked database card" },
   { label: "Shortcut", type: "shortcut", tag: "LINK", hint: "Button opening a URL" },
@@ -1061,6 +1401,20 @@ function caretBottomLeft(el: HTMLElement): { x: number; y: number } | null {
   return { x, y };
 }
 
+/* coerce stored lanes back into atomic text blocks; anything foreign is tossed */
+function guardAtomic(b: Record<string, unknown>): ColumnAtomic | null {
+  if (!b || typeof b.type !== "string" || typeof b.text !== "string") return null;
+  if (b.type === "todo") return { type: "todo", text: b.text, checked: b.checked === true };
+  if (b.type === "paragraph" || b.type === "heading" || b.type === "bullet") {
+    return { type: b.type, text: b.text };
+  }
+  return null;
+}
+
+function emptyLane(): ColumnAtomic[] {
+  return [{ type: "paragraph", text: "" }];
+}
+
 function normalizeContent(raw: unknown): PageBlock[] {
   if (!Array.isArray(raw)) return [{ type: "paragraph", text: "" }];
   const blocks: PageBlock[] = [];
@@ -1083,6 +1437,15 @@ function normalizeContent(raw: unknown): PageBlock[] {
         .filter((r) => Array.isArray(r))
         .map((r) => r.map((c) => (typeof c === "string" ? c : "")));
       if (rows.length) blocks.push({ type: "table", rows });
+    } else if (b.type === "columns" && Array.isArray(b.lanes)) {
+      // guard: 1..5 lanes, each lane only atomic text blocks, never nested columns
+      const lanes = b.lanes
+        .filter((lane) => Array.isArray(lane))
+        .map((lane) => (lane as Array<Record<string, unknown>>).map(guardAtomic))
+        .map((lane) => lane.filter((blk): blk is ColumnAtomic => blk !== null))
+        .filter((lane) => lane.length > 0)
+        .slice(0, 5);
+      blocks.push({ type: "columns", lanes: lanes.length ? lanes : [[{ type: "paragraph", text: "" }]] });
     } else if (b.type === "database") {
       blocks.push({
         type: "database",
@@ -1367,6 +1730,23 @@ export function WorkspacePage() {
       setLoadError("Could not delete the page. Try again.");
       window.setTimeout(() => setLoadError(null), 4000);
     }
+  };
+
+  /* ---------- open page from an internal shortcut: select it in the tree,
+     expand its ancestry, fold the mobile drawer ---------- */
+  const openPage = (pageId: string) => {
+    if (!pages.some((p) => p.id === pageId)) return;
+    // expand the ancestry so the tree shows where we landed
+    const byId = new Map(pages.map((p) => [p.id, p]));
+    const expand = new Set(open);
+    let cur: PageNode | undefined = byId.get(pageId);
+    while (cur?.parentId) {
+      expand.add(cur.parentId);
+      cur = byId.get(cur.parentId);
+    }
+    setOpen(expand);
+    setSelectedId(pageId);
+    setDrawerOpen(false);
   };
 
   const addParagraphAfter = (index: number) => {
@@ -1775,6 +2155,8 @@ export function WorkspacePage() {
                       onAddCol={addCol}
                       onDelRow={delRow}
                       onDelCol={delCol}
+                      pages={pages}
+                      onOpenPage={openPage}
                     />
                   ))}
                   <div className="fc-ws-inserts">
@@ -1987,6 +2369,192 @@ function TableCell(props: {
   );
 }
 
+const MAX_LANES = 5;
+
+/* A "slice": one row split into 2+ lanes. Each lane reuses the same atomic
+   text-block editing feel as top-level blocks (textarea, Enter adds in-lane,
+   Backspace on empty merges / removes in-lane). Autosaves via changeBlock. */
+function ColumnsBlockView(props: {
+  block: Extract<PageBlock, { type: "columns" }>;
+  index: number;
+  onChange: OnChange;
+  onRemove: (index: number) => void;
+}) {
+  const { block, index } = props;
+  const [focusKey, setFocusKey] = useState<{ key: string; seq: number; at?: number } | null>(null);
+  const refMap = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    if (!focusKey) return;
+    const el = refMap.current.get(focusKey.key);
+    if (el) {
+      el.focus();
+      const len = focusKey.at ?? el.value.length;
+      el.setSelectionRange(len, len);
+    }
+  }, [focusKey]);
+
+  // auto-grow every lane textarea to its content on each render
+  useEffect(() => {
+    for (const el of refMap.current.values()) {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    }
+  });
+
+  const lanes = block.lanes.length ? block.lanes : [emptyLane()];
+
+  const setLanes = (next: ColumnAtomic[][]) => props.onChange(index, { type: "columns", lanes: next });
+
+  const laneKey = (li: number, bi: number) => `${index}:${li}:${bi}`;
+
+  const setText = (li: number, bi: number, blk: ColumnAtomic, text: string) => {
+    const next = lanes.map((l) => l.slice());
+    next[li][bi] =
+      blk.type === "todo" ? { type: "todo", text, checked: blk.checked } : { type: blk.type, text };
+    setLanes(next);
+  };
+
+  const enterIn = (li: number, bi: number, blk: ColumnAtomic) => {
+    const next = lanes.map((l) => l.slice());
+    const spawn: ColumnAtomic =
+      blk.type === "todo" ? { type: "todo", text: "", checked: false } : blk.type === "bullet" ? { type: "bullet", text: "" } : { type: "paragraph", text: "" };
+    next[li].splice(bi + 1, 0, spawn);
+    seqRef.current += 1;
+    setFocusKey({ key: laneKey(li, bi + 1), seq: seqRef.current, at: 0 });
+    setLanes(next);
+  };
+
+  const backIn = (li: number, bi: number, blk: ColumnAtomic, el: HTMLTextAreaElement) => {
+    if (!el || el.selectionStart !== 0 || el.selectionEnd !== 0 || blk.text !== "") return;
+    const cur = lanes[li]?.[bi];
+    if (bi > 0) {
+      const prev = lanes[li][bi - 1];
+      const merged: ColumnAtomic =
+        prev.type === "todo"
+          ? { type: "todo", text: prev.text + cur.text, checked: prev.checked }
+          : prev.type === "bullet"
+            ? { type: "bullet", text: prev.text + cur.text }
+            : { type: prev.type, text: prev.text + cur.text };
+      const next = lanes.map((l) => l.slice());
+      next[li].splice(bi - 1, 2, merged);
+      seqRef.current += 1;
+      setFocusKey({ key: laneKey(li, bi - 1), seq: seqRef.current, at: prev.text.length });
+      setLanes(next);
+    } else if (lanes[li].length > 1) {
+      const next = lanes.map((l) => l.slice());
+      const moving = cur.text === "" ? [] : next[li].splice(bi, 1).length ? [cur] : [cur];
+      if (next.length > 1 && next[li].length === 0 && moving.length) {
+        next.splice(li, 1, moving); // keep content, unhomed lane collapses away
+      } else if (next.length > 1 && next[li].length === 0) {
+        next.splice(li, 1);
+      }
+      seqRef.current += 1;
+      setFocusKey({
+        key: laneKey(Math.min(li, next.length - 1), Math.max(0, (next[Math.min(li, next.length - 1)]?.length ?? 1) - 1)),
+        seq: seqRef.current,
+      });
+      setLanes(next);
+    }
+  };
+
+  const addLane = () => {
+    if (lanes.length >= MAX_LANES) return;
+    setLanes([...lanes.map((l) => l.slice()), emptyLane()]);
+    seqRef.current += 1;
+    setFocusKey({ key: laneKey(lanes.length, 0), seq: seqRef.current, at: 0 });
+  };
+
+  const delLane = (li: number) => {
+    if (lanes.length <= 1) return;
+    const next = lanes.map((l) => l.slice()).filter((_, i) => i !== li);
+    setLanes(next);
+    seqRef.current += 1;
+    const target = Math.min(li, next.length - 1);
+    setFocusKey({ key: laneKey(target, next[target]?.length - 1 >= 0 ? next[target].length - 1 : 0), seq: seqRef.current });
+  };
+
+  return (
+    <div className="fc-ws-columns">
+      {lanes.map((lane, li) => (
+        <div className="fc-ws-lane" key={li}>
+          <div className="fc-ws-lane-cap">
+            <span>{`L${li + 1}`}</span>
+            <button
+              type="button"
+              className="fc-ws-lane-x"
+              title={lanes.length <= 1 ? "Can't delete the last lane" : "Delete this lane"}
+              aria-label={`Delete lane ${li + 1}`}
+              onClick={() => delLane(li)}
+              disabled={lanes.length <= 1}
+            >
+              ×
+            </button>
+          </div>
+          {lane.map((blk, bi) => {
+            return (
+              <div className="fc-ws-lane-row" key={bi}>
+                {blk.type === "todo" ? (
+                  <input
+                    type="checkbox"
+                    className="fc-ws-lane-gutter fc-ws-lane-check"
+                    checked={blk.checked}
+                    aria-label="Mark lane item done"
+                    onChange={(e) => {
+                      const next = lanes.map((l) => l.slice());
+                      next[li][bi] = { type: "todo", text: blk.text, checked: e.target.checked };
+                      setLanes(next);
+                    }}
+                  />
+                ) : (
+                  <span className="fc-ws-lane-gutter" aria-hidden="true">
+                    {blk.type === "bullet" ? "•" : ""}
+                  </span>
+                )}
+                <textarea
+                  ref={(el) => {
+                    if (el) refMap.current.set(laneKey(li, bi), el);
+                    else refMap.current.delete(laneKey(li, bi));
+                  }}
+                  className={`fc-ws-lane-text${blk.type === "heading" ? " is-heading" : ""}`}
+                  rows={1}
+                  spellCheck={false}
+                  value={blk.text}
+                  placeholder={lane.length === 1 && blk.text === "" ? "Type here" : undefined}
+                  onChange={(e) => setText(li, bi, blk, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      enterIn(li, bi, blk);
+                    } else if (e.key === "Backspace") {
+                      backIn(li, bi, blk, e.currentTarget);
+                    }
+                  }}
+                  aria-label={`Lane ${li + 1} text block`}
+                />
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      <button
+        type="button"
+        className="fc-ws-col-add"
+        title="Add lane"
+        aria-label="Add lane"
+        disabled={lanes.length >= MAX_LANES}
+        onClick={addLane}
+      >
+        +
+      </button>
+      <button type="button" className="fc-ws-block-x" title="Remove slice" onClick={() => props.onRemove(index)}>
+        ×
+      </button>
+    </div>
+  );
+}
+
 function TableBlockView(props: {
   block: Extract<PageBlock, { type: "table" }>;
   index: number;
@@ -2106,6 +2674,50 @@ function DatabaseBlockView(props: {
   onRemove: (index: number) => void;
 }) {
   const { block, index } = props;
+  const [conf, setConf] = useState(false);
+  const [dbs, setDbs] = useState<DbRow[] | null>(null);
+
+  useEffect(() => {
+    if (!conf) return;
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/user/databases", { credentials: "include" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json()) as { databases?: DbRow[] };
+        if (alive) setDbs(Array.isArray(body.databases) ? body.databases : []);
+      } catch {
+        if (alive) setDbs([]);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [conf]);
+
+  useEffect(() => {
+    if (conf || !block.databaseId) return;
+    let alive = true;
+    // already-bound card: resolve the bound name for the "Bound · name" note
+    (async () => {
+      try {
+        const res = await fetch("/api/user/databases", { credentials: "include" });
+        if (!res.ok) return;
+        const body = (await res.json()) as { databases?: DbRow[] };
+        if (alive) setDbs(Array.isArray(body.databases) ? body.databases : []);
+      } catch {
+        /* note stays generic */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [conf, block.databaseId]);
+
+  const bound = block.databaseId ? dbs?.find((d) => d.id === block.databaseId) : undefined;
+  const note =
+    bound?.name || block.databaseId ? `Bound${bound?.name ? ` · ${bound.name}` : " to a database"}` : null;
+
   return (
     <div className="fc-ws-db">
       <span className="fc-ws-db-icon" aria-hidden="true">
@@ -2123,14 +2735,119 @@ function DatabaseBlockView(props: {
             onChange={(e) => props.onChange(index, { ...block, label: e.target.value })}
           />
           <span className="fc-ws-db-chip">LINK</span>
+          <button type="button" className="fc-ws-db-config" onClick={() => setConf(true)}>
+            Configure
+          </button>
         </div>
-        <span className="fc-ws-db-note">
-          {block.databaseId ? "Bound to real rows" : "Connect a database to bind rows"}
-        </span>
+        {note ? <span className="fc-ws-db-note">{note}</span> : <span className="fc-ws-db-note">Connect a database to bind rows</span>}
       </div>
       <button type="button" className="fc-ws-block-x" title="Remove database link" onClick={() => props.onRemove(index)}>
         ×
       </button>
+      {conf && (
+        <DatabaseConfigureModal
+          block={block}
+          dbs={dbs}
+          onClose={() => setConf(false)}
+          onSave={(databaseId, label) => {
+            props.onChange(index, { type: "database", label, databaseId });
+            setConf(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+type DbRow = { id: string; name: string; description?: string };
+
+/** Esc/overlay close; radio list of real databases; Save PATCHes via onChange. */
+function DatabaseConfigureModal(props: {
+  block: Extract<PageBlock, { type: "database" }>;
+  dbs: DbRow[] | null;
+  onClose: () => void;
+  onSave: (databaseId: string | null, label: string) => void;
+}) {
+  const { block, dbs } = props;
+  const [q, setQ] = useState("");
+  const [pick, setPick] = useState<string | null>(block.databaseId);
+  const [label, setLabel] = useState(block.label);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") props.onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props]);
+
+  const filtered = (dbs ?? []).filter(
+    (d) => !q.trim() || d.name.toLowerCase().includes(q.trim().toLowerCase()),
+  );
+
+  return (
+    <div
+      className="fc-ws-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) props.onClose();
+      }}
+    >
+      <div className="fc-ws-modal-back" aria-hidden="true" />
+      <div className="fc-ws-modal-card" role="dialog" aria-modal="true">
+        <h3 className="fc-ws-modal-title">Configure database binding</h3>
+        <button type="button" className="fc-ws-modal-close" aria-label="Close" onClick={props.onClose}>
+          ×
+        </button>
+        <input
+          className="fc-ws-modal-search"
+          value={label}
+          placeholder="Label"
+          aria-label="Database label"
+          onChange={(e) => setLabel(e.target.value)}
+        />
+        <input
+          className="fc-ws-modal-search"
+          value={q}
+          placeholder="Search databases"
+          aria-label="Search databases"
+          onChange={(e) => setQ(e.target.value)}
+        />
+        <div className="fc-ws-modal-list">
+          {dbs === null ? (
+            <span className="fc-ws-modal-min">LOADING DATABASES</span>
+          ) : filtered.length ? (
+            filtered.map((d) => (
+              <button
+                type="button"
+                key={d.id}
+                className={`fc-ws-db-opt${pick === d.id ? " is-on" : ""}`}
+                onClick={() => setPick(d.id)}
+              >
+                <span className="fc-ws-db-opt-dot" aria-hidden="true" />
+                <span>{d.name}</span>
+                <span className="fc-ws-db-opt-id">DB</span>
+              </button>
+            ))
+          ) : (
+            <span className="fc-ws-modal-none">No database found.</span>
+          )}
+        </div>
+        <div className="fc-ws-modal-foot">
+          <button type="button" className="fc-ws-mtool" onClick={() => props.onSave(pick, label.trim())}>
+            Save
+          </button>
+          <button
+            type="button"
+            className="fc-ws-mtool"
+            onClick={() => {
+              setPick(null);
+              props.onSave(null, label.trim());
+            }}
+          >
+            Clear binding
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -2140,15 +2857,55 @@ function ShortcutBlockView(props: {
   index: number;
   onChange: OnChange;
   onRemove: (index: number) => void;
+  pages: PageNode[];
+  onOpenPage: (pageId: string) => void;
 }) {
   const { block, index } = props;
-  const linked = block.href.trim().length > 0;
+  const isInternal = block.href.startsWith("page:");
+  const internalId = isInternal ? block.href.slice(5) : "";
+  const internalPage = props.pages.find((p) => p.id === internalId) ?? null;
+  const linked = isInternal ? Boolean(internalPage) : block.href.trim().length > 0;
+  const [mode, setMode] = useState<"external" | "internal">(
+    block.href.startsWith("page:") ? "internal" : "external",
+  );
+  const [pick, setPick] = useState(false);
+  const [q, setQ] = useState("");
+
+  useEffect(() => {
+    if (!pick) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPick(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pick]);
+
+  const setKind = (next: "external" | "internal") => {
+    setMode(next);
+    if (next === "internal") setPick(true);
+  };
+
+  const filtered = props.pages.filter(
+    (p) => !q.trim() || p.title.toLowerCase().includes(q.trim().toLowerCase()),
+  );
+
   return (
     <div className="fc-ws-shortcut">
       {linked ? (
-        <a className="fc-ws-sc-pill" href={block.href} target="_blank" rel="noopener noreferrer" title="Open link">
-          {block.label.trim() || "Open link"}
-        </a>
+        isInternal ? (
+          <button
+            type="button"
+            className="fc-ws-sc-btn"
+            title="Open workspace page"
+            onClick={() => internalPage && props.onOpenPage(internalPage.id)}
+          >
+            <span className="fc-ws-sc-page-tag">PAGE</span> {internalPage?.title || "Open page"}
+          </button>
+        ) : (
+          <a className="fc-ws-sc-pill" href={block.href} target="_blank" rel="noopener noreferrer" title="Open link">
+            {block.label.trim() || "Open link"}
+          </a>
+        )
       ) : (
         <span className="fc-ws-sc-ghost">Add destination</span>
       )}
@@ -2158,15 +2915,81 @@ function ShortcutBlockView(props: {
         placeholder="Button label"
         onChange={(e) => props.onChange(index, { ...block, label: e.target.value })}
       />
-      <input
-        className="fc-ws-sc-input fc-ws-sc-url"
-        value={block.href}
-        placeholder="https://..."
-        onChange={(e) => props.onChange(index, { ...block, href: e.target.value })}
-      />
+      <span className="fc-ws-sc-kind" role="tablist" aria-label="Shortcut target">
+        <button
+          type="button"
+          className={mode === "external" ? "is-on" : ""}
+          onClick={() => setKind("external")}
+        >
+          URL
+        </button>
+        <button
+          type="button"
+          className={mode === "internal" ? "is-on" : ""}
+          onClick={() => setKind("internal")}
+        >
+          Page
+        </button>
+      </span>
+      {mode === "external" ? (
+        <input
+          className="fc-ws-sc-input fc-ws-sc-url"
+          value={isInternal ? "" : block.href}
+          placeholder="https://..."
+          onChange={(e) => props.onChange(index, { ...block, href: e.target.value })}
+        />
+      ) : (
+        <span className="fc-ws-sc-url fc-ws-sc-input" aria-hidden="true">
+          {pick ? "choose a page" : internalPage ? `page:${internalPage.title}` : "missing page"}
+        </span>
+      )}
       <button type="button" className="fc-ws-block-x" title="Remove shortcut" onClick={() => props.onRemove(index)}>
         ×
       </button>
+      {pick && (
+        <div
+          className="fc-ws-modal"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPick(false);
+          }}
+        >
+          <div className="fc-ws-modal-back" aria-hidden="true" />
+          <div className="fc-ws-modal-card" role="dialog" aria-modal="true">
+            <h3 className="fc-ws-modal-title">Open a workspace page</h3>
+            <button type="button" className="fc-ws-modal-close" aria-label="Close" onClick={() => setPick(false)}>
+              ×
+            </button>
+            <input
+              className="fc-ws-modal-search"
+              value={q}
+              placeholder="Search pages"
+              aria-label="Search pages"
+              onChange={(e) => setQ(e.target.value)}
+            />
+            <div className="fc-ws-modal-list">
+              {filtered.length ? (
+                filtered.map((p) => (
+                  <button
+                    type="button"
+                    key={p.id}
+                    className={`fc-ws-db-opt${internalId === p.id ? " is-on" : ""}`}
+                    onClick={() => {
+                      props.onChange(index, { ...block, href: `page:${p.id}` });
+                      setPick(false);
+                    }}
+                  >
+                    <span className="fc-ws-db-opt-dot" aria-hidden="true" />
+                    <span>{p.title || "Untitled"}</span>
+                    <span className="fc-ws-db-opt-id">PAGE</span>
+                  </button>
+                ))
+              ) : (
+                <span className="fc-ws-modal-none">No page found.</span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2187,6 +3010,8 @@ function BlockRow(props: {
   onAddCol: (index: number) => void;
   onDelRow: (index: number, at: number) => void;
   onDelCol: (index: number, at: number) => void;
+  pages: PageNode[];
+  onOpenPage: (pageId: string) => void;
 }) {
   const { block, index, count, focusAt } = props;
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -2234,7 +3059,16 @@ function BlockRow(props: {
     return <DatabaseBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
   }
   if (block.type === "shortcut") {
-    return <ShortcutBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
+    return (
+      <ShortcutBlockView
+        block={block}
+        index={index}
+        onChange={props.onChange}
+        onRemove={props.onRemove}
+        pages={props.pages}
+        onOpenPage={props.onOpenPage}
+      />
+    );
   }
   if (block.type === "divider") {
     return (
@@ -2250,6 +3084,9 @@ function BlockRow(props: {
         </button>
       </div>
     );
+  }
+  if (block.type === "columns") {
+    return <ColumnsBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
   }
 
   const insertSlash = (item: SlashItem | undefined) => {

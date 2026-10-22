@@ -4,15 +4,17 @@ import { api } from "../api/client";
 import { ActivityHeatmap } from "../components/ActivityHeatmap";
 import { CommandBar } from "../pages/CommandBar";
 import type { ActivityData, CockpitData } from "../types";
+import { CARD_COLUMNS } from "../types";
 
 /* ---------------------------------------------------------------------------
    Crescent Cockpit page — the frost command deck.
 
-   Layout: a top row of CommandBar + a live recent-activity strip, the memo
+   Layout: a full-width CommandBar whose right segment carries a live compact
+   activity feed (with the 'Activity · full history' pop-up on click), the memo
    board and activity heatmap instrument panels, then Task board | Upcoming
-   events columns. The bottom activity feed is retired: tap either live-strip
-   trigger (or the CommandBar's right stats segment) for the full-history
-   pop-up, and the memo board card for the memo board pop-up.
+   events columns. The bottom activity feed is retired: tap the CommandBar's
+   right stats segment for the full-history pop-up, and the memo board list
+   for the memo board pop-up.
 
    Page-scoped styles only — index.css is not touched.
    ------------------------------------------------------------------------- */
@@ -148,13 +150,7 @@ const COCKPIT_CSS = `
   color: var(--ck-ink-3);
 }
 
-/* ---------- top row: command bar + live activity strip ---------- */
-.ck-topbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 14px;
-  align-items: stretch;
-}
+/* ---------- top row: command bar (full-width solo widget) ---------- */
 /* Full-history trigger: the CommandBar's right stats segment is clickable. */
 .ck-page .cmdbar .stats-right {
   cursor: pointer;
@@ -165,33 +161,66 @@ const COCKPIT_CSS = `
 .ck-page .cmdbar .stats-right:hover {
   outline-color: rgba(14, 185, 233, 0.35);
 }
-.ck-acti-feed {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(240, 245, 250, 0.88) 100%);
-  border: 1px solid var(--ck-line);
-  border-radius: 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), var(--frost-shadow);
-  backdrop-filter: blur(14px) saturate(118%);
-  -webkit-backdrop-filter: blur(14px) saturate(118%);
+/* Compact activity feed rendered inside the CommandBar's right slice. */
+.ck-cmdb-feed {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   min-width: 0;
-  overflow: hidden;
+  max-height: 118px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  text-align: left;
 }
-.ck-live-head {
+.ck-cmdb-feed::-webkit-scrollbar {
+  display: none;
+}
+.ck-cmdb-row {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 9px 13px;
-  border-bottom: 1px solid var(--ck-line-soft);
+  padding: 3px 0;
   font-family: var(--ck-mono);
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ck-ink-3);
-  cursor: pointer;
+  letter-spacing: 0.02em;
+  color: rgba(226, 234, 255, 0.82);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  min-width: 0;
 }
-.ck-live-dot {
+.ck-cmdb-row:last-of-type {
+  border-bottom: none;
+}
+.ck-cmdb-actor {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1.2;
+  color: rgba(255, 255, 255, 0.94);
+}
+.ck-cmdb-count {
+  flex: none;
+  white-space: nowrap;
+}
+.ck-cmdb-when {
+  flex: none;
+  font-size: 9px;
+  color: rgba(224, 232, 255, 0.6);
+  font-variant-numeric: tabular-nums;
+}
+.ck-cmdb-more {
+  padding: 2px 0 0;
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  color: rgba(224, 232, 255, 0.6);
+}
+.ck-cmdb-live {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+.ck-cmdb-live-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
@@ -204,55 +233,12 @@ const COCKPIT_CSS = `
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
-.ck-acti-rows {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.ck-acti-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 13px;
+.ck-cmdb-live-label {
   font-family: var(--ck-mono);
-  font-size: 11px;
-  color: var(--ck-ink-2);
-  border-bottom: 1px solid var(--ck-line-soft);
-  cursor: pointer;
-  transition: background 0.15s ease;
-  min-width: 0;
-}
-.ck-acti-row:last-child {
-  border-bottom: none;
-}
-.ck-acti-row:hover {
-  background: var(--frost-ice-wash);
-}
-.ck-acti-row-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex: none;
-  background: var(--ck-ice);
-}
-.ck-acti-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ck-acti-when {
-  flex: none;
-  font-family: var(--ck-mono);
-  font-size: 10px;
-  color: var(--ck-ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.ck-acti-empty {
-  padding: 12px 13px;
-  font-size: 12px;
-  color: var(--ck-ink-3);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: rgba(224, 232, 255, 0.66);
 }
 
 /* ---------- instrument row ---------- */
@@ -263,10 +249,9 @@ const COCKPIT_CSS = `
   align-items: stretch;
 }
 
-/* memo board panel (centre column) */
+/* memo board panel — plain compact list, height matches its grid sibling */
 .ck-memo {
   height: 100%;
-  min-height: 380px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -294,59 +279,43 @@ const COCKPIT_CSS = `
   outline: 2px solid var(--ck-ice);
   outline-offset: 2px;
 }
-.ck-memo-grid {
+.ck-memo-list {
   display: flex;
   flex-direction: column;
-  gap: 9px;
   overflow: hidden;
-  padding: 11px 13px 13px;
+  padding: 2px 13px 6px;
   min-height: 0;
+  flex: 1;
 }
-.ck-memo-card {
-  position: relative;
-  padding: 8px 11px 9px 14px;
-  border-radius: 3px;
-  border: 1px solid rgba(14, 165, 233, 0.16);
-  background: linear-gradient(180deg, rgba(248, 252, 255, 0.98), rgba(235, 245, 252, 0.94));
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-  cursor: pointer;
-  min-width: 0;
-}
-.ck-memo-card::before {
-  /* torn-paper washi tab */
-  content: "";
-  position: absolute;
-  left: -3px;
-  top: 50%;
-  width: 7px;
-  height: 26px;
-  transform: translateY(-50%);
-  background: var(--ck-ice);
-  opacity: 0.55;
-  border-radius: 1px;
-  clip-path: polygon(0 0, 100% 12%, 70% 100%, 0 100%);
-}
-.ck-memo-card:nth-child(odd) {
-  transform: rotate(-0.8deg);
-}
-.ck-memo-card:nth-child(even) {
-  transform: rotate(0.8deg);
-}
-.ck-memo-title {
+.ck-memo-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--ck-line-soft);
   font-family: var(--ck-mono);
   font-size: 11px;
-  font-weight: 700;
-  font-variant: small-caps;
-  letter-spacing: 0.06em;
   color: var(--ck-ink);
+  min-width: 0;
+}
+.ck-memo-line-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  flex: 1;
 }
-.ck-memo-date {
-  margin-top: 3px;
+.ck-memo-line-date {
+  flex: none;
+  font-size: 9.5px;
+  color: var(--ck-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.ck-memo-more {
+  padding: 5px 2px 0;
   font-family: var(--ck-mono);
   font-size: 9.5px;
+  letter-spacing: 0.06em;
   color: var(--ck-ink-3);
 }
 
@@ -422,6 +391,191 @@ const COCKPIT_CSS = `
   padding: 0 14px 14px;
   font-size: 12.5px;
   color: var(--ck-ink-3);
+}
+
+/* ---------- task board widget: filter popover ---------- */
+.ck-tb-panel {
+  position: relative;
+}
+.ck-filter-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ck-ice-deep);
+}
+.ck-filter-btn:hover {
+  color: var(--ck-ice);
+  text-decoration: underline;
+}
+.ck-filter-btn:focus-visible,
+.ck-tb-pop:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 2px;
+}
+.ck-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--ck-ink-2);
+  background: var(--frost-panel-2);
+  border: 1px solid var(--ck-line);
+  border-radius: 999px;
+  padding: 2px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+.ck-filter-chip-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.ck-tb-pop {
+  position: absolute;
+  top: 40px;
+  right: 10px;
+  z-index: 30;
+  width: min(300px, calc(100% - 20px));
+  max-height: min(420px, 70vh);
+  overflow-y: auto;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(240, 245, 250, 0.88) 100%);
+  border: 1px solid var(--ck-line);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 14px 38px rgba(15, 23, 42, 0.18);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+  padding: 12px 12px 12px;
+  text-align: left;
+}
+.ck-tb-pop-title {
+  margin: 0 0 8px;
+  font-family: var(--ck-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ck-ink-3);
+}
+.ck-tb-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.ck-tb-rule-value {
+  grid-column: 1 / -1;
+}
+.ck-tb-rule-remove {
+  grid-column: 1 / -1;
+  appearance: none;
+  border: 1px solid var(--ck-line);
+  background: var(--frost-panel-2);
+  color: var(--ck-ink-3);
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+  justify-self: start;
+}
+.ck-tb-rule-remove:hover {
+  color: var(--ck-ink);
+  background: var(--frost-ice-wash);
+}
+.ck-tb-select,
+.ck-tb-input {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--ck-line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ck-ink);
+  font-family: var(--ck-mono);
+  font-size: 10.5px;
+  padding: 4px 6px;
+  outline: none;
+}
+.ck-tb-select:focus-visible,
+.ck-tb-input:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 0;
+  border-color: var(--ck-ice);
+}
+.ck-tb-add {
+  margin-top: 2px;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ck-ice-deep);
+}
+.ck-tb-add:hover {
+  text-decoration: underline;
+  color: var(--ck-ice);
+}
+.ck-tb-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ck-line-soft);
+}
+.ck-tb-pop-foot .ck-tb-select {
+  flex: 1;
+}
+.ck-tb-clear {
+  appearance: none;
+  border: 1px solid var(--ck-line);
+  background: var(--frost-panel-2);
+  color: var(--ck-ink-2);
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.ck-tb-clear:hover {
+  background: var(--frost-ice-wash);
+}
+.ck-tb-apply {
+  appearance: none;
+  border: 1px solid var(--ck-ice);
+  background: rgba(14, 185, 233, 0.14);
+  color: var(--ck-ice-deep);
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.ck-tb-apply:hover {
+  background: rgba(14, 185, 233, 0.24);
 }
 
 /* ---------- list columns ---------- */
@@ -853,9 +1007,6 @@ const COCKPIT_CSS = `
   }
 }
 @media (max-width: 1000px) {
-  .ck-topbar {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .ck-columns {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1013,6 +1164,136 @@ const RANGES: { label: string; days: number }[] = [
   { label: "All", days: 90 },
 ];
 
+/* --- task board widget: client-side filter + sort ---------------------------
+   Rules are AND-combined and applied to the already-fetched cockpit kanban
+   items only — no new endpoints, no server change. The chosen filter/sort
+   persists under this localStorage key so it survives a reload. */
+type FilterField = "column" | "priority" | "due" | "assignee";
+type FilterOp = "is" | "is not" | "is empty" | "before" | "after";
+type FilterRule = { field: FilterField; op: FilterOp; value: string };
+type TaskSort = "due-asc" | "priority-desc" | "updated-desc";
+type TaskFilterState = { rules: FilterRule[]; sort: TaskSort };
+
+const TASK_FILTER_KEY = "crescent-ck-task-filter";
+
+const FIELD_LABELS: Record<FilterField, string> = {
+  column: "status/column",
+  priority: "priority",
+  due: "due date",
+  assignee: "assigned",
+};
+const OP_LABELS: Record<FilterOp, string> = {
+  is: "is",
+  "is not": "is not",
+  "is empty": "is empty",
+  before: "before",
+  after: "after",
+};
+const FIELD_OPS: Record<FilterField, FilterOp[]> = {
+  column: ["is", "is not", "is empty"],
+  priority: ["is", "is not", "is empty"],
+  due: ["is", "is not", "before", "after", "is empty"],
+  assignee: ["is", "is not", "is empty"],
+};
+const SORT_LABELS: Record<TaskSort, string> = {
+  "due-asc": "Due asc",
+  "priority-desc": "Priority desc",
+  "updated-desc": "Updated desc",
+};
+
+function filterStateLabel(state: TaskFilterState): string {
+  const parts = state.rules.map((rule) => {
+    if (rule.op === "is empty") return `${FIELD_LABELS[rule.field]} ${OP_LABELS[rule.op]}`;
+    return rule.value
+      ? `${FIELD_LABELS[rule.field]} ${OP_LABELS[rule.op]} ${rule.value}`
+      : `${FIELD_LABELS[rule.field]} ${OP_LABELS[rule.op]}`;
+  });
+  parts.push(`sort ${SORT_LABELS[state.sort]}`);
+  return parts.join(" · ");
+}
+
+function loadTaskFilter(): TaskFilterState {
+  try {
+    const raw = localStorage.getItem(TASK_FILTER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TaskFilterState;
+      if (Array.isArray(parsed.rules) && typeof parsed.sort === "string") {
+        return {
+          rules: parsed.rules.filter(
+            (rule: FilterRule) =>
+              rule &&
+              rule.field in FIELD_OPS &&
+              FIELD_OPS[rule.field as FilterField].includes(rule.op)
+          ),
+          sort: parsed.sort in SORT_LABELS ? (parsed.sort as TaskSort) : "updated-desc",
+        };
+      }
+    }
+  } catch {
+    /* corrupt or blocked storage: fall through to defaults */
+  }
+  return { rules: [], sort: "updated-desc" };
+}
+
+function startOfDay(d: Date): number {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** Evaluate one AND-combined rule against a cockpit card. */
+function ruleMatches(
+  rule: FilterRule,
+  item: CockpitData["kanban_items"][number],
+  assigneeName: string | null
+): boolean {
+  switch (rule.field) {
+    case "column":
+      if (rule.op === "is empty") return false;
+      return rule.op === "is" ? item.column === rule.value : item.column !== rule.value;
+    case "priority": {
+      if (rule.op === "is empty") return false;
+      const target = Number(rule.value);
+      if (Number.isNaN(target)) return rule.op !== "is";
+      return rule.op === "is" ? item.priority === target : item.priority !== target;
+    }
+    case "due": {
+      const due = item.due_date ? new Date(item.due_date) : null;
+      if (rule.op === "is empty") return !due || Number.isNaN(due.getTime());
+      if (!due || Number.isNaN(due.getTime()) || !rule.value) return false;
+      const target = new Date(rule.value);
+      if (Number.isNaN(target.getTime())) return false;
+      if (rule.op === "is") return startOfDay(due) === startOfDay(target);
+      if (rule.op === "is not") return startOfDay(due) !== startOfDay(target);
+      if (rule.op === "before") return startOfDay(due) < startOfDay(target);
+      return startOfDay(due) > startOfDay(target);
+    }
+    case "assignee": {
+      const has = Boolean(item.assignee_agent_id);
+      if (rule.op === "is empty") return !has;
+      if (!has) return rule.op !== "is";
+      return rule.op === "is" ? assigneeName === rule.value : assigneeName !== rule.value;
+    }
+  }
+}
+
+/** Sort only; the "Updated desc" choice relies on the server's pre-ordered
+ *  payload (the cockpit endpoint has no updated_at column), so it's a no-op. */
+function sortBoardItems(
+  items: CockpitData["kanban_items"],
+  sort: TaskSort
+): CockpitData["kanban_items"] {
+  const copy = [...items];
+  if (sort === "due-asc") {
+    copy.sort((a, b) => {
+      const aDue = a.due_date ? new Date(a.due_date).getTime() : Infinity;
+      const bDue = b.due_date ? new Date(b.due_date).getTime() : Infinity;
+      return aDue - bDue;
+    });
+  } else if (sort === "priority-desc") {
+    copy.sort((a, b) => b.priority - a.priority);
+  }
+  return copy;
+}
+
 export function CockpitPage() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
@@ -1032,6 +1313,10 @@ export function CockpitPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [dragPos, setDragPos] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [tbOpen, setTbOpen] = useState(false);
+  // persisted client-side filter/sort for the task board widget
+  const [tbFilter, setTbFilter] = useState<TaskFilterState>(() => loadTaskFilter());
+  const [tbDraft, setTbDraft] = useState<TaskFilterState>(() => loadTaskFilter());
   const inflight = useRef(false);
   const stripInflight = useRef(false);
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -1067,7 +1352,7 @@ export function CockpitPage() {
         }
       }
       entries.sort((a, b) => (a.dayKey < b.dayKey ? 1 : a.dayKey > b.dayKey ? -1 : b.count - a.count));
-      setStrip(entries.slice(0, 5));
+      setStrip(entries.slice(0, 6));
       setStripError(null);
     } catch (err) {
       setStripError(err instanceof Error ? err.message : "Failed to load activity.");
@@ -1123,13 +1408,13 @@ export function CockpitPage() {
 
   // The full-history trigger: the CommandBar's right stats segment belongs to
   // the untouched original widget, so a delegated document-level listener
-  // opens the activity pop-up when it (or the strip) is clicked.
+  // opens the activity pop-up when it is clicked.
   useEffect(() => {
     const onTrigger = (event: Event) => {
       // Clicks inside an open modal belong to it; the overlay closes itself.
       const target = event.target as Element | null;
       if (target?.closest(".ck-overlay, .ck-modal")) return;
-      if (target?.closest(".cmdbar .stats-right, .ck-acti-feed")) {
+      if (target?.closest(".cmdbar .stats-right")) {
         setActOpen(true);
       }
     };
@@ -1157,17 +1442,18 @@ export function CockpitPage() {
   }, [actOpen, actDays]);
 
   useEffect(() => {
-    if (!actOpen && !memoOpen) return;
+    if (!actOpen && !memoOpen && !tbOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setActOpen(false);
         setMemoOpen(false);
         setEditingId(null);
+        setTbOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actOpen, memoOpen]);
+  }, [actOpen, memoOpen, tbOpen]);
 
   useEffect(() => {
     void loadMemos();
@@ -1199,6 +1485,35 @@ export function CockpitPage() {
 
   const eventGroups = groupByDay(upcoming, now);
   const pending = data?.pending_tasks ?? 0;
+
+  /* task board widget: AND-combined client filtering over already-fetched cards */
+  const itemName = (item: CockpitData["kanban_items"][number]): string | null =>
+    item.assignee_agent_id ? (agentById.current.get(item.assignee_agent_id)?.name ?? null) : null;
+  const boardItems = sortBoardItems(
+    items.filter((item) =>
+      tbFilter.rules.every((rule) => ruleMatches(rule, item, itemName(item)))
+    ),
+    tbFilter.sort
+  );
+
+  function applyTaskFilter(state: TaskFilterState) {
+    setTbFilter(state);
+    try {
+      localStorage.setItem(TASK_FILTER_KEY, JSON.stringify(state));
+    } catch {
+      /* storage may be unavailable; the page still filters for this session */
+    }
+  }
+
+  function openFilterPopover() {
+    setTbDraft(tbFilter);
+    setTbOpen(true);
+  }
+
+  function applyFilterDraft() {
+    applyTaskFilter(tbDraft);
+    setTbOpen(false);
+  }
 
   /* full-history list: day buckets grouped by relative age */
   const histEntries: ActivityEntry[] = [];
@@ -1331,40 +1646,24 @@ export function CockpitPage() {
           <p className="muted">Loading cockpit…</p>
         ) : (
           <>
-            <div className="ck-topbar">
-              <CommandBar
-                pending={pending}
-                nextEvent={
-                  upcoming[0] ? { title: upcoming[0].title, startsAt: upcoming[0].starts_at } : null
-                }
-              />
-              <section className="ck-acti-feed" aria-label="Recent activity">
-                <div className="ck-live-head">
-                  <span className="ck-live-dot" aria-hidden="true" />
-                  <span>Live activity</span>
-                  <span className="ck-panel-hint">last 5</span>
-                </div>
-                {stripError ? (
-                  <div className="ck-acti-empty error-text" role="alert">
-                    {stripError}
-                  </div>
-                ) : strip.length === 0 ? (
-                  <p className="ck-acti-empty">No activity yet</p>
-                ) : (
-                  <div className="ck-acti-rows">
-                    {strip.map((entry) => (
-                      <div key={`${entry.label}-${entry.dayKey}`} className="ck-acti-row">
-                        <span className="ck-acti-row-dot" aria-hidden="true" />
-                        <span className="ck-acti-text">
-                          {entry.label} · {entry.count} action{entry.count === 1 ? "" : "s"}
-                        </span>
-                        <span className="ck-acti-when">{relativeDay(entry.dayKey, now)}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
+            <CommandBar
+              pending={pending}
+              nextEvent={
+                upcoming[0] ? { title: upcoming[0].title, startsAt: upcoming[0].starts_at } : null
+              }
+              // compact activity feed inside the widget's right slice; when the
+              // strip failed or is empty the widget falls back to its own
+              // original pending-tasks summary
+              activity={
+                stripError || strip.length === 0
+                  ? undefined
+                  : strip.map((entry) => ({
+                      actor: entry.label,
+                      actions: entry.count,
+                      at: relativeDay(entry.dayKey, now),
+                    }))
+              }
+            />
 
             <section className="ck-instruments" aria-label="Instrument deck">
               <article className="fc-panel ck-panel ck-memo" aria-labelledby="memo-title">
@@ -1380,7 +1679,7 @@ export function CockpitPage() {
                   </button>
                 </div>
                 <div
-                  className="ck-memo-grid"
+                  className="ck-memo-list"
                   role="button"
                   tabIndex={0}
                   onClick={() => setMemoOpen(true)}
@@ -1412,17 +1711,23 @@ export function CockpitPage() {
                       No memos pinned yet
                     </p>
                   ) : (
-                    memoList.map((memo) => (
-                      <div key={memo.id} className="ck-memo-card">
-                        <div className="ck-memo-title">{memo.title || "Untitled"}</div>
-                        <div className="ck-memo-date">
-                          {new Date(memo.createdAt).toLocaleDateString(undefined, {
-                            day: "numeric",
-                            month: "short",
-                          })}
+                    <>
+                      {memoList.slice(0, 4).map((memo) => (
+                        <div key={memo.id} className="ck-memo-line">
+                          <span className="ck-memo-line-title">{memo.title || "Untitled"}</span>
+                          <span className="ck-memo-line-date">
+                            ·{" "}
+                            {new Date(memo.createdAt).toLocaleDateString(undefined, {
+                              day: "numeric",
+                              month: "short",
+                            })}
+                          </span>
                         </div>
-                      </div>
-                    ))
+                      ))}
+                      {memoList.length > 4 && (
+                        <div className="ck-memo-more">+{memoList.length - 4} more</div>
+                      )}
+                    </>
                   )}
                 </div>
               </article>
@@ -1434,22 +1739,226 @@ export function CockpitPage() {
 
             <div className="ck-columns">
               <div className="ck-column">
-                <section className="fc-panel ck-panel" aria-labelledby="taskboard-title">
+                <section
+                  className="fc-panel ck-panel ck-tb-panel"
+                  aria-labelledby="taskboard-title"
+                >
                   <div className="ck-panel-head">
-                    <h2 id="taskboard-title">Task board</h2>
-                    <button
-                      type="button"
-                      className="ck-link"
-                      onClick={() => navigate("/kanban")}
-                    >
-                      Open full board →
-                    </button>
+                    <span className="ck-filter-chip-head">
+                      <h2 id="taskboard-title">Task board</h2>
+                      {tbFilter.rules.length > 0 && (
+                        <span
+                          className="ck-filter-chip"
+                          title={filterStateLabel(tbFilter)}
+                        >
+                          {filterStateLabel(tbFilter)}
+                        </span>
+                      )}
+                    </span>
+                    <span style={{ display: "inline-flex", gap: 12, flex: "none" }}>
+                      <button
+                        type="button"
+                        className="ck-filter-btn"
+                        onClick={openFilterPopover}
+                      >
+                        Filter
+                      </button>
+                      <button
+                        type="button"
+                        className="ck-link"
+                        onClick={() => navigate("/kanban")}
+                      >
+                        Open full board →
+                      </button>
+                    </span>
                   </div>
+                  {tbOpen && (
+                    <div
+                      className="ck-tb-pop"
+                      role="dialog"
+                      aria-label="Filter and sort task cards"
+                    >
+                      <p className="ck-tb-pop-title">Rules · AND</p>
+                      {tbDraft.rules.map((rule, i) => (
+                        <div key={i} className="ck-tb-rule">
+                          <select
+                            className="ck-tb-select"
+                            value={rule.field}
+                            aria-label={`Rule ${i + 1}: attribute`}
+                            onChange={(e) => {
+                              const field = e.target.value as FilterField;
+                              setTbDraft((prev) => {
+                                const rules = [...prev.rules];
+                                rules[i] = {
+                                  field,
+                                  op: FIELD_OPS[field].includes(rule.op)
+                                    ? rule.op
+                                    : FIELD_OPS[field][0],
+                                  value: "",
+                                };
+                                return { ...prev, rules };
+                              });
+                            }}
+                          >
+                            {(Object.keys(FIELD_LABELS) as FilterField[]).map((field) => (
+                              <option key={field} value={field}>
+                                {FIELD_LABELS[field]}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            className="ck-tb-select"
+                            value={rule.op}
+                            aria-label={`Rule ${i + 1}: operator`}
+                            onChange={(e) => {
+                              const op = e.target.value as FilterOp;
+                              setTbDraft((prev) => {
+                                const rules = [...prev.rules];
+                                rules[i] = { ...rules[i], op };
+                                return { ...prev, rules };
+                              });
+                            }}
+                          >
+                            {FIELD_OPS[rule.field].map((op) => (
+                              <option key={op} value={op}>
+                                {OP_LABELS[op]}
+                              </option>
+                            ))}
+                          </select>
+                          {rule.op !== "is empty" && (
+                            <div className="ck-tb-rule-value">
+                              {rule.field === "column" && (
+                                <select
+                                  className="ck-tb-select"
+                                  value={rule.value}
+                                  aria-label={`Rule ${i + 1}: value`}
+                                  onChange={(e) => {
+                                    const value = e.target.value;
+                                    setTbDraft((prev) => {
+                                      const rules = [...prev.rules];
+                                      rules[i] = { ...rules[i], value };
+                                      return { ...prev, rules };
+                                    });
+                                  }}
+                                >
+                                  <option value="">—</option>
+                                  {CARD_COLUMNS.map((column) => (
+                                    <option key={column} value={column}>
+                                      {column}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              {rule.field === "priority" && (
+                                <select
+                                  className="ck-tb-select"
+                                  aria-label={`Rule ${i + 1}: value`}
+                                  value={rule.value}
+                                  onChange={(e) => {
+                                    const value = e.target.value;
+                                    setTbDraft((prev) => {
+                                      const rules = [...prev.rules];
+                                      rules[i] = { ...rules[i], value };
+                                      return { ...prev, rules };
+                                    });
+                                  }}
+                                >
+                                  <option value="">—</option>
+                                  <option value="1">P1 low</option>
+                                  <option value="2">P2 medium</option>
+                                  <option value="3">P3 high</option>
+                                </select>
+                              )}
+                              {(rule.field === "due" || rule.field === "assignee" ) && (
+                                <input
+                                  className="ck-tb-input"
+                                  type={rule.field === "due" ? "date" : "text"}
+                                  placeholder={
+                                    rule.field === "assignee" ? "Agent name" : undefined
+                                  }
+                                  value={rule.value}
+                                  aria-label={`Rule ${i + 1}: value`}
+                                  onChange={(e) => {
+                                    const value = e.target.value;
+                                    setTbDraft((prev) => {
+                                      const rules = [...prev.rules];
+                                      rules[i] = { ...rules[i], value };
+                                      return { ...prev, rules };
+                                    });
+                                  }}
+                                />
+                              )}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="ck-tb-rule-remove"
+                            aria-label={`Remove rule ${i + 1}`}
+                            onClick={() =>
+                              setTbDraft((prev) => ({
+                                ...prev,
+                                rules: prev.rules.filter((_, j) => j !== i),
+                              }))
+                            }
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="ck-tb-add"
+                        onClick={() =>
+                          setTbDraft((prev) => ({
+                            ...prev,
+                            rules: [...prev.rules, { field: "column", op: "is", value: "" }],
+                          }))
+                        }
+                      >
+                        + Rule
+                      </button>
+                      <div className="ck-tb-pop-foot">
+                        <select
+                          className="ck-tb-select"
+                          value={tbDraft.sort}
+                          aria-label="Sort"
+                          onChange={(e) =>
+                            setTbDraft((prev) => ({
+                              ...prev,
+                              sort: e.target.value as TaskSort,
+                            }))
+                          }
+                        >
+                          {(Object.keys(SORT_LABELS) as TaskSort[]).map((sort) => (
+                            <option key={sort} value={sort}>
+                              {SORT_LABELS[sort]}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="ck-tb-clear"
+                          onClick={() => setTbDraft((prev) => ({ ...prev, rules: [] }))}
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-tb-apply"
+                          onClick={applyFilterDraft}
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="ck-panel-body ck-rows">
-                    {items.length === 0 ? (
+                    {boardItems.length === 0 && items.length === 0 ? (
                       <p className="ck-empty">Nothing open. Done cards don’t show here.</p>
+                    ) : boardItems.length === 0 ? (
+                      <p className="ck-empty">No cards match the current filters.</p>
                     ) : (
-                      items.map((item) => {
+                      boardItems.map((item) => {
                         const agent = item.assignee_agent_id
                           ? agentById.current.get(item.assignee_agent_id)
                           : undefined;

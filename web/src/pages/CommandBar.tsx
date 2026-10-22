@@ -16,12 +16,23 @@ function relativeTime(target: Date, now: Date): string {
   return `in ${Math.round(hours / 24)}d`;
 }
 
+/** One compact activity row for the right segment. `at` is a precomputed
+ *  relative-time label (the CommandBar stays dumb about dates). */
+export type CommandBarActivityRow = {
+  actor: string;
+  actions: number;
+  at: string;
+};
+
 export type CommandBarProps = {
   pending: number;
   nextEvent: { title: string; startsAt: string } | null;
+  /** When present and non-empty the right segment renders a compact live
+   *  activity feed instead of the pending-tasks summary. */
+  activity?: CommandBarActivityRow[];
 };
 
-export function CommandBar({ pending, nextEvent }: CommandBarProps) {
+export function CommandBar({ pending, nextEvent, activity }: CommandBarProps) {
   const [now, setNow] = useState(() => new Date());
   const [agents, setAgents] = useState<Agent[]>([]);
 
@@ -126,22 +137,54 @@ export function CommandBar({ pending, nextEvent }: CommandBarProps) {
       <div className="cmdseg">
         <div className="grain" />
         <div className="stats-right">
-          <div className="stats-line">
-            Pending tasks {pending} · {capacity}% of capacity
-          </div>
-          <div className="stats-sub" title={nextLabel}>
-            {nextLabel}
-          </div>
-          <div
-            className="mini-meter"
-            role="meter"
-            aria-valuenow={capacity}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Task capacity"
-          >
-            <span style={{ width: `${capacity}%` }} />
-          </div>
+          {activity && activity.length > 0 ? (
+            <div
+              className="ck-cmdb-feed"
+              role="log"
+              aria-label="Recent activity"
+              title="Recent activity — click for full history"
+            >
+              {activity.slice(0, 6).map((row, i) => (
+                <div
+                  key={`${row.actor}-${row.at}-${i}`}
+                  className="ck-cmdb-row"
+                  title={`${row.actor} · ${row.actions} action${row.actions === 1 ? "" : "s"} · ${row.at}`}
+                >
+                  <span className="ck-cmdb-actor">{row.actor}</span>
+                  <span className="ck-cmdb-count">
+                    {row.actions} action{row.actions === 1 ? "" : "s"}
+                  </span>
+                  <span className="ck-cmdb-when">{row.at}</span>
+                </div>
+              ))}
+              {(activity.length > 6) && (
+                <div className="ck-cmdb-more">+{activity.length - 6} more</div>
+              )}
+              <div className="ck-cmdb-live" aria-hidden="true">
+                <span className="ck-cmdb-live-dot" />
+                <span className="ck-cmdb-live-label">LIVE</span>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="stats-line">
+                Pending tasks {pending} · {capacity}% of capacity
+              </div>
+              <div className="stats-sub" title={nextLabel}>
+                {nextLabel}
+              </div>
+              <div
+                className="mini-meter"
+                role="meter"
+                aria-valuenow={capacity}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Task capacity"
+              >
+                <span style={{ width: `${capacity}%` }} />
+              </div>
+            </>
+          )}
         </div>
       </div>
     </section>

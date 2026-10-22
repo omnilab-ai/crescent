@@ -8,6 +8,14 @@ export type TableBlock = { type: "table"; rows: string[][] };
 export type DatabaseBlock = { type: "database"; databaseId: string | null; label: string };
 export type ShortcutBlock = { type: "shortcut"; label: string; href: string };
 
+export type ColumnAtomic =
+  | { type: "paragraph" | "heading"; text: string }
+  | { type: "todo"; text: string; checked: boolean }
+  | { type: "bullet"; text: string };
+
+/** A "slice": a row split into 2+ lanes of atomic text blocks (one level only). */
+export type ColumnsBlock = { type: "columns"; lanes: ColumnAtomic[][] };
+
 export type User = { id: string; email: string; createdAt: string };
 
 export type ScopeFlags = { section: Section; canRead: boolean; canWrite: boolean };
