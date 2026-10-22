@@ -15,6 +15,7 @@ import { activityRoutes } from "./routes/activity.js";
 import { backgroundRoutes } from "./routes/background.js";
 import { pageRoutes } from "./routes/pages.js";
 import { vaultRoutes } from "./routes/vault.js";
+import { memoRoutes } from "./routes/memos.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -40,6 +41,7 @@ app.route("/api/user", activityRoutes);
 app.route("/api/user", backgroundRoutes);
 app.route("/api/user", pageRoutes);
 app.route("/api/user", vaultRoutes);
+app.route("/api/user", memoRoutes);
 
 // Agent routes: bearer token + per-section scopes. Never expose users or tokens.
 app.route("/api/agent", agentKanbanRoutes);

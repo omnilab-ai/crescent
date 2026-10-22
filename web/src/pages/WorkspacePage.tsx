@@ -647,6 +647,320 @@ const PAGE_CSS = `
   box-shadow: var(--frost-shadow);
 }
 
+/* ---------- slash menu ---------- */
+
+.fc-ws-slashwrap { position: relative; }
+.fc-ws-slash {
+  position: absolute;
+  z-index: 40;
+  min-width: 224px;
+  max-height: 268px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  background: rgba(251, 253, 255, 0.94);
+  box-shadow: var(--frost-shadow-lift);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+  scrollbar-width: thin;
+}
+.fc-ws-slash-cap {
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  padding: 4px 10px 6px;
+}
+.fc-ws-slash-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--frost-ink-2);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.fc-ws-slash-item:hover, .fc-ws-slash-item.is-hi { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.fc-ws-slash-item.is-hi { outline: 1px solid rgba(14, 165, 233, 0.22); }
+.fc-ws-slash-tag {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  border: 1px solid var(--frost-hair);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.fc-ws-slash-none {
+  padding: 8px 10px;
+  font-family: var(--frost-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--frost-ink-3);
+}
+
+/* ---------- table block ---------- */
+
+.fc-ws-table-outer {
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  border-radius: 8px;
+  scrollbar-width: thin;
+}
+.fc-ws-table {
+  border-collapse: collapse;
+  min-width: max(100%, 320px);
+  width: max-content;
+  background: rgba(255, 255, 255, 0.5);
+}
+.fc-ws-table td {
+  border: 1px solid var(--frost-hair);
+  padding: 0;
+  min-width: 88px;
+  vertical-align: top;
+}
+.fc-ws-cell {
+  display: block;
+  min-width: 72px;
+  min-height: 28px;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--frost-ink);
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.fc-ws-cell:focus {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.35);
+  border-radius: 5px;
+}
+.fc-ws-table tr.is-head .fc-ws-cell {
+  font-family: var(--frost-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  background: var(--frost-panel-2);
+}
+.fc-ws-t-tools {
+  width: 30px;
+  min-width: 30px;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  vertical-align: middle;
+}
+.fc-ws-t-btnrow {
+  border-top: 0 !important;
+}
+.fc-ws-t-btn {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-table:hover .fc-ws-t-btn,
+.fc-ws-t-btn:focus-visible { opacity: 1; }
+.fc-ws-t-btn:hover { color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
+.fc-ws-t-btn.is-danger:hover { color: #b91c1c; background: var(--frost-rose-wash); }
+.fc-ws-trx {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+}
+
+/* ---------- database link block ---------- */
+
+.fc-ws-db {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  padding: 12px 40px 12px 14px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.66);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.fc-ws-db:hover {
+  border-color: rgba(14, 165, 233, 0.35);
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: var(--frost-shadow);
+}
+.fc-ws-db-icon { flex: none; color: var(--frost-ice-deep); display: inline-flex; }
+.fc-ws-db-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.fc-ws-db-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.fc-ws-db-name {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--frost-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+.fc-ws-db-name::placeholder { color: var(--frost-ink-3); font-weight: 500; }
+.fc-ws-db-name:hover { border-color: var(--frost-hair-soft); }
+.fc-ws-db-name:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.42);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.fc-ws-db-chip {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  border: 1px solid var(--frost-hair);
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.fc-ws-db-note {
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--frost-ink-3);
+}
+
+/* ---------- shortcut block ---------- */
+
+.fc-ws-shortcut {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 9px 40px 9px 12px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+}
+.fc-ws-shortcut:hover {
+  border-color: rgba(14, 165, 233, 0.35);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: var(--frost-shadow);
+  transform: translateY(-1px);
+}
+.fc-ws-sc-pill {
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--frost-ice-deep);
+  text-decoration: none;
+  padding: 4px 12px;
+  border: 1px solid rgba(14, 165, 233, 0.35);
+  border-radius: 999px;
+  background: var(--frost-ice-wash);
+}
+.fc-ws-sc-pill:hover { text-decoration: underline; }
+.fc-ws-sc-ghost {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--frost-ink-3);
+  padding: 4px 12px;
+  border: 1px dashed var(--frost-hair-strong);
+  border-radius: 999px;
+}
+.fc-ws-sc-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--frost-ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+.fc-ws-sc-input::placeholder { color: var(--frost-ink-3); }
+.fc-ws-sc-input:hover { border-color: var(--frost-hair-soft); }
+.fc-ws-sc-input:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.42);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.fc-ws-sc-url {
+  font-family: var(--frost-mono);
+  font-size: 11px;
+  color: var(--frost-steel);
+}
+.fc-ws-block-x {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-block:hover .fc-ws-block-x,
+.fc-ws-db:hover .fc-ws-block-x,
+.fc-ws-shortcut:hover .fc-ws-block-x,
+.fc-ws-twrap:hover .fc-ws-block-x,
+.fc-ws-block-x:focus-visible { opacity: 1; }
+.fc-ws-block-x:hover { color: #b91c1c; background: var(--frost-rose-wash); }
+.fc-ws-divider-x { font-family: var(--frost-mono); }
+.fc-ws-divider-row:hover .fc-ws-x { opacity: 1; }
+
 /* ---------- phones: the rail folds above the sheet ---------- */
 
 .fc-ws-drawer-btn { display: none; }
@@ -677,12 +991,75 @@ const PAGE_CSS = `
 const BLOCK_LABELS: Record<PageBlock["type"], string> = {
   paragraph: "Text",
   heading: "Heading",
-  todo: "To-do",
+  todo: "Checklist",
   bullet: "Bullet",
   divider: "Divider",
+  table: "Table",
+  database: "Database link",
+  shortcut: "Shortcut",
 };
 
 const isListType = (t: PageBlock["type"]) => t === "bullet" || t === "todo";
+
+const isTextType = (t: PageBlock["type"]): t is "paragraph" | "heading" | "todo" | "bullet" =>
+  t === "paragraph" || t === "heading" || t === "todo" || t === "bullet";
+
+/* fresh empty block factory — shape depends on the type (no flat {text} for
+   structured blocks) */
+function buildBlock(type: PageBlock["type"]): PageBlock {
+  if (type === "divider") return { type: "divider" };
+  if (type === "todo") return { type: "todo", text: "", checked: false };
+  if (type === "table")
+    return { type: "table", rows: [["", "", ""], ["", "", ""], ["", "", ""]] };
+  if (type === "database") return { type: "database", databaseId: null, label: "" };
+  if (type === "shortcut") return { type: "shortcut", label: "", href: "" };
+  return { type, text: "" };
+}
+
+/* slash-menu entries — data + one-line description */
+type SlashItem = { label: string; type: PageBlock["type"]; tag: string; hint: string };
+
+const SLASH_ITEMS: SlashItem[] = [
+  { label: "Text", type: "paragraph", tag: "TXT", hint: "Plain paragraph" },
+  { label: "Heading 1", type: "heading", tag: "H1", hint: "Section heading" },
+  { label: "Heading 2", type: "heading", tag: "H2", hint: "Sub-heading" },
+  { label: "Checklist", type: "todo", tag: "TODO", hint: "Track tasks with checkboxes" },
+  { label: "Bullet list", type: "bullet", tag: "BUL", hint: "Simple bullets" },
+  { label: "Slice line / Divider", type: "divider", tag: "HR", hint: "Full-width comment divider" },
+  { label: "Table", type: "table", tag: "TBL", hint: "3x3 grid, first row header" },
+  { label: "Database link", type: "database", tag: "DB", hint: "Linked database card" },
+  { label: "Shortcut", type: "shortcut", tag: "LINK", hint: "Button opening a URL" },
+];
+
+/* caret (x, y) relative to el.offsetParent's coordinate space, approximated
+   with a mirror span — good enough to anchor the slash menu */
+function caretBottomLeft(el: HTMLElement): { x: number; y: number } | null {
+  const ta = el as unknown as HTMLTextAreaElement;
+  if (!("selectionEnd" in ta) || typeof ta.selectionEnd !== "number") return null;
+  const mirror = document.createElement("div");
+  const cs = window.getComputedStyle(ta);
+  mirror.style.position = "absolute";
+  mirror.style.visibility = "hidden";
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.wordWrap = "break-word";
+  mirror.style.top = "-9999px";
+  mirror.style.font = cs.font;
+  mirror.style.letterSpacing = cs.letterSpacing;
+  mirror.style.paddingLeft = cs.paddingLeft;
+  mirror.style.paddingRight = cs.paddingRight;
+  mirror.style.boxSizing = "border-box";
+  mirror.style.width = `${ta.clientWidth}px`;
+  const pre = document.createElement("span");
+  pre.textContent = ta.value.slice(0, ta.selectionEnd);
+  const post = document.createElement("span");
+  post.textContent = ta.value.slice(ta.selectionEnd) || ".";
+  mirror.append(pre, post);
+  document.body.appendChild(mirror);
+  const x = post.offsetLeft;
+  const y = post.offsetTop + post.offsetHeight;
+  mirror.remove();
+  return { x, y };
+}
 
 function normalizeContent(raw: unknown): PageBlock[] {
   if (!Array.isArray(raw)) return [{ type: "paragraph", text: "" }];
@@ -700,13 +1077,31 @@ function normalizeContent(raw: unknown): PageBlock[] {
           ? { type: "todo", text, checked: b.checked === true }
           : { type: b.type, text },
       );
+    } else if (b.type === "table" && Array.isArray(b.rows)) {
+      // any rows x cols of strings; guard malformed cells
+      const rows = b.rows
+        .filter((r) => Array.isArray(r))
+        .map((r) => r.map((c) => (typeof c === "string" ? c : "")));
+      if (rows.length) blocks.push({ type: "table", rows });
+    } else if (b.type === "database") {
+      blocks.push({
+        type: "database",
+        databaseId: typeof b.databaseId === "string" ? b.databaseId : null,
+        label: typeof b.label === "string" ? b.label : "",
+      });
+    } else if (b.type === "shortcut") {
+      blocks.push({
+        type: "shortcut",
+        label: typeof b.label === "string" ? b.label : "",
+        href: typeof b.href === "string" ? b.href : "",
+      });
     }
   }
   return blocks.length ? blocks : [{ type: "paragraph", text: "" }];
 }
 
 function setText(block: PageBlock, text: string): PageBlock {
-  if (block.type === "divider") return { type: "paragraph", text };
+  if (!("text" in block)) return { type: "paragraph", text };
   if (block.type === "todo") return { type: "todo", text, checked: block.checked };
   return { type: block.type, text };
 }
@@ -1018,19 +1413,31 @@ export function WorkspacePage() {
   const backOnEmpty = (index: number, el: HTMLTextAreaElement) => {
     setContentDraft((prev) => {
       if (!prev) return prev;
-      // only a plain-text caret at position 0 with an empty block, and a
-      // previous text block to join into, merges back up
       const cur = prev[index];
       if (prev.length === 1 || index === 0) return prev;
-      if (cur.type !== "paragraph") return prev;
+      // mid-text backspace is default browser behaviour — we only act when the
+      // caret sits at position 0 of an empty block
       if (!el) return prev;
-      if (el.selectionStart !== 0 || el.selectionEnd !== 0 || cur.text !== "") return prev;
-      const prevBlock = prev[index - 1];
-      if (prevBlock.type === "divider") return prev;
+      const curText = "text" in cur ? cur.text : "";
+      if (el.selectionStart !== 0 || el.selectionEnd !== 0 || curText !== "") return prev;
+      const pb = prev[index - 1];
+      // empty bodyless blocks (bullet / checklist / heading) splice OUT entirely
+      if (cur.type === "bullet" || cur.type === "heading" || isListType(cur.type)) {
+        const blocks = prev.slice();
+        blocks.splice(index, 1);
+        setFocusAt((prevF) => ({ seq: prevF.seq + 1, index: index - 1 }));
+        scheduleSave(blocks);
+        return blocks;
+      }
+      if (cur.type !== "paragraph") return prev;
+      if (pb.type === "divider" || !isTextType(pb.type)) return prev;
+      const pbText = "text" in pb ? pb.text : "";
       const merged: PageBlock =
-        prevBlock.type === "todo"
-          ? { type: "todo", text: prevBlock.text, checked: prevBlock.checked }
-          : { type: prevBlock.type, text: prevBlock.text };
+        pb.type === "todo"
+          ? { type: "todo", text: pbText, checked: pb.checked }
+          : pb.type === "bullet"
+            ? { type: "bullet", text: pbText }
+            : { type: pb.type as "paragraph" | "heading", text: pbText };
       const blocks = prev.slice();
       blocks.splice(index - 1, 2, merged);
       setFocusAt((prevF) => ({ seq: prevF.seq + 1, index: index - 1 }));
@@ -1043,9 +1450,7 @@ export function WorkspacePage() {
     setContentDraft((prev) => {
       if (!prev) return prev;
       const blocks = prev.slice();
-      if (type === "divider") blocks[index] = { type: "divider" };
-      else if (type === "todo") blocks[index] = { type: "todo", text: "", checked: false };
-      else blocks[index] = { type, text: "" };
+      blocks[index] = buildBlock(type);
       setFocusAt((prevF) => ({ seq: prevF.seq + 1, index }));
       scheduleSave(blocks);
       return blocks;
@@ -1070,14 +1475,58 @@ export function WorkspacePage() {
     setContentDraft((prev) => {
       const base = prev ?? normalizeContent(null);
       const blocks = base.slice();
-      const spawn: PageBlock =
-        type === "todo" ? { type: "todo", text: "", checked: false } : { type, text: "" };
+      const spawn: PageBlock = buildBlock(type);
       blocks.push(spawn);
       setFocusAt((prevF) => ({ seq: prevF.seq + 1, index: blocks.length - 1 }));
       scheduleSave(blocks);
       return blocks;
     });
+  }
+
+  /* ---------- table block mutations (rows x cols, 1x1 minimum) ---------- */
+  const tableMutate = (
+    index: number,
+    fn: (rows: string[][]) => string[][] | null,
+  ) => {
+    setContentDraft((prev) => {
+      if (!prev) return prev;
+      const cur = prev[index];
+      if (!cur || cur.type !== "table") return prev;
+      const rows = fn(cur.rows.map((r) => r.slice()));
+      if (!rows) return prev;
+      const blocks = prev.slice();
+      blocks[index] = { type: "table", rows };
+      scheduleSave(blocks);
+      return blocks;
+    });
   };
+
+  const setCell = (index: number, r: number, c: number, v: string) =>
+    tableMutate(index, (rows) => {
+      if (!rows[r]) return null;
+      rows[r][c] = v;
+      return rows;
+    });
+
+  const addRow = (index: number, after: number) =>
+    tableMutate(index, (rows) => {
+      const width = rows[0]?.length ?? 1;
+      rows.splice(after + 1, 0, Array.from({ length: width }, () => ""));
+      return rows;
+    });
+
+  const addCol = (index: number) =>
+    tableMutate(index, (rows) => rows.map((r) => [...r, ""]));
+
+  const delRow = (index: number, at: number) =>
+    tableMutate(index, (rows) => (rows.length <= 1 ? null : rows.filter((_, i) => i !== at)));
+
+  const delCol = (index: number, at: number) =>
+    tableMutate(index, (rows) =>
+      rows.length && rows.every((r) => r.length > 1)
+        ? rows.map((r) => r.filter((_, j) => j !== at))
+        : null,
+    );
 
   /* ---------- head actions ---------- */
   const focusTitle = () => {
@@ -1321,6 +1770,11 @@ export function WorkspacePage() {
                       onToggleType={setBlockType}
                       onRemove={removeBlock}
                       onAddAfter={addParagraphAfter}
+                      onSetCell={setCell}
+                      onAddRow={addRow}
+                      onAddCol={addCol}
+                      onDelRow={delRow}
+                      onDelCol={delCol}
                     />
                   ))}
                   <div className="fc-ws-inserts">
@@ -1503,6 +1957,220 @@ type OnEnter = (index: number, el: HTMLTextAreaElement) => void;
 type OnBack = (index: number, el: HTMLTextAreaElement) => void;
 type OnChange = (index: number, next: PageBlock) => void;
 
+/* table cell — contentEditable with props synced only on mismatch so the
+   caret survives every re-render driven by autosave state */
+function TableCell(props: {
+  text: string;
+  header: boolean;
+  onInput: (v: string) => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+}) {
+  const { header } = props;
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && el.textContent !== props.text) el.textContent = props.text;
+  }, [props.text]);
+  return (
+    <td className={header ? "is-head" : undefined}>
+      <div
+        ref={ref}
+        className="fc-ws-cell"
+        contentEditable
+        suppressContentEditableWarning
+        spellCheck={false}
+        role="textbox"
+        onInput={(e) => props.onInput((e.currentTarget as HTMLDivElement).textContent ?? "")}
+        onKeyDown={props.onKeyDown}
+      />
+    </td>
+  );
+}
+
+function TableBlockView(props: {
+  block: Extract<PageBlock, { type: "table" }>;
+  index: number;
+  onSetCell: (index: number, r: number, c: number, v: string) => void;
+  onAddRow: (index: number, after: number) => void;
+  onAddCol: (index: number) => void;
+  onDelRow: (index: number, at: number) => void;
+  onDelCol: (index: number, at: number) => void;
+  onRemove: (index: number) => void;
+}) {
+  const { block, index } = props;
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const cols = block.rows[0]?.length ?? 0;
+  const rows = block.rows;
+
+  const cellKey = (e: React.KeyboardEvent<HTMLDivElement>, r: number, c: number) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    e.preventDefault();
+    const cells = Array.from(tableRef.current?.querySelectorAll(".fc-ws-cell") ?? []);
+    let j = r * cols + c + (e.shiftKey ? -1 : 1);
+    if (j >= cells.length) j = cells.length - 1;
+    if (j < 0) j = 0;
+    const next = cells[j];
+    if (next instanceof HTMLElement) {
+      next.focus();
+      // caret to the end of the target cell
+      const sel = window.getSelection();
+      if (sel) {
+        const rg = document.createRange();
+        rg.selectNodeContents(next);
+        rg.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(rg);
+      }
+    }
+  };
+  return (
+    <div className="fc-ws-twrap">
+      <div className="fc-ws-table-outer">
+        <table className="fc-ws-table" ref={tableRef}>
+          <tbody>
+            {rows.map((row, r) => (
+              <tr key={r} className={r === 0 ? "is-head" : undefined}>
+                {row.map((cell, c) => (
+                  <TableCell
+                    key={c}
+                    text={cell}
+                    header={r === 0}
+                    onInput={(v) => props.onSetCell(index, r, c, v)}
+                    onKeyDown={(e) => cellKey(e, r, c)}
+                  />
+                ))}
+                <td className="fc-ws-t-tools">
+                  <span className="fc-ws-trx">
+                    <button
+                      type="button"
+                      className="fc-ws-t-btn"
+                      title="Add row below"
+                      onClick={() => props.onAddRow(index, r)}
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      className="fc-ws-t-btn is-danger"
+                      title={rows.length <= 1 ? "Cant delete the last row" : "Delete this row"}
+                      onClick={() => props.onDelRow(index, r)}
+                      disabled={rows.length <= 1}
+                    >
+                      ×
+                    </button>
+                  </span>
+                </td>
+              </tr>
+            ))}
+            <tr>
+              <td className="fc-ws-t-tools fc-ws-t-btnrow" colSpan={Math.max(cols, 1)}>
+                <span className="fc-ws-trx" style={{ flexDirection: "row" }}>
+                  <button
+                    type="button"
+                    className="fc-ws-t-btn"
+                    title="Add column right"
+                    onClick={() => props.onAddCol(index)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="fc-ws-t-btn is-danger"
+                    title={cols <= 1 ? "Cant delete the last column" : "Delete right-most column"}
+                    onClick={() => props.onDelCol(index, cols - 1)}
+                    disabled={cols <= 1}
+                  >
+                    ×
+                  </button>
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <button type="button" className="fc-ws-block-x" title="Remove table" onClick={() => props.onRemove(index)}>
+        ×
+      </button>
+    </div>
+  );
+}
+
+function DatabaseBlockView(props: {
+  block: Extract<PageBlock, { type: "database" }>;
+  index: number;
+  onChange: OnChange;
+  onRemove: (index: number) => void;
+}) {
+  const { block, index } = props;
+  return (
+    <div className="fc-ws-db">
+      <span className="fc-ws-db-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+          <polygon points="12 2 20.66 7 20.66 17 12 22 3.34 17 3.34 7" />
+          <polygon points="12 8.2 15.4 10.1 15.4 13.9 12 15.8 8.6 13.9 8.6 10.1" opacity="0.55" />
+        </svg>
+      </span>
+      <div className="fc-ws-db-body">
+        <div className="fc-ws-db-row">
+          <input
+            className="fc-ws-db-name"
+            value={block.label}
+            placeholder="Database name"
+            onChange={(e) => props.onChange(index, { ...block, label: e.target.value })}
+          />
+          <span className="fc-ws-db-chip">LINK</span>
+        </div>
+        <span className="fc-ws-db-note">
+          {block.databaseId ? "Bound to real rows" : "Connect a database to bind rows"}
+        </span>
+      </div>
+      <button type="button" className="fc-ws-block-x" title="Remove database link" onClick={() => props.onRemove(index)}>
+        ×
+      </button>
+    </div>
+  );
+}
+
+function ShortcutBlockView(props: {
+  block: Extract<PageBlock, { type: "shortcut" }>;
+  index: number;
+  onChange: OnChange;
+  onRemove: (index: number) => void;
+}) {
+  const { block, index } = props;
+  const linked = block.href.trim().length > 0;
+  return (
+    <div className="fc-ws-shortcut">
+      {linked ? (
+        <a className="fc-ws-sc-pill" href={block.href} target="_blank" rel="noopener noreferrer" title="Open link">
+          {block.label.trim() || "Open link"}
+        </a>
+      ) : (
+        <span className="fc-ws-sc-ghost">Add destination</span>
+      )}
+      <input
+        className="fc-ws-sc-input"
+        value={block.label}
+        placeholder="Button label"
+        onChange={(e) => props.onChange(index, { ...block, label: e.target.value })}
+      />
+      <input
+        className="fc-ws-sc-input fc-ws-sc-url"
+        value={block.href}
+        placeholder="https://..."
+        onChange={(e) => props.onChange(index, { ...block, href: e.target.value })}
+      />
+      <button type="button" className="fc-ws-block-x" title="Remove shortcut" onClick={() => props.onRemove(index)}>
+        ×
+      </button>
+    </div>
+  );
+}
+
 function BlockRow(props: {
   block: PageBlock;
   index: number;
@@ -1514,9 +2182,19 @@ function BlockRow(props: {
   onToggleType: (index: number, type: PageBlock["type"]) => void;
   onRemove: (index: number) => void;
   onAddAfter: (index: number) => void;
+  onSetCell: (index: number, r: number, c: number, v: string) => void;
+  onAddRow: (index: number, after: number) => void;
+  onAddCol: (index: number) => void;
+  onDelRow: (index: number, at: number) => void;
+  onDelCol: (index: number, at: number) => void;
 }) {
   const { block, index, count, focusAt } = props;
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [slash, setSlash] = useState<null | { q: string; hi: number; left: string; top: string }>(null);
+  const slashFiltered = useMemo(() => {
+    const q = (slash?.q ?? "").trim().toLowerCase();
+    return SLASH_ITEMS.filter((it) => !q || it.label.toLowerCase().includes(q) || it.type.includes(q));
+  }, [slash?.q]);
 
   // auto-grow to content on every render
   useEffect(() => {
@@ -1531,88 +2209,194 @@ function BlockRow(props: {
     if (focusAt.index === index && focusAt.seq > 0) {
       const area = areaRef.current;
       if (area) {
-        const atEnd = focusAt.seq % 1 === 0;
         area.focus();
-        void atEnd;
         const len = area.value.length;
         area.setSelectionRange(len, len);
       }
     }
   }, [focusAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (block.type === "table") {
+    return (
+      <TableBlockView
+        block={block}
+        index={index}
+        onSetCell={props.onSetCell}
+        onAddRow={props.onAddRow}
+        onAddCol={props.onAddCol}
+        onDelRow={props.onDelRow}
+        onDelCol={props.onDelCol}
+        onRemove={props.onRemove}
+      />
+    );
+  }
+  if (block.type === "database") {
+    return <DatabaseBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
+  }
+  if (block.type === "shortcut") {
+    return <ShortcutBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
+  }
   if (block.type === "divider") {
     return (
       <div className="fc-ws-divider-row">
         <hr className="fc-ws-divider" />
         <button
           type="button"
-          className="fc-ws-row-btn is-danger"
+          className="fc-ws-row-btn is-danger fc-ws-divider-x"
           title="Remove divider"
-          onClick={() => props.onToggleType(index, "paragraph")}
+          onClick={() => props.onRemove(index)}
         >
-          {"\u00D7"}
+          ×
         </button>
       </div>
     );
   }
 
+  const insertSlash = (item: SlashItem | undefined) => {
+    if (!item) return;
+    setSlash(null);
+    props.onToggleType(index, item.type);
+  };
+
   return (
-    <div
-      className={`fc-ws-block${block.type === "heading" ? " is-heading" : ""}${
-        block.type === "todo" && block.checked ? " is-done" : ""
-      }`}
-    >
-      <span className="fc-ws-handle" aria-hidden="true">
-        {"\u283F"}
-      </span>
+    <div className="fc-ws-slashwrap">
+      <div
+        className={`fc-ws-block${block.type === "heading" ? " is-heading" : ""}${
+          block.type === "todo" && block.checked ? " is-done" : ""
+        }`}
+      >
+        <span className="fc-ws-handle" aria-hidden="true">
+          ⢿
+        </span>
 
-      {block.type === "todo" ? (
-        <span className="fc-ws-gutter">
-          <input
-            type="checkbox"
-            className="fc-ws-check"
-            checked={block.checked}
-            aria-label={`Mark "${block.text || "to-do"}" done`}
-            onChange={(e) => props.onChange(index, { ...block, checked: e.target.checked })}
-          />
-        </span>
-      ) : isListType(block.type) ? (
-        <span className="fc-ws-gutter" aria-hidden="true">
-          {"\u2022"}
-        </span>
-      ) : (
-        <span className="fc-ws-gutter">
-          <button
-            type="button"
-            className="fc-ws-plus"
-            title="Add paragraph below"
-            aria-label="Add paragraph below"
-            tabIndex={-1}
-            onClick={() => props.onAddAfter(index)}
-          >
-            {"\u002B"}
-          </button>
-        </span>
+        {block.type === "todo" ? (
+          <span className="fc-ws-gutter">
+            <input
+              type="checkbox"
+              className="fc-ws-check"
+              checked={block.checked}
+              aria-label={`Mark Checklist item done`}
+              onChange={(e) => props.onChange(index, { ...block, checked: e.target.checked })}
+            />
+          </span>
+        ) : isListType(block.type) ? (
+          <span className="fc-ws-gutter" aria-hidden="true">
+            •
+          </span>
+        ) : (
+          <span className="fc-ws-gutter">
+            <button
+              type="button"
+              className="fc-ws-plus"
+              title="Add paragraph below"
+              aria-label="Add paragraph below"
+              tabIndex={-1}
+              onClick={() => props.onAddAfter(index)}
+            >
+              +
+            </button>
+          </span>
+        )}
+
+        <textarea
+          ref={areaRef}
+          className="fc-ws-text"
+          rows={1}
+          spellCheck={false}
+          value={block.text}
+          placeholder={count === 1 && index === 0 && block.text === "" ? "Type anything. Enter adds a new block. Shift+Enter makes a line break." : undefined}
+          onChange={(e) => {
+            const val = e.target.value;
+            props.onChange(index, setText(block, val));
+            if (val.startsWith("/") && val.length <= 44 && isTextType(block.type)) {
+              const q = val.slice(1);
+              setSlash((prev) => {
+                if (prev) return { ...prev, q };
+                let left = "0px";
+                let top = "calc(100% + 4px)";
+                const pos = caretBottomLeft(e.currentTarget);
+                const wrap = e.currentTarget.closest(".fc-ws-slashwrap");
+                if (pos && wrap) {
+                  const wr = wrap.getBoundingClientRect();
+                  const er = e.currentTarget.getBoundingClientRect();
+                  left = `${Math.max(0, pos.x - (er.left - wr.left))}px`;
+                  top = `${Math.max(0, pos.y - (er.top - wr.top))}px`;
+                }
+                return { q, hi: 0, left, top };
+              });
+            } else if (slash) {
+              setSlash(null);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (slash) {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                insertSlash(slashFiltered[slash.hi]);
+                return;
+              }
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setSlash((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        hi: Math.max(
+                          0,
+                          Math.min(slashFiltered.length - 1, prev.hi + (e.key === "ArrowDown" ? 1 : -1)),
+                        ),
+                      }
+                    : prev,
+                );
+                return;
+              }
+              if (e.key === "Escape") {
+                setSlash(null);
+                return;
+              }
+              if (e.key === "Backspace" && slash.q === "") {
+                // cancel the menu; the character removal is native
+                setSlash(null);
+              }
+            }
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              props.onEnter(index, e.currentTarget);
+            } else if (e.key === "Backspace") {
+              props.onBackEmpty(index, e.currentTarget);
+            }
+          }}
+          onBlur={() => {
+            window.setTimeout(() => setSlash(null), 120);
+          }}
+          aria-label={`${BLOCK_LABELS[block.type]} block`}
+        />
+      </div>
+
+      {slash && (
+        <div
+          className="fc-ws-slash"
+          role="menu"
+          style={{ left: slash.left, top: slash.top, display: slashFiltered.length ? undefined : "none" }}
+        >
+          <span className="fc-ws-slash-cap">Blocks</span>
+          {slashFiltered.map((item, i) => (
+            <button
+              key={`${item.type}-${item.label}`}
+              type="button"
+              role="menuitem"
+              className={`fc-ws-slash-item${i === slash.hi ? " is-hi" : ""}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertSlash(item);
+              }}
+            >
+              <span className="fc-ws-slash-tag">{item.tag}</span>
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
       )}
-
-      <textarea
-        ref={areaRef}
-        className="fc-ws-text"
-        rows={1}
-        spellCheck={false}
-        value={block.text}
-        placeholder={count === 1 && index === 0 && block.text === "" ? "Type anything. Enter adds a new block. Shift+Enter makes a line break." : undefined}
-        onChange={(e) => props.onChange(index, setText(block, e.target.value))}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            props.onEnter(index, e.currentTarget);
-          } else if (e.key === "Backspace") {
-            props.onBackEmpty(index, e.currentTarget);
-          }
-        }}
-        aria-label={`${BLOCK_LABELS[block.type]} block`}
-      />
     </div>
   );
 }

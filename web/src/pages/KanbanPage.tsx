@@ -44,6 +44,229 @@ function formatDue(iso: string): string {
   return `${Number(m[3])} ${month}`;
 }
 
+/** "2026-10-24T09:30:00Z" -> "09:30" local clock time. */
+function timeFor(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/* ===========================================================================
+   TAB CONFIG — filters + sorts stored on the saved view row (db-backed).
+   Filters are AND-combined; at most two sorts. Applied client-side.
+   =========================================================================== */
+
+type FilterOp = "is" | "is_not" | "before" | "after" | "contains" | "is_empty";
+
+type ViewFilter = { attr: string; op: FilterOp; value?: string };
+
+type ViewSort = { attr: string; dir: "asc" | "desc" };
+
+type ViewConfigBag = {
+  filters?: ViewFilter[];
+  sorts?: ViewSort[];
+  column?: string;
+};
+
+/** Building blocks the filter/sort popovers can talk about. */
+type FiltAttr = {
+  code: string;
+  label: string;
+  kind: "column" | "priority" | "date" | "datetime" | "assigned" | "text";
+  /** for kind "date"/"datetime" fields embedded directly on the card */
+  cardKey?: "dueDate" | "remindAt";
+  /** for kind "text": attr is a field:<id> custom field */
+  fieldId?: string;
+  fieldType?: CardField["type"];
+};
+
+const OPS: { value: FilterOp; label: string }[] = [
+  { value: "is", label: "is" },
+  { value: "is_not", label: "is not" },
+  { value: "before", label: "before" },
+  { value: "after", label: "after" },
+  { value: "contains", label: "contains" },
+  { value: "is_empty", label: "is empty" },
+];
+
+const OPS_FOR_TEXT = ["is", "is_not", "contains", "is_empty"] as const;
+const OPS_FOR_DATE = ["is", "is_not", "before", "after", "is_empty"] as const;
+const OPS_FOR_PICK = ["is", "is_not", "is_empty"] as const;
+
+/** Flakey-card sort: cards with the attribute first (nulls last). */
+function nullsLast(a: unknown, b: unknown): number | null {
+  const aEmpty = a === null || a === undefined || a === "";
+  const bEmpty = b === null || b === undefined || b === "";
+  if (aEmpty && bEmpty) return 0;
+  if (aEmpty) return 1;
+  if (bEmpty) return -1;
+  return null;
+}
+
+function rawAttrValue(card: WorkingCard, attr: FiltAttr): unknown {
+  if (attr.kind === "column") return card.column;
+  if (attr.kind === "priority") return card.priority;
+  if (attr.kind === "assigned") return card.assignedTo ?? "";
+  if (attr.cardKey) return card[attr.cardKey];
+  if (attr.code === "updatedAt") return card.updatedAt;
+  if (attr.fieldId) {
+    const v = card.customFields?.[attr.fieldId];
+    if (Array.isArray(v)) return v.map(String).join(", ");
+    return v;
+  }
+  return "";
+}
+
+/**
+ * Custom date/time field values are stored as strings ("2026-10-24" or a
+ * timestamp); hour a "before/after" day boundary comparison out of them.
+ */
+function dayMs(value: unknown): number | null {
+  if (typeof value !== "string" || !value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : new Date(d).setHours(0, 0, 0, 0);
+}
+
+function cardMs(value: unknown): number | null {
+  if (typeof value !== "string" || !value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.getTime();
+}
+
+function matchFilter(card: WorkingCard, rule: ViewFilter, attr: FiltAttr | undefined): boolean {
+  if (!attr) return true;
+  const raw = rawAttrValue(card, attr);
+  const empty = raw === null || raw === undefined || raw === "";
+  if (rule.op === "is_empty") return empty;
+  if (rule.op === "before" || rule.op === "after") {
+    const cardTime =
+      attr.kind === "date" || (attr.cardKey === "dueDate" && attr.kind === "datetime")
+        ? dayMs(raw)
+        : cardMs(raw);
+    const ruleTime = cardMs(rule.value ?? "");
+    if (ruleTime === null) return true;
+    if (cardTime === null) return false;
+    return rule.op === "before" ? cardTime < ruleTime : cardTime > ruleTime;
+  }
+  const left =
+    typeof raw === "number"
+      ? PRIORITY_LABELS[raw] ?? String(raw)
+      : String(raw ?? "");
+  const right = rule.value ?? "";
+  const hit = left.localeCompare(right, undefined, { sensitivity: "base" }) === 0;
+  return rule.op === "is" ? hit : !hit;
+}
+
+function containsHit(card: WorkingCard, rule: ViewFilter, attr: FiltAttr | undefined): boolean {
+  if (!attr) return true;
+  const raw = rawAttrValue(card, attr);
+  const left = typeof raw === "number" ? PRIORITY_LABELS[raw] ?? "" : String(raw ?? "");
+  return left.toLowerCase().includes((rule.value ?? "").toLowerCase());
+}
+
+function applyFilters(cards: WorkingCard[], filters: ViewFilter[], attrs: FiltAttr[]): WorkingCard[] {
+  const active = filters.filter((f) => f.attr);
+  if (!active.length) return cards;
+  return cards.filter((card) =>
+    active.every((rule) => {
+      const attr = attrs.find((a) => a.code === rule.attr);
+      switch (rule.op) {
+        case "is_empty":
+          return matchFilter(card, rule, attr);
+        case "before":
+        case "after":
+          return matchFilter(card, rule, attr);
+        case "contains":
+          return containsHit(card, rule, attr);
+        default: {
+          const raw = attr ? rawAttrValue(card, attr) : "";
+          if (attr && (attr.kind === "date" || attr.kind === "datetime")) {
+            const a = dayMs(raw);
+            const b = dayMs(rule.value ?? "");
+            if (a === null && b === null) return true;
+            if (a === null || b === null) return false;
+            return rule.op === "is" ? a === b : a !== b;
+          }
+          const hit =
+            typeof raw === "number"
+              ? (PRIORITY_LABELS[raw] ?? String(raw))
+                  .localeCompare(rule.value ?? "", undefined, { sensitivity: "base" }) === 0
+              : String(raw ?? "")
+                  .localeCompare(rule.value ?? "", undefined, { sensitivity: "base" }) === 0;
+          return rule.op === "is" ? hit : !hit;
+        }
+      }
+    })
+  );
+}
+
+function compareBy(attr: FiltAttr, a: WorkingCard, b: WorkingCard): number {
+  const va = rawAttrValue(a, attr);
+  const vb = rawAttrValue(b, attr);
+  const nn = nullsLast(va, vb);
+  if (nn !== null) return nn;
+  if (attr.kind === "column") return String(va).localeCompare(String(vb));
+  if (typeof va === "number" && typeof vb === "number") return va - vb;
+  if (attr.kind === "date" || attr.cardKey) {
+    const ta = cardMs(va);
+    const tb = cardMs(vb);
+    if (ta !== null && tb !== null) return ta - tb;
+    return String(va).localeCompare(String(vb));
+  }
+  return String(va).localeCompare(String(vb), undefined, { sensitivity: "base" });
+}
+
+function applySorts(cards: WorkingCard[], sorts: ViewSort[], attrs: FiltAttr[]): WorkingCard[] {
+  const active = sorts.filter((s) => s.attr);
+  if (!active.length) return cards;
+  return [...cards].sort((a, b) => {
+    for (const s of active) {
+      const attr = attrs.find((x) => x.code === s.attr);
+      if (!attr) continue;
+      const c = compareBy(attr, a, b);
+      if (c !== 0) return s.dir === "desc" ? -c : c;
+    }
+    return (a.position ?? 0) - (b.position ?? 0);
+  });
+}
+
+/** human mono summary of a view config: "status=DOING · DUE ASC". */
+function configSummary(config: ViewConfigBag, attrs: FiltAttr[]): string {
+  const parts: string[] = [];
+  for (const f of config.filters ?? []) {
+    const label = attrs.find((a) => a.code === f.attr)?.label ?? f.attr;
+    const op = OPS.find((o) => o.value === f.op)?.label ?? f.op;
+    const val = f.value ? `=${f.value}` : "";
+    parts.push(`${label} ${op}${val}`);
+  }
+  for (const s of config.sorts ?? []) {
+    const label = attrs.find((a) => a.code === s.attr)?.label ?? s.attr;
+    parts.push(`${label} ${s.dir}`);
+  }
+  return parts.join(" · ");
+}
+
+const SORT_PRESETS: { label: string; sorts: ViewSort[] }[] = [
+  { label: "Due date asc", sorts: [{ attr: "dueDate", dir: "asc" }] },
+  { label: "Priority", sorts: [{ attr: "priority", dir: "desc" }] },
+  { label: "Updated", sorts: [{ attr: "updatedAt", dir: "desc" }] },
+];
+
+/** datetime-local <-> ISO for the remind input. */
+function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromLocalInput(value: string): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 /* ===========================================================================
    FROST CONSOLE — TASK BOARD
    ---------------------------------------------------------------------------
@@ -171,6 +394,27 @@ const PAGE_CSS = `
 }
 .kb-viewtoggle button:focus-visible { outline: 2px solid var(--kb-ice); outline-offset: -2px; }
 .kb-view-glyph { margin-right: 6px; opacity: 0.7; }
+/* mono summary chip of the active tab's filter+sort config */
+.kb-tab-summary {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.46);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font: inherit;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: currentColor;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.kb-open { background: var(--frost-ice-wash); color: var(--kb-ice-deep); }
 
 .kb-icon-btn {
   appearance: none;
@@ -696,6 +940,182 @@ const PAGE_CSS = `
   color: inherit;
 }
 
+/* ---------- filter / sort controls ---------- */
+
+.kb-config-label {
+  font-family: var(--kb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--frost-ink-2);
+}
+
+.kb-mutators {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kb-summary {
+  display: inline-flex;
+  align-items: center;
+  max-width: 340px;
+  padding: 4px 11px;
+  border: 1px solid rgba(14, 165, 233, 0.26);
+  border-radius: 999px;
+  background: var(--frost-ice-wash);
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--kb-ice-deep);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-popover {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 320px;
+  padding: 13px 14px 14px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(250, 252, 254, 0.96) 0%, rgba(239, 243, 247, 0.92) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.kb-popover-head {
+  display: flex;
+  align-items: center;
+}
+.kb-popover-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--kb-steel);
+}
+.kb-popover-close {
+  margin-left: auto;
+  appearance: none;
+  border: 1px solid var(--kb-hair);
+  border-radius: 7px;
+  background: var(--frost-panel-2);
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.kb-popover-close:hover {
+  border-color: rgba(14, 165, 233, 0.4);
+  color: var(--kb-ice-deep);
+  background: var(--frost-ice-wash);
+}
+.kb-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.kb-rule-row select,
+.kb-rule-row input {
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--frost-panel-flat);
+  color: var(--kb-ink);
+  font-family: inherit;
+  font-size: 12px;
+}
+.kb-rule-row select:focus,
+.kb-rule-row input:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.5);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.kb-rule-attr { flex: 0 0 auto; min-width: 130px; }
+.kb-rule-op { flex: 0 0 auto; min-width: 90px; }
+.kb-rule-value { flex: 1 1 110px; min-width: 100px; }
+.kb-rule-x {
+  appearance: none;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  cursor: pointer;
+}
+.kb-rule-x:hover { color: #be123c; border-color: rgba(225, 29, 72, 0.28); }
+.kb-popover-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.kb-preset-label {
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--kb-ink-3);
+}
+.kb-preset-btn {
+  appearance: none;
+  padding: 3px 9px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.6);
+  color: var(--kb-ink-2);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.kb-preset-btn:hover {
+  border-color: rgba(14, 165, 233, 0.4);
+  color: var(--kb-ice-deep);
+  background: var(--frost-ice-wash);
+}
+.kb-and-note {
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--kb-ink-3);
+}
+
+/* remind + assigned chips on cards */
+.kb-chip--remind {
+  border-color: rgba(14, 165, 233, 0.36);
+  background: var(--frost-ice-wash);
+  color: var(--kb-ice-deep);
+  letter-spacing: 0.14em;
+}
+.kb-chip--assigned {
+  border-color: var(--kb-hair-strong);
+  background: var(--frost-panel-2);
+  color: var(--kb-ink-2);
+}
+
 /* ---------- narrow screens ---------- */
 
 @media (max-width: 760px) {
@@ -724,6 +1144,8 @@ type BoardView = {
 
 /** Card plus the custom-field values map the detailed board endpoint returns. */
 type WorkingCard = Card & {
+  remindAt?: string | null; // first-class remind timestamp (ISO)
+  assignedTo?: string | null; // first-class assignment: "user" or an agent id
   customFields?: Record<string, unknown>;
 };
 
@@ -743,6 +1165,8 @@ type CardDraft = {
   priority: number;
   assigneeAgentId: string;
   dueDate: string; // yyyy-mm-dd
+  remindAt: string; // datetime-local, "" clears
+  assignedTo: string; // "user" or an agent id, "" unassigned
   customFields: Record<string, CustomFieldValue>;
 };
 
@@ -753,6 +1177,8 @@ const emptyDraft: CardDraft = {
   priority: 0,
   assigneeAgentId: "",
   dueDate: "",
+  remindAt: "",
+  assignedTo: "",
   customFields: {},
 };
 
@@ -777,6 +1203,8 @@ function toDraft(card: WorkingCard, fields: CardField[]): CardDraft {
     priority: card.priority,
     assigneeAgentId: card.assigneeAgentId ?? "",
     dueDate: card.dueDate ? card.dueDate.slice(0, 10) : "",
+    remindAt: toLocalInput(card.remindAt),
+    assignedTo: card.assignedTo ?? "",
     customFields,
   };
 }
@@ -800,6 +1228,8 @@ function draftToBody(draft: CardDraft) {
     dueDate: draft.dueDate
       ? new Date(`${draft.dueDate}T00:00:00Z`).toISOString()
       : null,
+    remindAt: fromLocalInput(draft.remindAt),
+    assignedTo: draft.assignedTo || null,
     customFields,
   };
 }
@@ -1007,14 +1437,99 @@ export function KanbanPage() {
   );
   const tableMode = activeView?.viewType === "table";
 
+  /* ---------- view config (filters + sorts, db-backed on the view row) ---------- */
+
+  const [popover, setPopover] = useState<"filter" | "sort" | null>(null);
+  const [ruleDrafts, setRuleDrafts] = useState<ViewFilter[]>([]);
+  const [sortDrafts, setSortDrafts] = useState<ViewSort[]>([]);
+
+  const viewConfig = useMemo<ViewConfigBag>(() => {
+    const cfg = activeView?.config as ViewConfigBag | undefined;
+    if (cfg && typeof cfg === "object") return cfg;
+    return {};
+  }, [activeView]);
+
+  const filtAttrs = useMemo<FiltAttr[]>(() => {
+    const list: FiltAttr[] = [
+      { code: "column", label: "Status", kind: "column" },
+      { code: "priority", label: "Priority", kind: "priority" },
+      { code: "dueDate", label: "Due", kind: "date", cardKey: "dueDate" },
+      { code: "remindAt", label: "Remind", kind: "datetime", cardKey: "remindAt" },
+      { code: "assignedTo", label: "Assigned", kind: "assigned" },
+      { code: "updatedAt", label: "Updated", kind: "datetime" },
+    ];
+    for (const field of fields) {
+      list.push({
+        code: `field:${field.id}`,
+        label: field.name,
+        kind: field.type === "date" || field.type === "time" ? "date" : "text",
+        fieldId: field.id,
+        fieldType: field.type,
+      });
+    }
+    return list;
+  }, [fields]);
+
+  const assignedName = useCallback(
+    (value: string | null | undefined): string => {
+      if (!value) return "";
+      if (value === "user") return "Me";
+      return agents.find((a) => a.id === value)?.name ?? value;
+    },
+    [agents]
+  );
+
+  const visibleCards = useMemo(
+    () =>
+      applySorts(
+        applyFilters(cards, viewConfig.filters ?? [], filtAttrs),
+        viewConfig.sorts ?? [],
+        filtAttrs
+      ),
+    [cards, viewConfig, filtAttrs]
+  );
+
+  const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
+
+  function openPopover(kind: "filter" | "sort") {
+    if (kind === "filter") setRuleDrafts((viewConfig.filters ?? []).map((f) => ({ ...f })));
+    if (kind === "sort") setSortDrafts((viewConfig.sorts ?? []).map((s) => ({ ...s })));
+    setPopover(kind);
+  }
+
+  async function saveConfig(next: {
+    filters?: ViewFilter[];
+    sorts?: ViewSort[];
+    clearFilters?: boolean;
+  }) {
+    if (!boardId || !activeView) return;
+    const merged = {
+      ...(activeView.config ?? {}),
+      filters: next.clearFilters ? [] : next.filters ?? viewConfig.filters ?? [],
+      sorts: next.sorts ?? viewConfig.sorts ?? [],
+    };
+    try {
+      const res = await api<{ view: { id: string; config: Record<string, unknown> } }>(
+        `/api/user/views/${activeView.id}`,
+        { method: "PATCH", body: JSON.stringify({ config: merged }) }
+      );
+      setViews((prev) =>
+        prev.map((v) => (v.id === res.view.id ? { ...v, config: res.view.config } : v))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save view config.");
+    }
+    setPopover(null);
+  }
+
   const byColumn = useMemo(() => {
     const map = new Map<CardColumn, WorkingCard[]>();
     for (const col of CARD_COLUMNS) map.set(col, []);
-    for (const card of cards) map.get(card.column)?.push(card);
+    for (const card of visibleCards) map.get(card.column)?.push(card);
     for (const list of map.values())
       list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
     return map;
-  }, [cards]);
+  }, [visibleCards]);
 
   async function createBoard(e: FormEvent) {
     e.preventDefault();
@@ -1199,6 +1714,8 @@ export function KanbanPage() {
                     {view.viewType === "table" ? "▤" : "▦"}
                   </span>
                   {view.name}
+                  {view.id === activeViewId &&
+                    summaryChip && <span className="kb-tab-summary">{summaryChip}</span>}
                 </button>
               ))}
             </div>
@@ -1231,6 +1748,285 @@ export function KanbanPage() {
           >
             Fields
           </button>
+          <div className="kb-mutators">
+            <button
+              type="button"
+              className={`btn btn-ghost${popover === "filter" ? " kb-open" : ""}`}
+              onClick={() => (popover === "filter" ? setPopover(null) : openPopover("filter"))}
+              aria-expanded={popover === "filter"}
+            >
+              Filter
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => (popover === "sort" ? setPopover(null) : openPopover("sort"))}
+              aria-expanded={popover === "sort"}
+            >
+              Sort
+            </button>
+            {(viewConfig.filters?.length || viewConfig.sorts?.length) ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void saveConfig({ clearFilters: true, sorts: [] })}
+                title="Clear the filters and sorts of this tab"
+              >
+                Reset
+              </button>
+            ) : null}
+            {summaryChip && <span className="kb-summary">{summaryChip}</span>}
+            {popover === "filter" && (
+              <div className="kb-popover">
+                <div className="kb-popover-head">
+                  <span className="kb-popover-title">Filter · this tab</span>
+                  <button
+                    type="button"
+                    className="kb-popover-close"
+                    onClick={() => setPopover(null)}
+                  >
+                    esc
+                  </button>
+                </div>
+                {ruleDrafts.map((rule, i) => {
+                  const attr = filtAttrs.find((a) => a.code === rule.attr);
+                  const opsAllowed =
+                    attr?.kind === "column" || attr?.kind === "priority" || attr?.kind === "assigned"
+                      ? OPS_FOR_PICK
+                      : attr?.kind === "date" || attr?.kind === "datetime"
+                        ? OPS_FOR_DATE
+                        : OPS_FOR_TEXT;
+                  return (
+                    <div className="kb-rule-row" key={i}>
+                      <select
+                        className="kb-rule-attr"
+                        value={rule.attr}
+                        onChange={(e) =>
+                          setRuleDrafts((prev) =>
+                            prev.map((r, j) =>
+                              j === i ? { attr: e.target.value, op: "is", value: "" } : r
+                            )
+                          )
+                        }
+                      >
+                        {filtAttrs.map((a) => (
+                          <option key={a.code} value={a.code}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="kb-rule-op"
+                        value={rule.op}
+                        onChange={(e) =>
+                          setRuleDrafts((prev) =>
+                            prev.map((r, j) =>
+                              j === i
+                                ? { ...r, op: e.target.value as FilterOp }
+                                : r
+                            )
+                          )
+                        }
+                      >
+                        {OPS.filter((o) => (opsAllowed as readonly string[]).includes(o.value)).map(
+                          (o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          )
+                        )}
+                      </select>
+                      {rule.op !== "is_empty" && (
+                        <>
+                          {attr?.kind === "column" ? (
+                            <select
+                              className="kb-rule-value"
+                              value={rule.value ?? ""}
+                              onChange={(e) =>
+                                setRuleDrafts((prev) =>
+                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                )
+                              }
+                            >
+                              {CARD_COLUMNS.map((col) => (
+                                <option key={col} value={col}>
+                                  {COLUMN_LABELS[col]}
+                                </option>
+                              ))}
+                            </select>
+                          ) : attr?.kind === "priority" ? (
+                            <select
+                              className="kb-rule-value"
+                              value={rule.value ?? ""}
+                              onChange={(e) =>
+                                setRuleDrafts((prev) =>
+                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                )
+                              }
+                            >
+                              {PRIORITY_LABELS.map((label, p) => (
+                                <option key={label} value={String(p)}>
+                                  {label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : attr?.kind === "assigned" ? (
+                            <select
+                              className="kb-rule-value"
+                              value={rule.value ?? ""}
+                              onChange={(e) =>
+                                setRuleDrafts((prev) =>
+                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                )
+                              }
+                            >
+                              <option value="user">Me</option>
+                              {activeAgents.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              className="kb-rule-value"
+                              type={attr?.kind === "date" || attr?.kind === "datetime" ? "date" : "text"}
+                              value={rule.value ?? ""}
+                              onChange={(e) =>
+                                setRuleDrafts((prev) =>
+                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                )
+                              }
+                            />
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="kb-rule-x"
+                        aria-label="Remove rule"
+                        onClick={() => setRuleDrafts((prev) => prev.filter((_, j) => j !== i))}
+                      >
+                        x
+                      </button>
+                    </div>
+                  );
+                })}
+                {ruleDrafts.length > 0 && (
+                  <span className="kb-and-note">rules combine with AND</span>
+                )}
+                <div className="kb-popover-foot">
+                  <button
+                    type="button"
+                    className="kb-preset-btn"
+                    onClick={() => setRuleDrafts((prev) => [...prev, { attr: "column", op: "is", value: "" }])}
+                  >
+                    + rule
+                  </button>
+                  <span className="spacer" style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void saveConfig({ clearFilters: true })}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void saveConfig({ filters: ruleDrafts })}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            )}
+            {popover === "sort" && (
+              <div className="kb-popover">
+                <div className="kb-popover-head">
+                  <span className="kb-popover-title">Sort · this tab</span>
+                  <button
+                    type="button"
+                    className="kb-popover-close"
+                    onClick={() => setPopover(null)}
+                  >
+                    esc
+                  </button>
+                </div>
+                {sortDrafts.map((sort, i) => (
+                  <div className="kb-rule-row" key={i}>
+                    <select
+                      className="kb-rule-attr"
+                      value={sort.attr}
+                      onChange={(e) =>
+                        setSortDrafts((prev) =>
+                          prev.map((s, j) => (j === i ? { ...s, attr: e.target.value } : s))
+                        )
+                      }
+                    >
+                      {filtAttrs.map((a) => (
+                        <option key={a.code} value={a.code}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="kb-rule-op"
+                      value={sort.dir}
+                      onChange={(e) =>
+                        setSortDrafts((prev) =>
+                          prev.map((s, j) =>
+                            j === i ? { ...s, dir: e.target.value as "asc" | "desc" } : s
+                          )
+                        )
+                      }
+                    >
+                      <option value="asc">asc</option>
+                      <option value="desc">desc</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="kb-rule-x"
+                      aria-label="Remove sort"
+                      onClick={() => setSortDrafts((prev) => prev.filter((_, j) => j !== i))}
+                    >
+                      x
+                    </button>
+                  </div>
+                ))}
+                <div className="kb-rule-row">
+                  <span className="kb-preset-label">Presets</span>
+                  {SORT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="kb-preset-btn"
+                      onClick={() => setSortDrafts(preset.sorts.map((s) => ({ ...s })))}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="kb-popover-foot">
+                  <span className="spacer" style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void saveConfig({ sorts: [] })}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void saveConfig({ sorts: sortDrafts.slice(0, 2) })}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <span className="spacer" />
           <span className="kb-stat">
             {totalCards} card{totalCards === 1 ? "" : "s"} · {fields.length} field
@@ -1332,6 +2128,14 @@ export function KanbanPage() {
                             {formatDue(card.dueDate)}
                           </span>
                         )}
+                        {card.remindAt && (
+                          <span
+                            className="kb-chip kb-chip--remind"
+                            title={`Remind at ${timeFor(card.remindAt)}`}
+                          >
+                            REMIND {formatDue(card.remindAt)}
+                          </span>
+                        )}
                       </div>
 
                       <h3 className="kb-card-title">{card.title}</h3>
@@ -1341,6 +2145,11 @@ export function KanbanPage() {
                       )}
 
                       <div className="kb-card-meta">
+                        {card.assignedTo && (
+                          <span className="kb-chip kb-chip--assigned" title={`Assigned to ${assignedName(card.assignedTo)}`}>
+                            → {assignedName(card.assignedTo)}
+                          </span>
+                        )}
                         {card.assigneeName && (
                           <span className="kb-chip kb-chip--agent">
                             {card.assigneeName}
@@ -1410,6 +2219,8 @@ export function KanbanPage() {
                   <th>Priority</th>
                   <th>Assignee</th>
                   <th>Due</th>
+                  <th>Remind</th>
+                  <th>Assigned to</th>
                   {fields.map((field) => (
                     <th key={field.id}>{field.name}</th>
                   ))}
@@ -1417,7 +2228,7 @@ export function KanbanPage() {
                 </tr>
               </thead>
               <tbody>
-                {cards.map((card) => {
+                {visibleCards.map((card) => {
                   const td = tableDrafts[card.id] ?? {
                     title: card.title,
                     description: card.description ?? "",
@@ -1535,6 +2346,33 @@ export function KanbanPage() {
                           }
                         />
                       </td>
+                      <td>
+                        <input
+                          type="datetime-local"
+                          className="cell-input"
+                          value={toLocalInput(card.remindAt)}
+                          onChange={(e) =>
+                            void patchCard(card, { remindAt: fromLocalInput(e.target.value) })
+                          }
+                        />
+                      </td>
+                      <td>
+                        <select
+                          className="cell-input"
+                          value={card.assignedTo ?? ""}
+                          onChange={(e) =>
+                            void patchCard(card, { assignedTo: e.target.value || null })
+                          }
+                        >
+                          <option value="">—</option>
+                          <option value="user">Me</option>
+                          {activeAgents.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
                       {fields.map((field) => {
                         const value = card.customFields?.[field.id];
                         if (field.type === "multi_select") {
@@ -1597,8 +2435,8 @@ export function KanbanPage() {
                 })}
               </tbody>
             </table>
-            {cards.length === 0 && (
-              <p className="kb-table-note">No cards yet. Add one from a board view.</p>
+            {visibleCards.length === 0 && (
+              <p className="kb-table-note">No cards in this view yet. Add one from a board view.</p>
             )}
           </div>
         )}
@@ -1676,6 +2514,33 @@ export function KanbanPage() {
                     </option>
                   ))}
                 </select>
+              </label>
+            </div>
+            <div className="field-row">
+              <label className="field">
+                <span>Assigned to</span>
+                <select
+                  value={draft.assignedTo}
+                  onChange={(e) =>
+                    setDraft({ ...draft, assignedTo: e.target.value })
+                  }
+                >
+                  <option value="">—</option>
+                  <option value="user">Me</option>
+                  {activeAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>Remind</span>
+                <input
+                  type="datetime-local"
+                  value={draft.remindAt}
+                  onChange={(e) => setDraft({ ...draft, remindAt: e.target.value })}
+                />
               </label>
             </div>
             <div className="field-row">

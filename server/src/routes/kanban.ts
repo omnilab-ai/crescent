@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import crypto from "node:crypto";
-import { and, eq, inArray, max } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, max } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { agents, boards, cards, cardFieldValues, boardViews, fieldDefs } from "../db/schema.js";
 import {
@@ -28,6 +28,10 @@ const createCardSchema = z.object({
   priority: z.number().int().min(0).max(3).default(0),
   assigneeAgentId: z.string().uuid().nullable().optional(),
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
+  /** datetime-local reminder, e.g. 2026-10-24T09:30 */
+  remindAt: z.string().datetime({ offset: true }).nullable().optional(),
+  /** "user" (Me) or an agent id. */
+  assignedTo: z.string().trim().max(80).nullable().optional(),
   position: z.number().finite().optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
@@ -39,6 +43,8 @@ const updateCardSchema = z.object({
   priority: z.number().int().min(0).max(3).optional(),
   assigneeAgentId: z.string().uuid().nullable().optional(),
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
+  remindAt: z.string().datetime({ offset: true }).nullable().optional(),
+  assignedTo: z.string().trim().max(80).nullable().optional(),
   position: z.number().finite().optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
@@ -72,15 +78,30 @@ const createViewSchema = z.object({
   viewType: z.enum(["kanban", "table"]).optional(),
 });
 
+const viewFilterSchema = z.object({
+  attr: z.string().trim().min(1).max(80),
+  op: z.enum(["is", "is_not", "before", "after", "contains", "is_empty"]),
+  value: z.string().trim().max(200).nullable().optional(),
+});
+
+const viewSortSchema = z.object({
+  attr: z.string().trim().min(1).max(80),
+  dir: z.enum(["asc", "desc"]),
+});
+
+const viewConfigSchema = z
+  .object({
+    column: z.string().trim().min(1).max(40).optional(),
+    sort: z.enum(["position", "priority", "due", "created"]).optional(),
+    filters: z.array(viewFilterSchema).max(20).optional(),
+    sorts: z.array(viewSortSchema).max(2).optional(),
+  })
+  .optional();
+
 const updateViewSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   viewType: z.enum(["kanban", "table"]).optional(),
-  config: z
-    .object({
-      column: z.string().trim().min(1).max(40).optional(),
-      sort: z.enum(["position", "priority", "due", "created"]).optional(),
-    })
-    .optional(),
+  config: viewConfigSchema,
   position: z.number().finite().optional(),
 });
 
@@ -96,6 +117,8 @@ function publicCard(
     priority: number;
     assigneeAgentId: string | null;
     dueDate: Date | null;
+    remindAt: Date | null;
+    assignedTo: string | null;
     position: number;
     createdAt: Date;
     updatedAt: Date;
@@ -113,6 +136,8 @@ function publicCard(
     assigneeAgentId: card.assigneeAgentId,
     assigneeName,
     dueDate: card.dueDate,
+    remindAt: card.remindAt,
+    assignedTo: card.assignedTo,
     position: card.position,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
@@ -567,6 +592,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         priority: body.priority,
         assigneeAgentId: body.assigneeAgentId ?? null,
         dueDate: body.dueDate ? new Date(body.dueDate) : null,
+        remindAt: body.remindAt ? new Date(body.remindAt) : null,
+        assignedTo: body.assignedTo ?? null,
         position,
       })
       .returning();
@@ -622,6 +649,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (body.priority !== undefined) patch.priority = body.priority;
     if (body.assigneeAgentId !== undefined) patch.assigneeAgentId = body.assigneeAgentId;
     if (body.dueDate !== undefined) patch.dueDate = body.dueDate ? new Date(body.dueDate) : null;
+    if (body.remindAt !== undefined) patch.remindAt = body.remindAt ? new Date(body.remindAt) : null;
+    if (body.assignedTo !== undefined) patch.assignedTo = body.assignedTo;
     if (body.position !== undefined) patch.position = body.position;
 
     // Validate the field ids before touching the card, so a bad key does not
@@ -703,6 +732,47 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     }
     logUser(c, "delete", `card "${deleted[0].title}"`);
     return c.json({ deleted: true, id: cardId });
+  });
+
+  /**
+   * Task reminders for the Calendar: cards with a remind_at inside the range.
+   * Read-only merge material — the calendar never writes events from these.
+   */
+  r.get("/kanban-reminds", guard("read"), async (c) => {
+    const fromRaw = c.req.query("from") ?? "";
+    const toRaw = c.req.query("to") ?? "";
+    const from = new Date(fromRaw);
+    const to = new Date(toRaw);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+      return c.json(
+        { error: "invalid_range", message: "from and to must be ISO datetimes." },
+        400
+      );
+    }
+    const rows = await db
+      .select({
+        id: cards.id,
+        boardId: cards.boardId,
+        title: cards.title,
+        column: cards.column,
+        remindAt: cards.remindAt,
+        assignedTo: cards.assignedTo,
+      })
+      .from(cards)
+      .where(and(gte(cards.remindAt, from), lte(cards.remindAt, to)))
+      .orderBy(cards.remindAt);
+    return c.json({
+      reminds: rows
+        .filter((row) => row.remindAt !== null)
+        .map((row) => ({
+          id: row.id,
+          boardId: row.boardId,
+          title: row.title,
+          column: row.column,
+          assignedTo: row.assignedTo,
+          remindAt: row.remindAt!,
+        })),
+    });
   });
 
   return r;

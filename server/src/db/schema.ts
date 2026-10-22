@@ -4,6 +4,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   primaryKey,
   text,
@@ -144,6 +145,10 @@ export const cards = pgTable(
       onDelete: "set null",
     }),
     dueDate: timestamp("due_date", { withTimezone: true }),
+    /** datetime-local reminder surfaced on the Calendar as a task reminder. */
+    remindAt: timestamp("remind_at", { withTimezone: true }),
+    /** Free-form assignee stored as a string: "user" (Me) or an agent id. */
+    assignedTo: text("assigned_to"),
     position: doublePrecision("position").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -205,6 +210,10 @@ export const boardViews = pgTable("board_views", {
     .$type<{
       column?: string;
       sort?: "position" | "priority" | "due" | "created";
+      /** AND-combined filter rules the client applies client-side. */
+      filters?: { attr: string; op: string; value?: string | null }[];
+      /** Up to two client-side sort rules. */
+      sorts?: { attr: string; dir: "asc" | "desc" }[];
     }>()
     .default(sql`'{}'::jsonb`)
     .notNull(),
@@ -349,3 +358,25 @@ export type Event = typeof events.$inferSelect;
 export type ActivityRow = typeof activityLog.$inferSelect;
 export type Page = typeof pages.$inferSelect;
 export type UserPrefsRow = typeof userPrefs.$inferSelect;
+
+/**
+ * Sticky-memo board for the Cockpit. Positions are percentages (0-100) of the
+ * board canvas so cards keep their spot across screen sizes; the client snaps
+ * them to a vertical stack under the mobile breakpoint.
+ */
+export const memos = pgTable(
+  "memos",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    ownerId: uuid("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull().default(""),
+    content: text("content").notNull().default(""),
+    x: numeric("x").notNull().default("50"),
+    y: numeric("y").notNull().default("50"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("memos_owner_idx").on(t.ownerId)]
+);

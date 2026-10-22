@@ -1,10 +1,14 @@
 import { useMemo } from "react";
+import type { DatabaseBlock, ShortcutBlock, TableBlock } from "../types";
 
 export type PageBlock =
   | { type: "paragraph" | "heading"; text: string }
   | { type: "todo"; text: string; checked: boolean }
   | { type: "bullet"; text: string }
-  | { type: "divider" };
+  | { type: "divider" }
+  | TableBlock
+  | DatabaseBlock
+  | ShortcutBlock;
 
 export type PageNode = {
   id: string;

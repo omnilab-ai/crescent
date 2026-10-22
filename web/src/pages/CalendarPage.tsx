@@ -500,6 +500,46 @@ const PAGE_CSS = `
   background: rgba(225, 29, 72, 0.11); border-color: rgba(225, 29, 72, 0.42); color: #9f1239;
 }
 
+/* ---------- task reminders (kanban remind_at, read-only merge) ---------- */
+/* month/week cell chips: cyan bolt dot + mono title + TASK chip */
+.fc-remind-chip {
+  display: flex; align-items: baseline; gap: 5px;
+  width: 100%; min-width: 0;
+  padding: 2px 6px 2px 5px; border-radius: 6px;
+  border: 1px solid rgba(14, 165, 233, 0.22);
+  border-left: 3px solid var(--frost-ice);
+  background: var(--frost-ice-wash);
+}
+.fc-remind-dot {
+  flex: none; width: 10px; height: 10px; line-height: 10px; text-align: center;
+  border-radius: 3px; background: var(--frost-ice);
+  color: #ffffff; font-family: var(--frost-mono); font-size: 8px; font-weight: 700;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+.fc-remind-chip-time {
+  flex: none; font-family: var(--frost-mono); font-size: 10px; font-weight: 600;
+  color: var(--frost-ice-deep); white-space: nowrap;
+}
+.fc-remind-chip-title {
+  flex: 1; min-width: 0; font-family: var(--frost-mono); font-size: 11px;
+  font-weight: 600; color: var(--frost-ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fc-remind-kind {
+  flex: none; font-family: var(--frost-mono); font-size: 8.5px; font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 0 5px; border-radius: 4px;
+  border: 1px solid rgba(14, 165, 233, 0.3); background: rgba(255, 255, 255, 0.72);
+  color: var(--frost-ice-deep);
+}
+/* day panel reminder block */
+.fc-day-reminds { padding-top: 10px; border-top: 1px dashed var(--frost-hair-soft); border-top-style: dashed; }
+.fc-remind-heading {
+  margin: 6px 0 4px; font-family: var(--frost-mono); font-size: 9px;
+  font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--frost-ice-deep);
+}
+
 /* ---------- draft form ---------- */
 .fc-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; }
 .fc-form-grid .span2 { grid-column: 1 / -1; }
@@ -591,6 +631,21 @@ function dayHeading(key: string): string {
   return d ? d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" }) : key;
 }
 
+/* ------------------------------------------------------------------
+   Task reminders (kanban cards with remind_at) merged read-only into the
+   calendar: a cyan bolt dot + mono title + a tiny TASK chip. These are NOT
+   calendar events — no event rows are created or editable from here.
+   ------------------------------------------------------------------ */
+
+type TaskRemind = {
+  id: string;
+  boardId: string;
+  title: string;
+  remindAt: string;
+  assignedTo?: string | null;
+  column?: string;
+};
+
 /* ------------------------------------------------------------------ */
 /* day cell                                                            */
 /* ------------------------------------------------------------------ */
@@ -602,6 +657,7 @@ interface DayCellProps {
   today: boolean;
   selected: boolean;
   occurrences: ExpandedOccurrence[];
+  reminds: TaskRemind[];
   onSelect: (key: string) => void;
   onOpenEvent: (event: CalendarEvent, key: string) => void;
 }
@@ -613,12 +669,15 @@ function DayCell({
   today,
   selected,
   occurrences,
+  reminds,
   onSelect,
   onOpenEvent,
 }: DayCellProps) {
   const shown = occurrences.slice(0, MAX_CHIPS);
   const more = occurrences.length - shown.length;
-  const label = `${dayHeading(dayKey)}, ${occurrences.length} ${occurrences.length === 1 ? "item" : "items"}`;
+  const shownReminds = reminds.slice(0, MAX_CHIPS);
+  const moreReminds = reminds.length - shownReminds.length;
+  const label = `${dayHeading(dayKey)}, ${occurrences.length} ${occurrences.length === 1 ? "item" : "items"}${reminds.length ? `, ${reminds.length} task reminder${reminds.length === 1 ? "" : "s"}` : ""}`;
 
   return (
     <div
@@ -671,6 +730,30 @@ function DayCell({
             +{more} more
           </button>
         )}
+        {shownReminds.map((remind) => (
+          <div
+            key={`remind-${remind.id}`}
+            className="fc-remind-chip"
+            title={`Task reminder · ${remind.title} — ${timeLabel(remind.remindAt)}`}
+          >
+            <span className="fc-remind-dot" aria-hidden="true">
+              &#967;
+            </span>
+            <span className="fc-remind-chip-time">{timeLabel(remind.remindAt)}</span>
+            <span className="fc-remind-chip-title">{remind.title}</span>
+            <span className="fc-remind-kind">TASK</span>
+          </div>
+        ))}
+        {moreReminds > 0 && (
+          <button
+            type="button"
+            className="fc-more"
+            onClick={() => onSelect(dayKey)}
+            aria-label={`${moreReminds} more task reminders on ${dayKey}`}
+          >
+            +{moreReminds} more tasks
+          </button>
+        )}
       </div>
     </div>
   );
@@ -684,6 +767,7 @@ export function CalendarPage() {
   const [viewDate, setViewDate] = useState(() => firstOfMonth(new Date()));
   const [view, setView] = useState<CalView>("month");
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [reminds, setReminds] = useState<TaskRemind[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string>(() => dateKey(new Date()));
@@ -704,10 +788,16 @@ export function CalendarPage() {
     setLoading(true);
     try {
       const { from, to } = monthApiRange(viewDate);
-      const res = await api<unknown>(
-        `/api/user/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
-      );
+      const range = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const res = await api<unknown>(`/api/user/events?${range}`);
       setEvents(extractEvents(res));
+      try {
+        const remindRes = await api<unknown>(`/api/user/kanban-reminds?${range}`);
+        const bag = remindRes as { reminds?: TaskRemind[] };
+        setReminds(Array.isArray(bag?.reminds) ? bag.reminds : []);
+      } catch {
+        setReminds([]);
+      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load events.");
@@ -725,6 +815,17 @@ export function CalendarPage() {
     () => expandEventsByDay(events, year, month),
     [events, year, month],
   );
+
+  /* Task reminders by day — rows of GET /api/user/kanban-reminds, keyed UTC-day. */
+  const remindsByDay = useMemo(() => {
+    const map = new Map<string, TaskRemind[]>();
+    for (const remind of reminds) {
+      const key = isoToDateKey(remind.remindAt);
+      if (!key) continue;
+      map.set(key, [...(map.get(key) ?? []), remind]);
+    }
+    return map;
+  }, [reminds]);
 
   const todayKey = dateKey(new Date());
 
@@ -798,6 +899,12 @@ export function CalendarPage() {
     if (view === "week") return weekOccurrences.get(selectedDay) ?? [];
     return byDay.get(selectedDay) ?? [];
   }, [selectedDay, view, byDay, weekOccurrences]);
+
+  /** Task reminders of the selected day — kanban cards, not calendar events. */
+  const selectedReminds = useMemo(
+    () => remindsByDay.get(selectedDay) ?? [],
+    [remindsByDay, selectedDay],
+  );
 
   const selectedDate = useMemo(() => parseDateKey(selectedDay), [selectedDay]);
 
@@ -1124,6 +1231,7 @@ export function CalendarPage() {
                                 today={key === todayKey}
                                 selected={key === selectedDay}
                                 occurrences={byDay.get(key) ?? []}
+                                reminds={remindsByDay.get(key) ?? []}
                                 onSelect={setSelectedDay}
                                 onOpenEvent={openEventFromCell}
                               />
@@ -1138,6 +1246,7 @@ export function CalendarPage() {
                               today={d.key === todayKey}
                               selected={d.key === selectedDay}
                               occurrences={weekOccurrences.get(d.key) ?? []}
+                              reminds={remindsByDay.get(d.key) ?? []}
                               onSelect={setSelectedDay}
                               onOpenEvent={openEventFromCell}
                             />
@@ -1175,11 +1284,12 @@ export function CalendarPage() {
                 </span>
               </div>
 
-              {selectedOccurrences.length === 0 ? (
+              {selectedOccurrences.length === 0 && selectedReminds.length === 0 ? (
                 <p className="muted" style={{ padding: "14px 16px 18px" }}>
                   Nothing scheduled for this day.
                 </p>
               ) : (
+                <>
                 <div className="fc-day-rows">
                   {selectedOccurrences.map((occ, idx) => {
                     const ev = occ.event as CalendarEvent;
@@ -1236,6 +1346,30 @@ export function CalendarPage() {
                     );
                   })}
                 </div>
+                {selectedReminds.length > 0 && (
+                  <div className="fc-day-rows fc-day-reminds">
+                    <h2 className="fc-remind-heading">Task reminders</h2>
+                    {selectedReminds.map((remind) => (
+                      <div
+                        key={`remind-${remind.id}`}
+                        className="fc-day-row"
+                        style={{ ["--dot-color" as string]: "var(--frost-ice)" }}
+                      >
+                        <div className="fc-day-row-top">
+                          <span className="fc-day-row-title fc-remind-chip-title">
+                            {remind.title}
+                          </span>
+                          <span className="fc-day-row-time">{timeLabel(remind.remindAt)}</span>
+                        </div>
+                        <div className="fc-day-row-meta">
+                          <span className="fc-remind-kind">TASK</span> · task-board reminder —
+                          edit it on the Task board
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                </>
               )}
             </aside>
           </div>

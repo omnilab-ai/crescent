@@ -4,6 +4,10 @@ export type Section = (typeof SECTIONS)[number];
 export const CARD_COLUMNS = ["inbox", "backlog", "doing", "review", "done"] as const;
 export type CardColumn = (typeof CARD_COLUMNS)[number];
 
+export type TableBlock = { type: "table"; rows: string[][] };
+export type DatabaseBlock = { type: "database"; databaseId: string | null; label: string };
+export type ShortcutBlock = { type: "shortcut"; label: string; href: string };
+
 export type User = { id: string; email: string; createdAt: string };
 
 export type ScopeFlags = { section: Section; canRead: boolean; canWrite: boolean };
