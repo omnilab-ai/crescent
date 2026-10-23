@@ -4,6 +4,7 @@ import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CardPeek } from "../components/CardPeek";
 import { FieldManager } from "../components/FieldManager";
+import { SelectSheet } from "../components/SelectSheet";
 import {
   CARD_COLUMNS,
   type Agent,
@@ -146,10 +147,20 @@ function nullsLast(a: unknown, b: unknown): number | null {
   return null;
 }
 
+/**
+ * The effective assignee list: the `assignees` array wins when it has entries,
+ * otherwise the legacy single `assignedTo` is used. Mirrors the server's
+ * effectiveAssignees() so every reader (cell, filter, chip) agrees.
+ */
+function assigneesFor(card: WorkingCard): string[] {
+  if (card.assignees?.length) return card.assignees;
+  return card.assignedTo ? [card.assignedTo] : [];
+}
+
 function rawAttrValue(card: WorkingCard, attr: FiltAttr): unknown {
   if (attr.kind === "column") return card.column;
   if (attr.kind === "priority") return card.priority;
-  if (attr.kind === "assigned") return card.assignedTo ?? "";
+  if (attr.kind === "assigned") return assigneesFor(card)[0] ?? "";
   if (attr.cardKey) return card[attr.cardKey];
   if (attr.code === "updatedAt") return card.updatedAt;
   if (attr.fieldId) {
@@ -486,6 +497,25 @@ const PAGE_CSS = `
   font-weight: 600;
   opacity: 0.72;
   font-variant-numeric: tabular-nums;
+}
+/* inline rename: same height as the tab it replaces, real casing so the
+   text being edited reads exactly as it will be saved */
+.kb-tab-rename {
+  appearance: none;
+  min-width: 92px;
+  max-width: 190px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid rgba(14, 165, 233, 0.55);
+  border-radius: 5px;
+  background: #ffffff;
+  color: var(--kb-ink);
+  font-family: var(--kb-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
 }
 /* one glyph language for both view kinds: 13px ice line icons */
 .kb-tab svg {
@@ -1230,6 +1260,65 @@ const PAGE_CSS = `
 .kb-chip--p2::before { background: var(--kb-amber); }
 .kb-chip--p3::before { background: var(--kb-rose); }
 
+/* ---------- blocked · tags · assignees ---------- */
+
+/* a blocked card reads amber at a glance: warm wash + a left rail */
+.kb-card.is-blocked {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: linear-gradient(180deg, #fffdf7 0%, var(--kb-panel) 64%);
+  box-shadow: inset 2px 0 0 var(--kb-amber), 0 1px 2px rgba(15, 32, 52, 0.04);
+}
+.kb-card.is-blocked:hover {
+  border-color: rgba(190, 18, 60, 0.32);
+  box-shadow: inset 2px 0 0 var(--kb-amber), 0 4px 8px rgba(15, 32, 52, 0.08),
+    0 24px 40px -26px rgba(14, 42, 70, 0.5);
+}
+.kb-chip--blocked {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff8eb;
+  color: #b45309;
+  border-color: #fde68a;
+  letter-spacing: 0.12em;
+}
+.kb-chip--blocked svg {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kb-chip--tag {
+  max-width: 132px;
+  background: #f1f5f9;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+.kb-chip--tag::before {
+  content: "#";
+  opacity: 0.5;
+  margin-right: 1px;
+}
+.kb-chip--who {
+  max-width: 132px;
+  background: #eaf6fd;
+  color: #0369a1;
+  border-color: #bae6fd;
+}
+.kb-chip--who::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--kb-teal);
+}
+
 /* ---------- move row ---------- */
 
 .kb-card-move {
@@ -1384,6 +1473,63 @@ const PAGE_CSS = `
 }
 .kb-table .cell-field { min-width: 132px; }
 .kb-table .cell-title { font-weight: 600; color: var(--kb-ink); }
+
+/* blocked rows: amber rail + warm wash, the hover lift is preserved */
+.kb-table tbody tr.kb-row--blocked td { background: #fffdf6; }
+.kb-table tbody tr.kb-row--blocked td:first-child { box-shadow: inset 2px 0 0 var(--kb-amber); }
+.kb-table tbody tr.kb-row--blocked:hover td { background: #fdf7ea; }
+.kb-rowid-block { margin-left: 6px; font-size: 7.5px; padding: 1px 4px; }
+
+/* table cells: the sheet trigger reads as a quiet cell until hovered */
+.kb-table .kb-cell-ss { min-width: 116px; }
+.kb-table .kb-cell-ss .ss-trigger {
+  min-height: 30px;
+  padding: 4px 8px;
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+}
+.kb-table .kb-cell-ss .ss-trigger:hover:not(:disabled) {
+  border-color: var(--kb-hair);
+  background: var(--kb-panel);
+}
+.kb-table .kb-cell-ss .ss-trigger:focus,
+.kb-table .kb-cell-ss .ss-trigger:focus-visible {
+  border-color: rgba(14, 165, 233, 0.5);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.kb-table .kb-cell-ss .ss-value { font-size: 10px; }
+.kb-table .kb-cell-ss .ss-value.ss-chips { gap: 3px; }
+
+/* spawned recurrence toast */
+.kb-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 90;
+  padding: 9px 14px;
+  border: 1px solid rgba(14, 165, 233, 0.35);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(240, 250, 255, 0.92) 100%);
+  color: var(--kb-ice-deep);
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  box-shadow: 0 18px 34px -20px rgba(14, 42, 70, 0.5);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  animation: kb-toast-in 0.18s ease-out;
+}
+@keyframes kb-toast-in {
+  from { opacity: 0; transform: translate(-50%, 6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
 .kb-table-note {
   margin: 0;
   padding: 18px;
@@ -1710,6 +1856,11 @@ const PAGE_CSS = `
   .kb-col::after { display: none; }
   .kb-sheet-hd .kb-hint { display: none; }
   .kb-sheet-ft .kb-ft-views { display: none; }
+  /* rename field and relation chips stay inside a 390px column */
+  .kb-tab-rename { min-width: 76px; max-width: 132px; }
+  .kb-chip--tag,
+  .kb-chip--who { max-width: 104px; }
+  .kb-toast { bottom: 14px; max-width: calc(100vw - 28px); }
 }
 `;
 
@@ -1738,6 +1889,15 @@ type WorkingCard = Card & {
   remindAt?: string | null; // first-class remind timestamp (ISO)
   assignedTo?: string | null; // first-class assignment: "user" or an agent id
   customFields?: Record<string, unknown>;
+  /* --- relations the board payload now carries (see server publicCard) --- */
+  tags?: string[];
+  /** multi-assignee list; falls back to `assignedTo` when empty */
+  assignees?: string[];
+  /** agent id -> display name for the ids in `assignees` ("user" is "Me") */
+  assigneeNames?: Record<string, string>;
+  blockedBy?: string[];
+  /** true while at least one blocker is still outside the done lane */
+  blocked?: boolean;
 };
 
 type CustomFieldValue = string | number | string[];
@@ -1749,41 +1909,6 @@ type BoardResponse = {
   views?: BoardView[];
 };
 
-type MultiSelectEditorProps = {
-  value: string[];
-  options: { id: string; label: string }[];
-  onChange: (value: string[]) => void;
-};
-
-function MultiSelectEditor({ value, options, onChange }: MultiSelectEditorProps) {
-  function toggle(optionId: string) {
-    if (value.includes(optionId)) {
-      onChange(value.filter((id) => id !== optionId));
-    } else {
-      onChange([...value, optionId]);
-    }
-  }
-  return (
-    <div className="field-chips" role="group">
-      {options.map((option) => {
-        const selected = value.includes(option.id);
-        return (
-          <button
-            key={option.id}
-            type="button"
-            className={`chip chip-multi ${selected ? "chip-multi-active" : ""}`}
-            aria-pressed={selected}
-            onClick={() => toggle(option.id)}
-          >
-            {selected ? "✓ " : ""}
-            {option.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 type CustomFieldInputProps = {
   field: CardField;
   value: CustomFieldValue | undefined;
@@ -1793,6 +1918,21 @@ type CustomFieldInputProps = {
 
 function CustomFieldInput({ field, value, onChange, agents }: CustomFieldInputProps) {
   const options = field.options ?? [];
+  const current = typeof value === "string" ? value : "";
+  /* picking the value that is already set must not write: a native <select>
+     never fired for that, and a redundant PATCH would bump updatedAt. */
+  const commitText = (next: string) => {
+    if (next !== current) onChange(next);
+  };
+  const commitList = (next: string[]) => {
+    const prev = Array.isArray(value) ? value : [];
+    if (
+      next.length !== prev.length ||
+      next.some((id, i) => id !== prev[i])
+    ) {
+      onChange(next);
+    }
+  };
   switch (field.type) {
     case "date":
       return (
@@ -1810,52 +1950,68 @@ function CustomFieldInput({ field, value, onChange, agents }: CustomFieldInputPr
           onChange={(e) => onChange(e.target.value)}
         />
       );
-    case "select":
+    case "select": {
+      const sheetOptions = options.map((option) => ({
+        id: option.id || option.label,
+        label: option.label,
+      }));
       return (
-        <select
+        <SelectSheet
+          mode="single"
+          aria-label={field.name}
+          placeholder="—"
+          clearable
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
-        >
-          <option value="">—</option>
-          {options.map((option) => (
-            <option key={option.id} value={option.id || option.label}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      );
-    case "multi_select":
-      return (
-        <MultiSelectEditor
-          value={Array.isArray(value) ? value : []}
-          options={options}
-          onChange={onChange}
+          options={sheetOptions}
+          onChange={commitText}
         />
       );
+    }
+    case "multi_select": {
+      const sheetOptions = options.map((option) => ({
+        id: option.id || option.label,
+        label: option.label,
+      }));
+      return (
+        <SelectSheet
+          mode="multi"
+          aria-label={field.name}
+          placeholder="—"
+          clearable
+          value={Array.isArray(value) ? value : []}
+          options={sheetOptions}
+          onChange={commitList}
+        />
+      );
+    }
     case "agent": {
       const active = agents.filter((a) => a.active);
       return (
-        <select
+        <SelectSheet
+          mode="single"
+          aria-label={field.name}
+          placeholder="—"
+          clearable
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
-        >
-          <option value="">—</option>
-          {active.map((a) => (
-            <option key={a.id} value={a.name}>
-              {a.name}
-            </option>
-          ))}
-        </select>
+          options={active.map((a) => ({ id: a.name, label: a.name }))}
+          onChange={commitText}
+        />
       );
     }
     case "member":
     default:
+      /* no member directory yet: the sheet is creatable, so a typed name is
+         the value — same commit path as before, without a native control. */
       return (
-        <input
-          type="text"
+        <SelectSheet
+          mode="single"
+          aria-label={field.name}
           placeholder="Name…"
+          clearable
+          creatable
           value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
+          options={[]}
+          onChange={commitText}
         />
       );
   }
@@ -1972,6 +2128,32 @@ export function KanbanPage() {
   } | null>(null);
   const [kindSaving, setKindSaving] = useState(false);
 
+  /* ---------- view tab rename (double-click the tab, or ⋯ → Rename view) ---------- */
+  const [renamingViewId, setRenamingViewId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  /** set by Escape so the blur that follows never commits the draft */
+  const renameAbortRef = useRef(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  /* ---------- spawned recurrence toast ---------- */
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    },
+    []
+  );
+
+  /* inline rename: focus and pre-select the current name */
+  useEffect(() => {
+    if (!renamingViewId) return;
+    const el = renameInputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+  }, [renamingViewId]);
+
   useEffect(() => {
     if (!addViewMenuOpen && !viewMenuOpen && !addCardMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -2063,7 +2245,11 @@ export function KanbanPage() {
           const hay = [
             card.title,
             card.description ?? "",
-            assignedName(card.assignedTo),
+            assignedName(assigneesFor(card)[0]),
+            ...(card.assignees ?? []).map((id) =>
+              id === "user" ? "Me" : card.assigneeNames?.[id] ?? assignedName(id) ?? id
+            ),
+            ...(card.tags ?? []),
             cardTag(card.id),
           ]
             .join(" ")
@@ -2288,24 +2474,42 @@ export function KanbanPage() {
       prev.map((c) => (c.id === cardId ? { ...c, column } : c))
     );
     try {
-      await api(`/api/user/cards/${cardId}/move`, {
-        method: "PATCH",
-        body: JSON.stringify({ column }),
-      });
-      await loadBoard(boardId);
-    } catch {
-      try {
-        await api(`/api/user/cards/${cardId}`, {
+      const res = await api<{ card?: WorkingCard; spawned?: WorkingCard | null }>(
+        `/api/user/cards/${cardId}/move`,
+        {
           method: "PATCH",
           body: JSON.stringify({ column }),
-        });
+        }
+      );
+      await loadBoard(boardId);
+      announceSpawn(res?.spawned);
+    } catch {
+      try {
+        const res = await api<{ card?: WorkingCard; spawned?: WorkingCard | null }>(
+          `/api/user/cards/${cardId}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ column }),
+          }
+        );
         await loadBoard(boardId);
+        announceSpawn(res?.spawned);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to move card.");
         await loadBoard(boardId);
       }
     }
   }
+
+  /* ---------- spawned recurring card ---------- */
+
+  /** A completed recurring card spawns its next occurrence server-side. */
+  const announceSpawn = (spawned: unknown) => {
+    if (!spawned) return;
+    setToast("Next occurrence created");
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 4200);
+  };
 
   async function patchCard(card: WorkingCard, updates: Record<string, unknown>) {
     if (!boardId) return;
@@ -2315,11 +2519,17 @@ export function KanbanPage() {
       )
     );
     try {
-      await api(`/api/user/cards/${card.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(updates),
-      });
+      const res = await api<{ card?: WorkingCard; spawned?: WorkingCard | null }>(
+        `/api/user/cards/${card.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(updates),
+        }
+      );
+      /* reload is the single source of truth: a spawned recurring occurrence
+         arrives with the board payload, so it can never be added twice. */
       await loadBoard(boardId);
+      announceSpawn(res?.spawned);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update card.");
       await loadBoard(boardId);
@@ -2396,6 +2606,84 @@ export function KanbanPage() {
     }
   }
 
+  /* ---------- rename a saved view tab ---------- */
+
+  function startRename(view: { id: string; name: string }) {
+    setViewMenuOpen(false);
+    setAddViewMenuOpen(false);
+    renameAbortRef.current = false;
+    setRenameDraft(view.name);
+    setRenamingViewId(view.id);
+  }
+
+  function cancelRename() {
+    renameAbortRef.current = true;
+    setRenamingViewId(null);
+    setRenameDraft("");
+  }
+
+  /**
+   * Enter / blur commits, Escape aborts. The name is written optimistically and
+   * rolled back if the PATCH fails, so a reload always shows the stored value.
+   */
+  async function commitRename(viewId: string) {
+    if (renameAbortRef.current) {
+      renameAbortRef.current = false;
+      return;
+    }
+    const view = views.find((v) => v.id === viewId);
+    const next = renameDraft.trim().slice(0, 80);
+    setRenamingViewId(null);
+    setRenameDraft("");
+    if (!view || !next || next === view.name) return;
+
+    const previous = view.name;
+    setViews((prev) => prev.map((v) => (v.id === viewId ? { ...v, name: next } : v)));
+    try {
+      const res = await api<{ view?: BoardView }>(`/api/user/views/${viewId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: next }),
+      });
+      const saved = res?.view;
+      if (saved?.name) {
+        setViews((prev) => prev.map((v) => (v.id === viewId ? { ...v, ...saved } : v)));
+      }
+    } catch (err) {
+      setViews((prev) => prev.map((v) => (v.id === viewId ? { ...v, name: previous } : v)));
+      setError(err instanceof Error ? err.message : "Failed to rename the view.");
+    }
+  }
+
+  /* ---------- card relations (tags / assignees / blocked) ---------- */
+
+  /** `assignees` when the row has them, otherwise the legacy single assignee. */
+  function assigneesOf(card: WorkingCard): string[] {
+    return assigneesFor(card);
+  }
+
+  /** "user" → Me, an agent id → its name, anything else → the raw value. */
+  function assigneeLabel(card: WorkingCard, id: string): string {
+    if (id === "user") return "Me";
+    return card.assigneeNames?.[id] || assignedName(id) || id;
+  }
+
+  /** The first effective assignee — what the table cell displays and writes. */
+  function primaryAssigneeOf(card: WorkingCard): string {
+    return assigneesOf(card)[0] ?? "";
+  }
+
+  /**
+   * Chip tooltip: count only blockers that are still open. Ids whose card is
+   * gone are ignored (they no longer block anything), so the count matches the
+   * server-derived `blocked` flag instead of listing stale relations.
+   */
+  function blockedTooltip(card: WorkingCard): string {
+    const ids = card.blockedBy ?? [];
+    if (!ids.length) return "Blocked";
+    const open = new Set(cards.filter((c) => c.column !== "done").map((c) => c.id));
+    const count = ids.filter((id) => open.has(id)).length;
+    return count > 0 ? `Blocked by ${count} open task${count === 1 ? "" : "s"}` : "Blocked";
+  }
 
   return (
     <div className="fc-page kb-page">
@@ -2419,27 +2707,57 @@ export function KanbanPage() {
                   key={view.id}
                   ref={isActive ? viewMenuRef : undefined}
                 >
-                  <button
-                    type="button"
-                    className="kb-tab"
-                    aria-pressed={isActive}
-                    title={`${view.name} · ${kind} view`}
-                    onClick={() => setActiveViewId(view.id)}
-                  >
-                    {kind === "table" ? (
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
-                        <path d="M3.5 9.5h17M3.5 14.5h17M9.5 4.5v15" />
-                      </svg>
-                    ) : (
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="3.5" y="4.5" width="6.5" height="15" rx="1.5" />
-                        <rect x="14" y="4.5" width="6.5" height="9.5" rx="1.5" />
-                      </svg>
-                    )}
-                    {view.name}
-                    <span className="n">{count}</span>
-                  </button>
+                  {renamingViewId === view.id ? (
+                    <input
+                      ref={renameInputRef}
+                      className="kb-tab-rename"
+                      type="text"
+                      value={renameDraft}
+                      maxLength={80}
+                      aria-label={`Rename view ${view.name}`}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={() => void commitRename(view.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelRename();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="kb-tab"
+                      aria-pressed={isActive}
+                      title={`${view.name} · ${kind} view — double-click to rename`}
+                      onClick={() => setActiveViewId(view.id)}
+                      onDoubleClick={() => {
+                        setActiveViewId(view.id);
+                        startRename(view);
+                      }}
+                    >
+                      {kind === "table" ? (
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+                          <path d="M3.5 9.5h17M3.5 14.5h17M9.5 4.5v15" />
+                        </svg>
+                      ) : (
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <rect x="3.5" y="4.5" width="6.5" height="15" rx="1.5" />
+                          <rect x="14" y="4.5" width="6.5" height="9.5" rx="1.5" />
+                        </svg>
+                      )}
+                      {view.name}
+                      <span className="n">{count}</span>
+                    </button>
+                  )}
                   {isActive && (
                     <button
                       type="button"
@@ -2462,6 +2780,13 @@ export function KanbanPage() {
                       <span className="kb-menu-note">
                         {view.name} · {kind} view
                       </span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => startRename(view)}
+                      >
+                        Rename view
+                      </button>
                       <button
                         type="button"
                         role="menuitem"
@@ -3037,7 +3362,7 @@ export function KanbanPage() {
                         key={card.id}
                         className={`kb-card ${
                           dragCardId === card.id ? "is-dragging" : ""
-                        }`}
+                        }${card.blocked ? " is-blocked" : ""}`}
                         draggable
                         onDragStart={(e) => {
                           e.dataTransfer.setData("text/card-id", card.id);
@@ -3051,6 +3376,18 @@ export function KanbanPage() {
                         onClick={() => setPeekId(card.id)}
                       >
                         <div className="kb-card-top">
+                          {card.blocked && (
+                            <span
+                              className="kb-chip kb-chip--blocked"
+                              title={blockedTooltip(card)}
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <rect x="3.2" y="7" width="9.6" height="6.4" rx="1.4" />
+                                <path d="M5.6 7V5.4a2.4 2.4 0 0 1 4.8 0V7" />
+                              </svg>
+                              BLOCKED
+                            </span>
+                          )}
                           {card.priority > 0 && (
                             <span className={`kb-chip kb-chip--p${card.priority}`}>
                               {PRIORITY_LABELS[card.priority]}
@@ -3085,9 +3422,43 @@ export function KanbanPage() {
                         )}
 
                         <div className="kb-card-meta">
-                          {card.assignedTo && (
-                            <span className="kb-chip kb-chip--assigned" title={`Assigned to ${assignedName(card.assignedTo)}`}>
-                              → {assignedName(card.assignedTo)}
+                          {assigneesOf(card)
+                            .slice(0, 3)
+                            .map((who) => (
+                              <span
+                                key={`who-${who}`}
+                                className="kb-chip kb-chip--who"
+                                title={`Assigned to ${assigneeLabel(card, who)}`}
+                              >
+                                {assigneeLabel(card, who)}
+                              </span>
+                            ))}
+                          {assigneesOf(card).length > 3 && (
+                            <span
+                              className="kb-chip kb-chip--who"
+                              title={assigneesOf(card)
+                                .slice(3)
+                                .map((who) => assigneeLabel(card, who))
+                                .join(", ")}
+                            >
+                              +{assigneesOf(card).length - 3}
+                            </span>
+                          )}
+                          {(card.tags ?? []).slice(0, 3).map((tag) => (
+                            <span
+                              key={`tag-${tag}`}
+                              className="kb-chip kb-chip--tag"
+                              title={`Tag ${tag}`}
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                          {(card.tags ?? []).length > 3 && (
+                            <span
+                              className="kb-chip kb-chip--tag"
+                              title={(card.tags ?? []).slice(3).join(", ")}
+                            >
+                              +{(card.tags ?? []).length - 3}
                             </span>
                           )}
                           {fields.map((field) => {
@@ -3194,9 +3565,21 @@ export function KanbanPage() {
                     td.title !== card.title ||
                     td.description !== (card.description ?? "");
                   return (
-                    <tr key={card.id}>
+                    <tr key={card.id} className={card.blocked ? "kb-row--blocked" : undefined}>
                       <td className="kb-rowid" title={`Card ${cardTag(card.id)}`}>
                         {cardTag(card.id)}
+                        {card.blocked && (
+                          <span
+                            className="kb-chip kb-chip--blocked kb-rowid-block"
+                            title={blockedTooltip(card)}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <rect x="3.2" y="7" width="9.6" height="6.4" rx="1.4" />
+                              <path d="M5.6 7V5.4a2.4 2.4 0 0 1 4.8 0V7" />
+                            </svg>
+                            BLOCKED
+                          </span>
+                        )}
                       </td>
                       <td>
                         <input
@@ -3243,36 +3626,38 @@ export function KanbanPage() {
                         />
                       </td>
                       <td>
-                        <select
-                          className="cell-input"
+                        <SelectSheet
+                          mode="single"
+                          className="kb-cell-ss"
+                          aria-label="Status"
                           value={card.column}
-                          onChange={(e) =>
-                            void patchCard(card, {
-                              column: e.target.value as CardColumn,
-                            })
-                          }
-                        >
-                          {CARD_COLUMNS.map((col) => (
-                            <option key={col} value={col}>
-                              {COLUMN_LABELS[col]}
-                            </option>
-                          ))}
-                        </select>
+                          options={CARD_COLUMNS.map((col) => ({
+                            id: col,
+                            label: COLUMN_LABELS[col],
+                          }))}
+                          onChange={(next) => {
+                            if (next && next !== card.column) {
+                              void patchCard(card, { column: next as CardColumn });
+                            }
+                          }}
+                        />
                       </td>
                       <td>
-                        <select
-                          className="cell-input"
-                          value={card.priority}
-                          onChange={(e) =>
-                            void patchCard(card, { priority: Number(e.target.value) })
-                          }
-                        >
-                          {PRIORITY_LABELS.map((label, i) => (
-                            <option key={label} value={i}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
+                        <SelectSheet
+                          mode="single"
+                          className="kb-cell-ss"
+                          aria-label="Priority"
+                          value={String(card.priority)}
+                          options={PRIORITY_LABELS.map((label, i) => ({
+                            id: String(i),
+                            label,
+                          }))}
+                          onChange={(next) => {
+                            if (next && Number(next) !== card.priority) {
+                              void patchCard(card, { priority: Number(next) });
+                            }
+                          }}
+                        />
                       </td>
                       <td>
                         <input
@@ -3299,30 +3684,51 @@ export function KanbanPage() {
                         />
                       </td>
                       <td>
-                        <select
-                          className="cell-input"
-                          value={card.assignedTo ?? ""}
-                          onChange={(e) =>
-                            void patchCard(card, { assignedTo: e.target.value || null })
-                          }
-                        >
-                          <option value="">—</option>
-                          <option value="user">Me</option>
-                          {activeAgents.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.name}
-                            </option>
-                          ))}
-                        </select>
+                        <SelectSheet
+                          mode="single"
+                          className="kb-cell-ss"
+                          aria-label="Assigned"
+                          placeholder="—"
+                          clearable
+                          value={primaryAssigneeOf(card)}
+                          options={[
+                            { id: "user", label: "Me" },
+                            ...activeAgents.map((a) => ({ id: a.id, label: a.name })),
+                          ]}
+                          onChange={(next) => {
+                            /* The effective assignee (assignees[0], else
+                               assignedTo) is what the cell shows and every
+                               reader uses, so write both in sync: an empty pick
+                               must clear the array too, or the old value keeps
+                               winning on the server. */
+                            if (next === primaryAssigneeOf(card)) return;
+                            void patchCard(card, {
+                              assignees: next ? [next] : [],
+                              assignedTo: next || null,
+                            });
+                          }}
+                        />
                       </td>
                       {fields.map((field) => {
                         const value = card.customFields?.[field.id];
                         if (field.type === "multi_select") {
                           return (
                             <td key={field.id}>
-                              <MultiSelectEditor
-                                value={Array.isArray(value) ? value : []}
-                                options={field.options ?? []}
+                              <SelectSheet
+                                mode="multi"
+                                className="kb-cell-ss"
+                                aria-label={field.name}
+                                placeholder="—"
+                                clearable
+                                value={
+                                  Array.isArray(value)
+                                    ? (value as unknown[]).map(String)
+                                    : []
+                                }
+                                options={(field.options ?? []).map((option) => ({
+                                  id: option.id || option.label,
+                                  label: option.label,
+                                }))}
                                 onChange={(next) =>
                                   void patchCard(card, {
                                     customFields:
@@ -3484,6 +3890,12 @@ export function KanbanPage() {
           onConfirm={() => void confirmDelete()}
           onCancel={() => setDeleteTarget(null)}
         />
+      )}
+
+      {toast && (
+        <div className="kb-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
       )}
     </div>
   );

@@ -1124,8 +1124,23 @@ type TaskRemind = {
   title: string;
   remindAt: string;
   assignedTo?: string | null;
+  /** multi-assignee list the board payload now sends */
+  assignees?: string[];
+  /** agent id -> display name ("user" is read as Me) */
+  assigneeNames?: Record<string, string>;
   column?: string;
 };
+
+/**
+ * Primary assignee of a task reminder: the multi-assignee list wins, the
+ * legacy single `assignedTo` stays as the fallback.
+ */
+function remindAssignee(remind: TaskRemind): string {
+  const id = remind.assignees?.find((value) => Boolean(value)) ?? remind.assignedTo ?? "";
+  if (!id) return "";
+  if (id === "user") return "Me";
+  return remind.assigneeNames?.[id] ?? id;
+}
 
 /* ------------------------------------------------------------------ */
 /* day cell — the whole cell is the select target                      */
@@ -1227,7 +1242,9 @@ function DayCell({
           <div
             key={`remind-${remind.id}`}
             className="fc-remind-chip"
-            title={`Task reminder · ${remind.title} — ${timeLabel(remind.remindAt)}`}
+            title={`Task reminder · ${remind.title}${
+              remindAssignee(remind) ? ` · ${remindAssignee(remind)}` : ""
+            } — ${timeLabel(remind.remindAt)}`}
           >
             <span className="fc-remind-dot" aria-hidden="true">&#967;</span>
             <span className="fc-remind-chip-time">{timeLabel(remind.remindAt)}</span>
@@ -2295,18 +2312,22 @@ export function CalendarPage() {
                 {timedEntries.map((entry, idx) => {
                   if (entry.kind === "task") {
                     const remind = entry.remind;
+                    const assignee = remindAssignee(remind);
                     return (
                       <div className="fc-dp-row" key={`remind-${remind.id}`}>
                         <span className="fc-dp-gutter">{timeLabel(remind.remindAt)}</span>
                         <div
                           className="fc-dp-ev is-task"
-                          title={`Task reminder · ${remind.title}`}
+                          title={`Task reminder · ${remind.title}${
+                            assignee ? ` · ${assignee}` : ""
+                          }`}
                         >
                           <span className="fc-dp-bar" style={{ background: "#0ea5e9" }} aria-hidden="true" />
                           <span className="fc-dp-body">
                             <span className="fc-dp-name">{remind.title}</span>
                             <span className="fc-dp-evsub">
-                              Task board{remind.column ? ` · ${remind.column}` : ""} · read-only
+                              Task board{remind.column ? ` · ${remind.column}` : ""}
+                              {assignee ? ` · ${assignee}` : ""} · read-only
                             </span>
                           </span>
                           <span className="fc-dp-chip is-task">TASK</span>

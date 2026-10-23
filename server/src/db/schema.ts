@@ -149,6 +149,36 @@ export const cards = pgTable(
     remindAt: timestamp("remind_at", { withTimezone: true }),
     /** Free-form assignee stored as a string: "user" (Me) or an agent id. */
     assignedTo: text("assigned_to"),
+    /**
+     * Free-form string tags. The API trims/dedupes/caps them, so rows are
+     * always a clean list. Empty list is the default (old rows need no backfill).
+     */
+    tags: jsonb("tags").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+    /**
+     * Multi-assignee: "user" (Me) and/or agent ids. When empty, readers fall
+     * back to the legacy `assignedTo` / `assigneeAgentId` columns.
+     */
+    assignees: jsonb("assignees").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+    /**
+     * First-class blockers: ids of other cards on the same board that gate this
+     * one. The API validates every id against the board; the derived `blocked`
+     * flag is computed at read time from the blockers' columns.
+     */
+    blockedBy: jsonb("blocked_by").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+    /**
+     * Recurrence for recurring tasks, mirroring the events model: when the card
+     * is marked done the API spawns the next occurrence as a fresh card.
+     * `repeatInterval` (events have no equivalent) makes "every N units" work.
+     */
+    repeat: text("repeat").$type<RepeatRule>().default("none").notNull(),
+    /** 0=Sun..6=Sat. Used by monthly-weekday (and available for weekly). */
+    repeatWeekday: integer("repeat_weekday"),
+    /** 1=first..5=fifth, -1=last. Used by monthly-weekday. */
+    repeatOccurrence: integer("repeat_occurrence"),
+    /** End of the series (inclusive). Null = series never ends. */
+    repeatUntil: timestamp("repeat_until", { withTimezone: true }),
+    /** Step size for the rule, in days/weeks/months/years. */
+    repeatInterval: integer("repeat_interval").default(1).notNull(),
     position: doublePrecision("position").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),

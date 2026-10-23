@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { optionTone, SelectSheet, type SelectSheetOption } from "./SelectSheet";
 
 /** Mirrors the field shape returned by GET /api/user/boards/:boardId. */
 type CardField = {
@@ -27,6 +28,123 @@ const FIELD_TYPES: CardField["type"][] = [
   "agent",
   "member",
 ];
+
+const FIELD_TYPE_OPTIONS: SelectSheetOption[] = FIELD_TYPES.map((t) => ({
+  id: t,
+  label: t.replace("_", " "),
+}));
+
+/** Frosted surface for the select / multi_select option editors. */
+const FIELD_MANAGER_CSS = `
+.field-manager .fm-opts {
+  gap: 7px;
+  padding: 6px;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.93) 0%, rgba(247, 250, 253, 0.86) 100%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(14px) saturate(145%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.field-manager .fm-opt {
+  align-items: center;
+  gap: 9px;
+  padding: 3px 5px 3px 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.field-manager .fm-opt:focus-within {
+  border-color: rgba(14, 165, 233, 0.55);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.field-manager .fm-opts .fm-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  min-height: 0;
+  padding: 6px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: #0e1b28;
+  font-size: 13px;
+}
+.field-manager .fm-opts .fm-input::placeholder { color: rgba(15, 23, 42, 0.38); }
+.field-manager .fm-opts .fm-input:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.55);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.field-manager .fm-opts .fm-ro {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: rgba(15, 23, 42, 0.78);
+  cursor: default;
+}
+.field-manager .fm-opts .fm-ro:hover { border-color: transparent; background: transparent; }
+.field-manager .fm-add {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 5px 3px 10px;
+  border: 1px dashed rgba(14, 165, 233, 0.38);
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.05);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.field-manager .fm-add:focus-within {
+  border-color: rgba(14, 165, 233, 0.70);
+  background: rgba(14, 165, 233, 0.08);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.field-manager .fm-add .fm-input::placeholder { color: rgba(2, 132, 199, 0.72); }
+.field-manager .fm-plus {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: rgba(14, 165, 233, 0.14);
+  color: #0284c7;
+}
+.field-manager .fm-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.field-manager .fm-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #64748b;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.field-manager .fm-x:hover {
+  border-color: rgba(239, 68, 68, 0.40);
+  background: rgba(239, 68, 68, 0.10);
+  color: #ef4444;
+}
+.field-manager .fm-x:focus-visible {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.70);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+`;
 
 let localOptionCounter = 0;
 function tempOptionId(): string {
@@ -201,6 +319,7 @@ export function FieldManager({ boardId, fields, onChanged }: FieldManagerProps) 
 
   return (
     <div className="field-manager">
+      <style>{FIELD_MANAGER_CSS}</style>
       {error && (
         <p className="error-text" role="alert">
           {error}
@@ -225,24 +344,28 @@ export function FieldManager({ boardId, fields, onChanged }: FieldManagerProps) 
         </label>
         <label className="field">
           <span>Type</span>
-          <select
+          <SelectSheet
+            mode="single"
             value={type}
-            onChange={(e) => setType(e.target.value as CardField["type"])}
-          >
-            {FIELD_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
+            onChange={(next) => setType(next as CardField["type"])}
+            options={FIELD_TYPE_OPTIONS}
+            placeholder="Select a type…"
+            aria-label="Field type"
+          />
         </label>
         {(type === "select" || type === "multi_select") && (
           <div className="field">
             <span>Options</span>
-            <div className="field-options-editor">
+            <div className="field-options-editor fm-opts">
               {newOptions.map((option, i) => (
-                <div key={option.id || i} className="field-option-row">
+                <div key={option.id || i} className="field-option-row fm-opt">
+                  <span
+                    className="fm-dot"
+                    style={{ background: optionTone(option.id) }}
+                    aria-hidden="true"
+                  />
                   <input
+                    className="fm-input"
                     value={option.label}
                     onChange={(e) =>
                       setNewOptions((prev) =>
@@ -252,36 +375,65 @@ export function FieldManager({ boardId, fields, onChanged }: FieldManagerProps) 
                       )
                     }
                     placeholder="Option label…"
+                    aria-label={`Option ${i + 1} label`}
                   />
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="fm-x"
                     aria-label="Remove option"
                     onClick={() =>
                       setNewOptions((prev) => prev.filter((_, j) => j !== i))
                     }
                   >
-                    ×
+                    <svg
+                      width="11"
+                      height="11"
+                      viewBox="0 0 12 12"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 3l6 6M9 3l-6 6" />
+                    </svg>
                   </button>
                 </div>
               ))}
-              <input
-                value={optionLabel}
-                onChange={(e) => setOptionLabel(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    if (optionLabel.trim()) {
-                      setNewOptions((prev) => [
-                        ...prev,
-                        { id: tempOptionId(), label: optionLabel.trim() },
-                      ]);
-                      setOptionLabel("");
+              <div className="fm-add">
+                <span className="fm-plus" aria-hidden="true">
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  >
+                    <path d="M6 1.5v9M1.5 6h9" />
+                  </svg>
+                </span>
+                <input
+                  className="fm-input"
+                  value={optionLabel}
+                  onChange={(e) => setOptionLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (optionLabel.trim()) {
+                        setNewOptions((prev) => [
+                          ...prev,
+                          { id: tempOptionId(), label: optionLabel.trim() },
+                        ]);
+                        setOptionLabel("");
+                      }
                     }
-                  }
-                }}
-                placeholder="Add option and press Enter…"
-              />
+                  }}
+                  placeholder="Add option and press Enter…"
+                  aria-label="New option label"
+                />
+              </div>
             </div>
           </div>
         )}
@@ -339,12 +491,23 @@ export function FieldManager({ boardId, fields, onChanged }: FieldManagerProps) 
               </span>
               <span className="chip">{field.type}</span>
               {(field.type === "select" || field.type === "multi_select") && (
-                <div className="field-options-inline">
+                <div className="field-options-inline fm-opts">
                   {shown.map((option, i) => (
-                    <span key={`${field.id}-${i}`} className="field-option-row">
+                    <span
+                      key={`${field.id}-${i}`}
+                      className="field-option-row fm-opt"
+                    >
+                      <span
+                        className="fm-dot"
+                        style={{ background: optionTone(option.id) }}
+                        aria-hidden="true"
+                      />
                       <input
+                        className={`fm-input${isEditing ? "" : " fm-ro"}`}
                         value={option.label}
                         readOnly={!isEditing}
+                        placeholder="Option label…"
+                        aria-label={`${field.name} option ${i + 1} label`}
                         onChange={(e) =>
                           setOptionDrafts((prev) => ({
                             ...prev,
@@ -357,7 +520,7 @@ export function FieldManager({ boardId, fields, onChanged }: FieldManagerProps) 
                       {isEditing && (
                         <button
                           type="button"
-                          className="btn btn-sm"
+                          className="fm-x"
                           aria-label="Remove option"
                           onClick={() =>
                             setOptionDrafts((prev) => ({
@@ -368,7 +531,18 @@ export function FieldManager({ boardId, fields, onChanged }: FieldManagerProps) 
                             }))
                           }
                         >
-                          ×
+                          <svg
+                            width="11"
+                            height="11"
+                            viewBox="0 0 12 12"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3 3l6 6M9 3l-6 6" />
+                          </svg>
                         </button>
                       )}
                     </span>

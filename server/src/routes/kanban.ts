@@ -8,9 +8,11 @@ import { agents, boards, cards, cardFieldValues, boardViews, fieldDefs } from ".
 import {
   CARD_COLUMNS,
   FIELD_TYPES,
+  REPEAT_RULES,
   type ActivityAction,
   type BoardView,
   type CardColumn,
+  type RepeatRule,
 } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
@@ -32,6 +34,17 @@ const createCardSchema = z.object({
   remindAt: z.string().datetime({ offset: true }).nullable().optional(),
   /** "user" (Me) or an agent id. */
   assignedTo: z.string().trim().max(80).nullable().optional(),
+  /** Free-form tags; normalised server-side (trimmed, deduped, capped). */
+  tags: z.array(z.string().max(200)).max(200).optional(),
+  /** "user" and/or agent ids. */
+  assignees: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  /** Ids of sibling cards that gate this one. */
+  blockedBy: z.array(z.string().uuid()).max(100).optional(),
+  repeat: z.enum(REPEAT_RULES).optional(),
+  repeatWeekday: z.number().int().min(0).max(6).nullable().optional(),
+  repeatOccurrence: z.number().int().min(-1).max(5).nullable().optional(),
+  repeatUntil: z.string().datetime({ offset: true }).nullable().optional(),
+  repeatInterval: z.number().int().min(1).max(365).optional(),
   position: z.number().finite().optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
@@ -45,6 +58,14 @@ const updateCardSchema = z.object({
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
   remindAt: z.string().datetime({ offset: true }).nullable().optional(),
   assignedTo: z.string().trim().max(80).nullable().optional(),
+  tags: z.array(z.string().max(200)).max(200).optional(),
+  assignees: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  blockedBy: z.array(z.string().uuid()).max(100).optional(),
+  repeat: z.enum(REPEAT_RULES).optional(),
+  repeatWeekday: z.number().int().min(0).max(6).nullable().optional(),
+  repeatOccurrence: z.number().int().min(-1).max(5).nullable().optional(),
+  repeatUntil: z.string().datetime({ offset: true }).nullable().optional(),
+  repeatInterval: z.number().int().min(1).max(365).optional(),
   position: z.number().finite().optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
@@ -109,25 +130,64 @@ const updateViewSchema = z.object({
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Column a card reaches when it is finished (and what unblocks its dependents). */
+const DONE_COLUMN: CardColumn = "done";
+/** Column a brand-new card (and a spawned recurrence) starts in. */
+const INITIAL_COLUMN: CardColumn = "inbox";
+/** Hard caps for card tags. */
+const MAX_TAGS = 30;
+const MAX_TAG_LENGTH = 40;
+
+type CardRow = typeof cards.$inferSelect;
+
+/**
+ * The assignees a reader should see: the multi-assignee list when it is set,
+ * otherwise the legacy single-value `assignedTo` ("user" or an agent id), so
+ * pre-existing rows keep working without a backfill.
+ */
+function effectiveAssignees(card: { assignees: string[] | null; assignedTo: string | null }): string[] {
+  if (card.assignees?.length) return card.assignees;
+  if (card.assignedTo) return [card.assignedTo];
+  return [];
+}
+
+/** Trim, dedupe, cap length and count. Order is preserved. */
+function normalizeTags(raw: string[] | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const value of raw) {
+    const tag = value.trim().slice(0, MAX_TAG_LENGTH).trim();
+    if (!tag || out.includes(tag)) continue;
+    out.push(tag);
+    if (out.length >= MAX_TAGS) break;
+  }
+  return out;
+}
+
+/** Dedupe while preserving order (used for assignees / blockedBy). */
+function normalizeIds(values: string[] | undefined): string[] {
+  if (!values) return [];
+  const out: string[] = [];
+  for (const value of values) {
+    if (!out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
 function publicCard(
-  card: {
-    id: string;
-    boardId: string;
-    title: string;
-    description: string | null;
-    column: CardColumn;
-    priority: number;
-    assigneeAgentId: string | null;
-    dueDate: Date | null;
-    remindAt: Date | null;
-    assignedTo: string | null;
-    position: number;
-    createdAt: Date;
-    updatedAt: Date;
-  },
-  assigneeName: string | null,
-  customFields: Record<string, unknown> = {}
+  card: CardRow,
+  names: Map<string, string>,
+  customFields: Record<string, unknown> = {},
+  blocked: boolean = false
 ) {
+  const assignees = effectiveAssignees(card);
+  const assigneeNames: Record<string, string> = {};
+  for (const id of assignees) {
+    if (id === "user") continue;
+    const name = names.get(id);
+    if (name) assigneeNames[id] = name;
+  }
+  const primaryId = card.assigneeAgentId ?? assignees.find((id) => id !== "user") ?? null;
   return {
     id: card.id,
     boardId: card.boardId,
@@ -136,10 +196,20 @@ function publicCard(
     column: card.column,
     priority: card.priority,
     assigneeAgentId: card.assigneeAgentId,
-    assigneeName,
+    assigneeName: primaryId ? names.get(primaryId) ?? null : null,
     dueDate: card.dueDate,
     remindAt: card.remindAt,
     assignedTo: card.assignedTo,
+    assignees,
+    assigneeNames,
+    tags: card.tags ?? [],
+    blockedBy: card.blockedBy ?? [],
+    blocked,
+    repeat: card.repeat,
+    repeatWeekday: card.repeatWeekday,
+    repeatOccurrence: card.repeatOccurrence,
+    repeatUntil: card.repeatUntil,
+    repeatInterval: card.repeatInterval,
     position: card.position,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
@@ -148,13 +218,305 @@ function publicCard(
 }
 
 async function loadAssigneeNames(ids: (string | null)[]): Promise<Map<string, string>> {
-  const unique = [...new Set(ids.filter((id): id is string => id !== null))];
+  // `assignedTo` is free text, so only uuid-shaped ids may reach the agents table.
+  const unique = [
+    ...new Set(ids.filter((id): id is string => id !== null && UUID_PATTERN.test(id))),
+  ];
   if (!unique.length) return new Map();
   const rows = await db
     .select({ id: agents.id, name: agents.name })
     .from(agents)
     .where(inArray(agents.id, unique));
   return new Map(rows.map((r) => [r.id, r.name]));
+}
+
+/** Agent-name lookup for every id a batch of cards exposes through assignees. */
+async function loadAssigneeNamesForCards(cardRows: CardRow[]): Promise<Map<string, string>> {
+  const ids: (string | null)[] = [];
+  for (const card of cardRows) {
+    ids.push(card.assigneeAgentId, ...effectiveAssignees(card));
+  }
+  return loadAssigneeNames(ids);
+}
+
+/**
+ * Which of these cards are blocked: true when at least one of their blockers
+ * is itself not in the done column. One inArray query per batch — never N+1.
+ */
+async function loadBlockedCardIds(
+  cardRows: Pick<CardRow, "id" | "blockedBy">[]
+): Promise<Set<string>> {
+  const blockerIds = new Set<string>();
+  for (const card of cardRows) {
+    for (const id of card.blockedBy ?? []) {
+      if (UUID_PATTERN.test(id)) blockerIds.add(id);
+    }
+  }
+  const blocked = new Set<string>();
+  if (!blockerIds.size) return blocked;
+  const rows = await db
+    .select({ id: cards.id, column: cards.column })
+    .from(cards)
+    .where(inArray(cards.id, [...blockerIds]));
+  const openBlockers = new Set(
+    rows.filter((row) => row.column !== DONE_COLUMN).map((row) => row.id)
+  );
+  for (const card of cardRows) {
+    if ((card.blockedBy ?? []).some((id) => openBlockers.has(id))) blocked.add(card.id);
+  }
+  return blocked;
+}
+
+type RelationValidation =
+  | { ok: true; ids: string[] }
+  | { ok: false; error: "invalid_blocker" | "invalid_assignee"; message: string };
+
+/**
+ * Every blocker must be a real card on the same board as the target (and not
+ * the card blocking itself). Anything else is a 400.
+ */
+async function validateBlockerIds(
+  boardId: string,
+  rawIds: string[] | undefined,
+  selfId?: string
+): Promise<RelationValidation> {
+  const ids = normalizeIds(rawIds);
+  if (ids.some((id) => !UUID_PATTERN.test(id) || id === selfId)) {
+    return {
+      ok: false,
+      error: "invalid_blocker",
+      message: "blockedBy must hold valid card ids (not the card itself).",
+    };
+  }
+  if (!ids.length) return { ok: true, ids: [] };
+  const rows = await db
+    .select({ id: cards.id })
+    .from(cards)
+    .where(and(eq(cards.boardId, boardId), inArray(cards.id, ids)));
+  if (rows.length !== ids.length) {
+    return {
+      ok: false,
+      error: "invalid_blocker",
+      message: "Every blockedBy id must be a card on this board.",
+    };
+  }
+  return { ok: true, ids };
+}
+
+/**
+ * A new blockedBy edge must not close a loop. If any proposed blocker already
+ * depends (transitively, through its own blockedBy chain) on the target card,
+ * the two would wait on each other forever, so the write is rejected.
+ * One board query, then a walk in memory — boards are small.
+ */
+async function wouldCreateBlockerCycle(
+  boardId: string,
+  targetId: string,
+  blockerIds: string[]
+): Promise<boolean> {
+  if (!blockerIds.length) return false;
+  const rows = await db
+    .select({ id: cards.id, blockedBy: cards.blockedBy })
+    .from(cards)
+    .where(eq(cards.boardId, boardId));
+  const edges = new Map<string, string[]>();
+  for (const row of rows) {
+    edges.set(row.id, (row.blockedBy ?? []).filter((id) => UUID_PATTERN.test(id)));
+  }
+  const seen = new Set<string>();
+  const queue = [...blockerIds];
+  while (queue.length) {
+    const id = queue.shift() as string;
+    if (id === targetId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const next of edges.get(id) ?? []) {
+      if (!seen.has(next)) queue.push(next);
+    }
+  }
+  return false;
+}
+
+/** Every non-"user" assignee must be a real agent id. */
+async function validateAssigneeIds(rawIds: string[] | undefined): Promise<RelationValidation> {
+  const ids = normalizeIds(rawIds);
+  const agentIds = ids.filter((id) => id !== "user");
+  if (agentIds.some((id) => !UUID_PATTERN.test(id))) {
+    return {
+      ok: false,
+      error: "invalid_assignee",
+      message: "Assignees must be \"user\" or agent ids.",
+    };
+  }
+  if (!agentIds.length) return { ok: true, ids };
+  const rows = await db.select({ id: agents.id }).from(agents).where(inArray(agents.id, agentIds));
+  if (rows.length !== agentIds.length) {
+    return {
+      ok: false,
+      error: "invalid_assignee",
+      message: "Every non-user assignee must be an agent id.",
+    };
+  }
+  return { ok: true, ids };
+}
+
+// --- Recurrence -------------------------------------------------------------
+
+function addDays(base: Date, days: number): Date {
+  const next = new Date(base.getTime());
+  next.setUTCDate(next.getUTCDate() + days);
+  return next;
+}
+
+function daysInUtcMonth(year: number, monthIndex: number): number {
+  return new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+}
+
+/** Add months in UTC, clamping the day (Jan 31 + 1 month -> Feb 28/29). */
+function shiftUtcMonths(base: Date, months: number): Date {
+  const year = base.getUTCFullYear();
+  const month = base.getUTCMonth();
+  const day = Math.min(base.getUTCDate(), daysInUtcMonth(year, month + months));
+  const next = new Date(base.getTime());
+  next.setUTCMonth(month + months, day);
+  return next;
+}
+
+/** Add years in UTC, clamping Feb 29 on non-leap years. */
+function shiftUtcYears(base: Date, years: number): Date {
+  const year = base.getUTCFullYear() + years;
+  const month = base.getUTCMonth();
+  const day = Math.min(base.getUTCDate(), daysInUtcMonth(year, month));
+  const next = new Date(base.getTime());
+  next.setUTCFullYear(year, month, day);
+  return next;
+}
+
+/** The Nth (occurrence 1..5, or -1 = last) UTC weekday of a month, or null. */
+function nthWeekdayOfMonth(
+  year: number,
+  monthIndex: number,
+  weekday: number,
+  occurrence: number
+): Date | null {
+  const totalDays = daysInUtcMonth(year, monthIndex);
+  let day: number;
+  if (occurrence === -1) {
+    const lastDow = new Date(Date.UTC(year, monthIndex, totalDays)).getUTCDay();
+    day = totalDays - ((lastDow - weekday + 7) % 7);
+  } else {
+    const firstDow = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
+    day = 1 + ((weekday - firstDow + 7) % 7) + (occurrence - 1) * 7;
+    if (day > totalDays) return null; // this month has no fifth one
+  }
+  return new Date(Date.UTC(year, monthIndex, day));
+}
+
+/**
+ * The next due date of a recurring card: advance the previous due date (or
+ * now) by one interval of the rule. Time-of-day is preserved; arithmetic is
+ * UTC so the server's timezone never shifts a series.
+ */
+function advanceRecurrence(
+  base: Date,
+  rule: RepeatRule,
+  interval: number,
+  weekday: number | null,
+  occurrence: number | null
+): Date {
+  const step = Number.isFinite(interval) && interval >= 1 ? Math.floor(interval) : 1;
+  switch (rule) {
+    case "daily":
+      return addDays(base, step);
+    case "weekly": {
+      if (weekday === null) return addDays(base, 7 * step);
+      let next = addDays(base, 1);
+      for (let i = 0; i < 7 && next.getUTCDay() !== weekday; i += 1) next = addDays(next, 1);
+      return step > 1 ? addDays(next, 7 * (step - 1)) : next;
+    }
+    case "monthly":
+      return shiftUtcMonths(base, step);
+    case "yearly":
+      return shiftUtcYears(base, step);
+    case "monthly-weekday": {
+      const wd = weekday ?? base.getUTCDay();
+      const occ = occurrence && occurrence !== 0 ? occurrence : 1;
+      const startMonth = base.getUTCFullYear() * 12 + base.getUTCMonth();
+      for (let i = 0; i < 24; i += 1) {
+        const absolute = startMonth + i * step;
+        const candidate = nthWeekdayOfMonth(
+          Math.floor(absolute / 12),
+          ((absolute % 12) + 12) % 12,
+          wd,
+          occ
+        );
+        if (!candidate) continue;
+        const withTime = new Date(candidate.getTime());
+        withTime.setUTCHours(
+          base.getUTCHours(),
+          base.getUTCMinutes(),
+          base.getUTCSeconds(),
+          base.getUTCMilliseconds()
+        );
+        if (withTime.getTime() > base.getTime()) return withTime;
+      }
+      return addDays(base, 28 * step);
+    }
+    default:
+      return base;
+  }
+}
+
+/**
+ * Spawn the next occurrence of a recurring card once it has been marked done.
+ * The new card copies the payload and recurrence fields, starts in the initial
+ * column and carries the advanced due date. Returns null when the rule is
+ * "none" or when the next date would pass `repeatUntil` (series over).
+ */
+async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
+  if (source.repeat === "none") return null;
+  const previousDue = source.dueDate ?? new Date();
+  const nextDue = advanceRecurrence(
+    previousDue,
+    source.repeat,
+    source.repeatInterval,
+    source.repeatWeekday,
+    source.repeatOccurrence
+  );
+  // `repeatUntil` is a day, and the UI sends it as T00:00:00Z, so the deadline
+  // covers the whole UTC day: an occurrence on that same day still runs.
+  if (source.repeatUntil) {
+    const untilEnd = new Date(source.repeatUntil);
+    untilEnd.setUTCHours(23, 59, 59, 999);
+    if (nextDue.getTime() > untilEnd.getTime()) return null;
+  }
+  const position = await nextPosition(source.boardId, INITIAL_COLUMN);
+  const [spawned] = await db
+    .insert(cards)
+    .values({
+      boardId: source.boardId,
+      title: source.title,
+      description: source.description,
+      column: INITIAL_COLUMN,
+      priority: source.priority,
+      assigneeAgentId:
+        source.assigneeAgentId && effectiveAssignees(source).includes(source.assigneeAgentId)
+          ? source.assigneeAgentId
+          : null,
+      dueDate: nextDue,
+      assignedTo: source.assignedTo,
+      tags: source.tags,
+      assignees: source.assignees,
+      blockedBy: [],
+      position,
+      repeat: source.repeat,
+      repeatWeekday: source.repeatWeekday,
+      repeatOccurrence: source.repeatOccurrence,
+      repeatUntil: source.repeatUntil,
+      repeatInterval: source.repeatInterval,
+    })
+    .returning();
+  return spawned ?? null;
 }
 
 async function nextPosition(boardId: string, column: CardColumn): Promise<number> {
@@ -333,7 +695,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .from(cards)
       .where(eq(cards.boardId, boardId))
       .orderBy(cards.position);
-    const names = await loadAssigneeNames(cardRows.map((cd) => cd.assigneeAgentId));
+    const names = await loadAssigneeNamesForCards(cardRows);
+    const blockedIds = await loadBlockedCardIds(cardRows);
     const customFields = await loadCustomFields(cardRows.map((cd) => cd.id));
     const fieldRows = await db
       .select()
@@ -344,11 +707,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     return c.json({
       board,
       cards: cardRows.map((cd) =>
-        publicCard(
-          cd,
-          cd.assigneeAgentId ? names.get(cd.assigneeAgentId) ?? null : null,
-          customFields.get(cd.id) ?? {}
-        )
+        publicCard(cd, names, customFields.get(cd.id) ?? {}, blockedIds.has(cd.id))
       ),
       fields: fieldRows,
       views: viewRows,
@@ -586,6 +945,15 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       }
     }
 
+    const assigneesCheck = await validateAssigneeIds(body.assignees);
+    if (!assigneesCheck.ok) {
+      return c.json({ error: assigneesCheck.error, message: assigneesCheck.message }, 400);
+    }
+    const blockersCheck = await validateBlockerIds(boardId, body.blockedBy);
+    if (!blockersCheck.ok) {
+      return c.json({ error: blockersCheck.error, message: blockersCheck.message }, 400);
+    }
+
     const position = body.position ?? (await nextPosition(boardId, body.column));
     const customFieldIds = Object.keys(body.customFields ?? {});
     const knownFieldIds = await resolveFieldIds(boardId, customFieldIds);
@@ -610,20 +978,25 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         dueDate: body.dueDate ? new Date(body.dueDate) : null,
         remindAt: body.remindAt ? new Date(body.remindAt) : null,
         assignedTo: body.assignedTo ?? null,
+        tags: normalizeTags(body.tags),
+        assignees: assigneesCheck.ids,
+        blockedBy: blockersCheck.ids,
+        repeat: body.repeat ?? "none",
+        repeatWeekday: body.repeatWeekday ?? null,
+        repeatOccurrence: body.repeatOccurrence ?? null,
+        repeatUntil: body.repeatUntil ? new Date(body.repeatUntil) : null,
+        repeatInterval: body.repeatInterval ?? 1,
         position,
       })
       .returning();
 
     const customFields = await writeCustomFields(card.id, customFieldIds, body.customFields ?? {});
-    const names = await loadAssigneeNames([card.assigneeAgentId]);
+    const names = await loadAssigneeNamesForCards([card]);
+    const [blockedCardId] = await loadBlockedCardIds([card]);
     logUser(c, "create", `card "${card.title}"`);
     return c.json(
       {
-        card: publicCard(
-          card,
-          card.assigneeAgentId ? names.get(card.assigneeAgentId) ?? null : null,
-          customFields
-        ),
+        card: publicCard(card, names, customFields, Boolean(blockedCardId)),
       },
       201
     );
@@ -658,6 +1031,34 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       }
     }
 
+    // New relations are validated before anything is written, so a bad id
+    // never leaves a half-applied update behind.
+    let tags: string[] | undefined;
+    if (body.tags !== undefined) tags = normalizeTags(body.tags);
+    let assignees: string[] | undefined;
+    if (body.assignees !== undefined) {
+      const check = await validateAssigneeIds(body.assignees);
+      if (!check.ok) return c.json({ error: check.error, message: check.message }, 400);
+      assignees = check.ids;
+    }
+    let blockedBy: string[] | undefined;
+    if (body.blockedBy !== undefined) {
+      const check = await validateBlockerIds(existing.boardId, body.blockedBy, cardId);
+      if (!check.ok) return c.json({ error: check.error, message: check.message }, 400);
+      // Reject a set that would close a loop (A waits on B and B on A).
+      if (await wouldCreateBlockerCycle(existing.boardId, cardId, check.ids)) {
+        return c.json(
+          {
+            error: "invalid_blocker",
+            message:
+              "That blockedBy would create a cycle: one of those cards already waits on this one.",
+          },
+          400
+        );
+      }
+      blockedBy = check.ids;
+    }
+
     const patch: Partial<typeof cards.$inferInsert> = { updatedAt: new Date() };
     if (body.title !== undefined) patch.title = body.title;
     if (body.description !== undefined) patch.description = body.description;
@@ -667,7 +1068,22 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (body.dueDate !== undefined) patch.dueDate = body.dueDate ? new Date(body.dueDate) : null;
     if (body.remindAt !== undefined) patch.remindAt = body.remindAt ? new Date(body.remindAt) : null;
     if (body.assignedTo !== undefined) patch.assignedTo = body.assignedTo;
+    if (tags !== undefined) patch.tags = tags;
+    if (assignees !== undefined) patch.assignees = assignees;
+    if (blockedBy !== undefined) patch.blockedBy = blockedBy;
+    if (body.repeat !== undefined) patch.repeat = body.repeat;
+    if (body.repeatWeekday !== undefined) patch.repeatWeekday = body.repeatWeekday;
+    if (body.repeatOccurrence !== undefined) patch.repeatOccurrence = body.repeatOccurrence;
+    if (body.repeatUntil !== undefined) {
+      patch.repeatUntil = body.repeatUntil ? new Date(body.repeatUntil) : null;
+    }
+    if (body.repeatInterval !== undefined) patch.repeatInterval = body.repeatInterval;
     if (body.position !== undefined) patch.position = body.position;
+
+    // A recurring card marked done spawns its next occurrence. Only a real
+    // transition counts, so replaying the same PATCH never double-spawns.
+    const movedToDone =
+      body.column !== undefined && body.column === DONE_COLUMN && existing.column !== DONE_COLUMN;
 
     // Validate the field ids before touching the card, so a bad key does not
     // leave a half-applied update behind.
@@ -685,20 +1101,21 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
 
     const [card] = await db.update(cards).set(patch).where(eq(cards.id, cardId)).returning();
 
+    // Spawn from the freshly updated card so same-request edits carry over.
+    const spawned = movedToDone ? await spawnNextOccurrence(card) : null;
+
     const customFields = await writeCustomFields(
       card.id,
       customFieldIds,
       body.customFields ?? {}
     );
 
-    const names = await loadAssigneeNames([card.assigneeAgentId]);
+    const names = await loadAssigneeNamesForCards(spawned ? [card, spawned] : [card]);
+    const blockedIds = await loadBlockedCardIds(spawned ? [card, spawned] : [card]);
     logUser(c, "update", `card "${card.title}"`);
     return c.json({
-      card: publicCard(
-        card,
-        card.assigneeAgentId ? names.get(card.assigneeAgentId) ?? null : null,
-        customFields
-      ),
+      card: publicCard(card, names, customFields, blockedIds.has(card.id)),
+      spawned: spawned ? publicCard(spawned, names, {}, blockedIds.has(spawned.id)) : null,
     });
   });
 
@@ -725,26 +1142,53 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .set({ column, position: newPosition, updatedAt: new Date() })
       .where(eq(cards.id, cardId))
       .returning();
+
+    // Drag-and-drop into done is the same completion signal as a PATCH.
+    const spawned =
+      column === DONE_COLUMN && existing.column !== DONE_COLUMN
+        ? await spawnNextOccurrence(card)
+        : null;
+
     const customFields = await loadCardCustomFields(card.id);
-    const names = await loadAssigneeNames([card.assigneeAgentId]);
+    const names = await loadAssigneeNamesForCards(spawned ? [card, spawned] : [card]);
+    const blockedIds = await loadBlockedCardIds(spawned ? [card, spawned] : [card]);
     logUser(c, "move", `card "${card.title}" to ${column}`);
     return c.json({
-      card: publicCard(
-        card,
-        card.assigneeAgentId ? names.get(card.assigneeAgentId) ?? null : null,
-        customFields
-      ),
+      card: publicCard(card, names, customFields, blockedIds.has(card.id)),
+      spawned: spawned ? publicCard(spawned, names, {}, blockedIds.has(spawned.id)) : null,
     });
   });
 
   r.delete("/cards/:cardId", guard("write"), async (c) => {
     const cardId = c.req.param("cardId");
+    const [existing] = await db
+      .select({ id: cards.id, boardId: cards.boardId })
+      .from(cards)
+      .where(eq(cards.id, cardId));
     const deleted = await db
       .delete(cards)
       .where(eq(cards.id, cardId))
       .returning({ id: cards.id, title: cards.title });
     if (!deleted.length) {
       return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    // Scrub the dead id out of every sibling's blockedBy: a leftover reference
+    // would keep the board "unblocked" but the relations list would show a
+    // ghost id. Only the arrays that mention it are rewritten, and updatedAt is
+    // left alone so deleting one card does not reshuffle the others.
+    if (existing) {
+      const siblings = await db
+        .select({ id: cards.id, blockedBy: cards.blockedBy })
+        .from(cards)
+        .where(eq(cards.boardId, existing.boardId));
+      for (const sibling of siblings) {
+        const blockers = sibling.blockedBy ?? [];
+        if (!blockers.includes(cardId)) continue;
+        await db
+          .update(cards)
+          .set({ blockedBy: blockers.filter((id) => id !== cardId) })
+          .where(eq(cards.id, sibling.id));
+      }
     }
     logUser(c, "delete", `card "${deleted[0].title}"`);
     return c.json({ deleted: true, id: cardId });

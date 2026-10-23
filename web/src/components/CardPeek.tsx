@@ -11,6 +11,8 @@ import type {
   CardLink,
   WorkspacePageRef,
 } from "../types";
+import { SelectSheet, optionTone } from "./SelectSheet";
+import type { SelectSheetOption } from "./SelectSheet";
 
 /* ---------------------------------------------------------------------------
    CardPeek — "Mission dock" centre peek for a task card, shared by the Cockpit
@@ -49,6 +51,92 @@ const COLUMN_STAGE: Record<CardColumn, number> = {
 const MONTH_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 const MONTH_TITLE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/* ---------------------------------------------------------------------------
+   Relation + recurrence vocabulary. The card detail endpoint returns the raw
+   row (legacy `assignedTo`, no derived `blocked`), while the board load and
+   every PATCH answer with the enriched shape — so both are modelled here and
+   read through the helpers below.
+   ------------------------------------------------------------------------- */
+
+type RepeatRule = "none" | "daily" | "weekly" | "monthly" | "monthly-weekday" | "yearly";
+
+type PeekCard = Card & {
+  tags?: string[] | null;
+  assignees?: string[] | null;
+  assigneeNames?: Record<string, string> | null;
+  blockedBy?: string[] | null;
+  blocked?: boolean;
+  repeat?: RepeatRule | null;
+  repeatWeekday?: number | null;
+  repeatOccurrence?: number | null;
+  repeatUntil?: string | null;
+  repeatInterval?: number | null;
+};
+
+/** Mirrors REPEAT_RULES on the server; ids are the wire values. */
+const REPEAT_OPTIONS: SelectSheetOption[] = [
+  { id: "none", label: "Does not repeat" },
+  { id: "daily", label: "Daily" },
+  { id: "weekly", label: "Weekly" },
+  { id: "monthly", label: "Monthly" },
+  { id: "monthly-weekday", label: "Monthly · weekday" },
+  { id: "yearly", label: "Yearly" },
+];
+const REPEAT_ABBR: Record<string, string> = {
+  daily: "d",
+  weekly: "w",
+  monthly: "mo",
+  "monthly-weekday": "mo",
+  yearly: "y",
+};
+const REPEAT_WORD: Record<string, string> = {
+  daily: "day",
+  weekly: "week",
+  monthly: "month",
+  "monthly-weekday": "month",
+  yearly: "year",
+};
+const WEEKDAY_OPTIONS: SelectSheetOption[] = WEEKDAY.map((label, i) => ({
+  id: String(i),
+  label,
+}));
+const COLUMN_OPTIONS: SelectSheetOption[] = (Object.keys(COLUMN_LABELS) as CardColumn[]).map(
+  (id) => ({ id, label: COLUMN_LABELS[id] })
+);
+const PRIORITY_OPTIONS: SelectSheetOption[] = PRIORITY_LABELS.map((label, i) => ({
+  id: String(i),
+  label,
+}));
+
+/** Multi-assignees with the legacy single-value column as the fallback. */
+function effectiveAssignees(card: PeekCard): string[] {
+  if (card.assignees && card.assignees.length) return card.assignees;
+  if (card.assignedTo) return [card.assignedTo];
+  return [];
+}
+
+/** "Repeats weekly · every 2w · on Mon · until 12 Dec" for the summary line. */
+function repeatSummary(
+  rule: string,
+  interval: number,
+  weekday: number | null | undefined,
+  until: string | null | undefined
+): string {
+  if (!rule || rule === "none") return "";
+  const bits = [`Repeats ${rule === "monthly-weekday" ? "monthly" : rule}`];
+  if (interval > 1) bits.push(`every ${interval}${REPEAT_ABBR[rule] ?? ""}`);
+  if ((rule === "weekly" || rule === "monthly-weekday") && weekday != null) {
+    bits.push(`on ${WEEKDAY[weekday] ?? ""}`);
+  }
+  if (until) bits.push(`until ${formatDay(until)}`);
+  return bits.join(" · ");
+}
+
+/** Repeat fields only, as one PATCH body (nulls clear a field server-side). */
+function repeatPayload(rule: string, patch: Record<string, unknown> = {}) {
+  return { repeat: rule, repeatInterval: 1, repeatWeekday: null, repeatUntil: null, ...patch };
+}
 
 function formatDue(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
@@ -572,6 +660,7 @@ const PEEK_CSS = `
   color: var(--pk-ice-deep);
 }
 .pk-dialring .pk-dv { min-width: 0; }
+.pk-dvwrap { flex: 1 1 auto; min-width: 0; }
 
 .pk-hollow {
   position: relative;
@@ -610,7 +699,6 @@ const PEEK_CSS = `
 .pk-dv-txt.muted { font-weight: 400; color: var(--pk-ink-4); }
 .pk-dv-unit { flex: none; font-family: var(--pk-mono); font-size: 10px; font-weight: 400; letter-spacing: 0.06em; color: var(--pk-ink-4); }
 .pk-dv-chev { width: 8px; height: 8px; flex: none; stroke: var(--pk-ink-4); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: 0.8; }
-.pk-dv-sel { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: none; opacity: 0; appearance: none; cursor: pointer; }
 .pk-dv-in {
   appearance: none;
   flex: 1 1 auto;
@@ -796,6 +884,122 @@ const PEEK_CSS = `
   color: var(--pk-ink-4);
 }
 
+/* ---------------- relations block (tags / blockers / repeat) ---------------- */
+.pk-rel {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 4px;
+  padding: 12px 13px;
+  border: 1px solid var(--pk-hair-2);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(247, 250, 253, 0.9), rgba(255, 255, 255, 0.7));
+}
+.pk-rel-row { display: grid; gap: 6px; min-width: 0; }
+.pk-rel-k {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-rel-k::before { content: ""; width: 10px; height: 1px; background: var(--pk-hair-3); flex: none; align-self: center; }
+.pk-rel-k .mut { margin-left: auto; font-weight: 400; letter-spacing: 0.06em; text-transform: none; }
+.pk-rel-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pk-rel .ss-root.ss-auto { min-width: 132px; }
+
+.pk-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.pk-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.08);
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--pk-ice-deep);
+}
+.pk-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-tag i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.pk-tag.blocker { border-color: rgba(225, 29, 72, 0.3); background: rgba(225, 29, 72, 0.07); color: #9f1239; }
+.pk-tag.blocker.ok { border-color: var(--pk-hair-3); background: var(--pk-panel-3); color: var(--pk-ink-4); }
+.pk-tag.mine { border-color: rgba(20, 184, 166, 0.3); background: rgba(20, 184, 166, 0.09); color: #0f766e; }
+
+.pk-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--pk-hair);
+  border-radius: 8px;
+  background: #fff;
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-num input {
+  appearance: none;
+  width: 46px;
+  min-width: 0;
+  padding: 1px 0;
+  border: none;
+  border-bottom: 1px solid var(--pk-hair);
+  background: transparent;
+  font-family: var(--pk-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pk-ink);
+  outline: none;
+  color-scheme: light;
+}
+.pk-num input[type="date"] { width: 116px; }
+.pk-num input:focus { border-bottom-color: var(--pk-ice); }
+.pk-num:focus-within { border-color: rgba(14, 165, 233, 0.45); }
+.pk-repeat-sum {
+  margin: 0;
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--pk-ice-deep);
+}
+.pk-spawn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  padding: 5px 10px;
+  border: 1px solid rgba(20, 184, 166, 0.32);
+  border-radius: 6px;
+  background: rgba(20, 184, 166, 0.08);
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #0f766e;
+}
+.pk-spawn i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+.pk-chip.blocked { color: #9f1239; background: #fff1f4; border-color: rgba(225, 29, 72, 0.35); }
+.pk-pane.is-blocked .pk-head {
+  background: linear-gradient(90deg, rgba(225, 29, 72, 0.055), rgba(255, 255, 255, 0) 42%);
+  box-shadow: inset 3px 0 0 rgba(225, 29, 72, 0.55);
+}
+.pk-linkform .ss-root { flex: 1 1 180px; }
+
 @media (max-width: 760px) {
   .pk-overlay { padding: 0; align-items: stretch; }
   .pk-pane { width: 100%; max-height: 100dvh; height: 100%; border-radius: 0; border-left: none; border-right: none; overflow-y: auto; }
@@ -826,8 +1030,13 @@ const PEEK_CSS = `
 
 export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) {
   const navigate = useNavigate();
-  const [card, setCard] = useState<Card | null>(null);
+  const [card, setCard] = useState<PeekCard | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
+  /** Sibling cards of the same board: blocker choices + the tag vocabulary. */
+  const [boardCards, setBoardCards] = useState<PeekCard[]>([]);
+  /** A recurring card completed here spawns its successor; this is the notice. */
+  const [spawned, setSpawned] = useState<PeekCard | null>(null);
+  const [intervalDraft, setIntervalDraft] = useState("1");
   const [comments, setComments] = useState<CardComment[]>([]);
   const [links, setLinks] = useState<CardLink[]>([]);
   const [pages, setPages] = useState<WorkspacePageRef[] | null>(null);
@@ -852,16 +1061,19 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   useEffect(() => {
     let alive = true;
     setCard(null);
+    setBoardCards([]);
+    setSpawned(null);
     setComments([]);
     setLinks([]);
     setError(null);
     (async () => {
       try {
-        const detail = await api<{ card: Card }>(`/api/user/cards/${cardId}`);
+        const detail = await api<{ card: PeekCard }>(`/api/user/cards/${cardId}`);
         if (!alive) return;
         setCard(detail.card);
         setDescDraft(null);
         setTitleDraft(detail.card.title);
+        setIntervalDraft(String(detail.card.repeatInterval ?? 1));
         const commentsRes = await api<{ comments: CardComment[] }>(
           `/api/user/cards/${cardId}/comments`
         );
@@ -874,6 +1086,16 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
         } catch {
           /* agent list is cosmetic here */
         }
+        // Same-board cards: blocker options, tag vocabulary and the derived
+        // blocked state (the detail row carries neither `blocked` nor names).
+        try {
+          const boardRes = await api<{ cards?: PeekCard[] }>(
+            `/api/user/boards/${detail.card.boardId}`
+          );
+          if (alive && Array.isArray(boardRes?.cards)) setBoardCards(boardRes.cards);
+        } catch {
+          /* relations degrade to what the detail row already holds */
+        }
       } catch (err) {
         if (alive) setError(err instanceof Error ? err.message : "Failed to open the card.");
       }
@@ -883,10 +1105,13 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     };
   }, [cardId]);
 
-  /* Esc closes; focus stays inside the dialog while it is open. */
+  /* Esc closes; focus stays inside the dialog while it is open. An open
+     SelectSheet owns Escape itself (it closes the sheet, not the whole peek). */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".ss-sheet")) return;
+      onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -939,17 +1164,108 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     el.style.height = `${Math.min(el.scrollHeight + 1, 340)}px`;
   }, [descDraft, card?.description, card?.id]);
 
+  /* The spawn notice is a confirmation, not a state: it fades on its own. */
+  useEffect(() => {
+    if (!spawned) return;
+    const timer = window.setTimeout(() => setSpawned(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [spawned]);
+
+  /* The interval field is draft-backed, so typing never fires a request. */
+  useEffect(() => {
+    setIntervalDraft(String(card?.repeatInterval ?? 1));
+  }, [card?.id, card?.repeatInterval]);
+
   async function patchCard(updates: Record<string, unknown>) {
     try {
-      const res = await api<{ card: Card }>(`/api/user/cards/${cardId}`, {
-        method: "PATCH",
-        body: JSON.stringify(updates),
-      });
+      const res = await api<{ card: PeekCard; spawned?: PeekCard | null }>(
+        `/api/user/cards/${cardId}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(updates),
+        }
+      );
       setCard(res.card);
+      // A recurring card completed from the dock spawns its successor.
+      if (res.spawned) setSpawned(res.spawned);
       onChanged?.();
+      return res;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save the card.");
+      // Undo the optimistic edit by re-reading the row we actually have.
+      void reloadCard();
+      return null;
     }
+  }
+
+  async function reloadCard() {
+    try {
+      const detail = await api<{ card: PeekCard }>(`/api/user/cards/${cardId}`);
+      setCard(detail.card);
+    } catch {
+      /* keep the last known state */
+    }
+  }
+
+  /** Paint the change now, then let the PATCH response be the source of truth. */
+  function optimistic(patch: Partial<PeekCard>) {
+    setCard((prev) => (prev ? { ...prev, ...patch } : prev));
+  }
+
+  async function saveAssignees(next: string[]) {
+    // assignedTo is the legacy mirror other surfaces still read.
+    optimistic({ assignees: next, assignedTo: next[0] ?? null });
+    await patchCard({ assignees: next, assignedTo: next[0] ?? null });
+  }
+
+  async function saveTags(next: string[]) {
+    optimistic({ tags: next });
+    await patchCard({ tags: next });
+  }
+
+  async function saveBlockedBy(next: string[]) {
+    optimistic({ blockedBy: next });
+    await patchCard({ blockedBy: next });
+  }
+
+  async function saveRepeatRule(rule: string) {
+    // Weekly / monthly-weekday need a weekday to land on; default to today's.
+    const needsWeekday = rule === "weekly" || rule === "monthly-weekday";
+    const weekday = needsWeekday ? card?.repeatWeekday ?? new Date().getDay() : null;
+    optimistic({ repeat: rule as RepeatRule, repeatWeekday: weekday });
+    await patchCard(
+      repeatPayload(
+        rule,
+        needsWeekday
+          ? { repeatWeekday: weekday, repeatInterval: repeatIntervalValue() }
+          : {}
+      )
+    );
+  }
+
+  async function saveWeekday(day: number) {
+    optimistic({ repeatWeekday: day });
+    await patchCard({ repeatWeekday: day });
+  }
+
+  async function saveInterval(raw: string) {
+    const parsed = Number.parseInt(raw, 10);
+    const next = Number.isFinite(parsed) ? Math.min(365, Math.max(1, parsed)) : 1;
+    setIntervalDraft(String(next));
+    if (next === (card?.repeatInterval ?? 1)) return;
+    optimistic({ repeatInterval: next });
+    await patchCard({ repeatInterval: next });
+  }
+
+  async function saveRepeatUntil(value: string) {
+    const iso = value ? new Date(`${value}T00:00:00Z`).toISOString() : null;
+    optimistic({ repeatUntil: iso });
+    await patchCard({ repeatUntil: iso });
+  }
+
+  function repeatIntervalValue(): number {
+    const parsed = Number.parseInt(intervalDraft, 10);
+    return Number.isFinite(parsed) ? Math.min(365, Math.max(1, parsed)) : 1;
   }
 
   async function saveTitle() {
@@ -1096,14 +1412,54 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
 
   if (typeof document === "undefined") return null;
 
-  const unassigned = !card?.assignedTo;
-  const assigneeName = !card
-    ? ""
-    : card.assignedTo === "user"
-      ? "Me"
-      : card.assignedTo
-        ? agents.find((a) => a.id === card.assignedTo)?.name ?? card.assigneeName ?? "Agent"
-        : "Unassigned";
+  /* ---- relations: assignees, tags, blockers, recurrence ---- */
+  const assignedIds = card ? effectiveAssignees(card) : [];
+  const assigneeOptions: SelectSheetOption[] = [
+    { id: "user", label: "Me" },
+    ...agents.filter((a) => a.active).map((a) => ({ id: a.id, label: a.name })),
+  ];
+  const assigneeLabel = (id: string): string => {
+    if (id === "user") return "Me";
+    return (
+      card?.assigneeNames?.[id] ??
+      agents.find((a) => a.id === id)?.name ??
+      (card?.assigneeName && card.assignedTo === id ? card.assigneeName : "Agent")
+    );
+  };
+
+  const siblingCards = boardCards.filter((c) => c.id !== cardId);
+  const tagVocabulary: SelectSheetOption[] = (() => {
+    const seen = new Set<string>();
+    for (const c of boardCards) for (const t of c.tags ?? []) if (t) seen.add(t);
+    for (const t of card?.tags ?? []) if (t) seen.add(t);
+    return [...seen].sort((a, b) => a.localeCompare(b)).map((t) => ({ id: t, label: t }));
+  })();
+
+  const blockerIds = card?.blockedBy ?? [];
+  const blockerRows = blockerIds.map((id) => {
+    const target = boardCards.find((c) => c.id === id);
+    return {
+      id,
+      label: target?.title ?? id.slice(0, 8),
+      done: target ? target.column === "done" : false,
+      /* an id with no card behind it is a stale relation, not a blocker */
+      exists: Boolean(target),
+    };
+  });
+  const liveBlockers = blockerRows.filter((row) => row.exists);
+  // The derived flag only arrives with the board load / a PATCH answer, so fall
+  // back to "any blocker that is not done yet" while the raw row is in hand.
+  // Unknown ids are ignored: a card that no longer exists cannot block.
+  const isBlocked =
+    card?.blocked ?? liveBlockers.some((row) => !row.done);
+
+  const repeatRule = (card?.repeat ?? "none") as RepeatRule;
+  const repeatEvery = card?.repeatInterval ?? 1;
+  const repeatWeekday = card?.repeatWeekday ?? null;
+  const showWeekday = repeatRule === "weekly" || repeatRule === "monthly-weekday";
+  const repeatLine = repeatSummary(repeatRule, repeatEvery, repeatWeekday, card?.repeatUntil);
+  const untilValue = card?.repeatUntil ? card.repeatUntil.slice(0, 10) : "";
+
   const dueUnit = card?.dueDate ? `· ${dueWeekday(card.dueDate)}` : "";
   const reminderUnit = card?.remindAt ? `· ${formatDay(card.remindAt)}` : "";
   const load = card ? (card.priority / 3).toFixed(1) : "0.0";
@@ -1121,7 +1477,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
       }}
     >
       <style>{PEEK_CSS}</style>
-      <div className="pk-pane" ref={paneRef} tabIndex={-1}>
+      <div className={`pk-pane${isBlocked ? " is-blocked" : ""}`} ref={paneRef} tabIndex={-1}>
         <div className="pk-head">
           <div className="pk-headmain">
             <div className="pk-eb">
@@ -1205,6 +1561,14 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
           <>
             <div className="pk-body">
               <div className="pk-brief">
+                {spawned && (
+                  <p className="pk-spawn" role="status">
+                    <i aria-hidden="true" />
+                    Next occurrence scheduled
+                    {spawned.dueDate ? ` · ${formatDay(spawned.dueDate)}` : ""}
+                  </p>
+                )}
+
                 <div className="pk-strip">
                   <span className={`pk-chip${card.column === "doing" ? " doing" : ""}`}>
                     <i aria-hidden="true" />
@@ -1221,6 +1585,132 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                   {card.remindAt && (
                     <span className="pk-chip ghost">Remind {clockOf(card.remindAt)}</span>
                   )}
+                  {isBlocked && (
+                    <span className="pk-chip blocked">
+                      <i aria-hidden="true" />
+                      Blocked
+                    </span>
+                  )}
+                </div>
+
+                {/* ---------- relations: tags · blockers · recurrence ---------- */}
+                <div className="pk-rel">
+                  <div className="pk-rel-row">
+                    <div className="pk-rel-k">
+                      Tags
+                      {(card.tags ?? []).length > 0 && (
+                        <span className="mut">{(card.tags ?? []).length} set</span>
+                      )}
+                    </div>
+                    <SelectSheet
+                      mode="multi"
+                      creatable
+                      clearable
+                      value={card.tags ?? []}
+                      onChange={(next) => void saveTags(next)}
+                      options={tagVocabulary}
+                      placeholder="No tags"
+                      aria-label="Tags"
+                    />
+                    {(card.tags ?? []).length > 0 && (
+                      <div className="pk-chips">
+                        {(card.tags ?? []).map((tag) => (
+                          <span key={tag} className="pk-tag">
+                            <i style={{ background: optionTone(tag) }} aria-hidden="true" />
+                            <span>{tag}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pk-rel-row">
+                    <div className="pk-rel-k">
+                      Blocked by
+                      {liveBlockers.length > 0 && (
+                        <span className="mut">{isBlocked ? "waiting" : "clear"}</span>
+                      )}
+                    </div>
+                    <SelectSheet
+                      mode="multi"
+                      clearable
+                      value={liveBlockers.map((row) => row.id)}
+                      onChange={(next) => void saveBlockedBy(next)}
+                      options={siblingCards.map((c) => ({ id: c.id, label: c.title }))}
+                      placeholder="Nothing blocks this"
+                      aria-label="Blocked by"
+                    />
+                    {liveBlockers.length > 0 && (
+                      <div className="pk-chips">
+                        {liveBlockers.map((row) => (
+                          <span
+                            key={row.id}
+                            className={`pk-tag blocker${row.done ? " ok" : ""}`}
+                          >
+                            <i aria-hidden="true" />
+                            <span>{row.label}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pk-rel-row">
+                    <div className="pk-rel-k">Repeat</div>
+                    <div className="pk-rel-line">
+                      <SelectSheet
+                        mode="single"
+                        className="ss-auto"
+                        value={repeatRule}
+                        onChange={(next) => void saveRepeatRule(next)}
+                        options={REPEAT_OPTIONS}
+                        aria-label="Repeat rule"
+                      />
+                      {showWeekday && (
+                        <SelectSheet
+                          mode="single"
+                          className="ss-auto"
+                          value={String(repeatWeekday ?? new Date().getDay())}
+                          onChange={(next) => void saveWeekday(Number(next))}
+                          options={WEEKDAY_OPTIONS}
+                          aria-label="Repeat weekday"
+                        />
+                      )}
+                    </div>
+                    {repeatRule !== "none" && (
+                      <>
+                        <div className="pk-rel-line">
+                          <label className="pk-num">
+                            Every
+                            <input
+                              type="number"
+                              min={1}
+                              max={365}
+                              inputMode="numeric"
+                              value={intervalDraft}
+                              aria-label={`Repeat every N ${REPEAT_WORD[repeatRule] ?? "unit"}s`}
+                              onChange={(e) => setIntervalDraft(e.target.value)}
+                              onBlur={(e) => void saveInterval(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                              }}
+                            />
+                            {`${REPEAT_WORD[repeatRule] ?? "unit"}${repeatEvery > 1 ? "s" : ""}`}
+                          </label>
+                          <label className="pk-num">
+                            Until
+                            <input
+                              type="date"
+                              value={untilValue}
+                              aria-label="Repeat until"
+                              onChange={(e) => void saveRepeatUntil(e.target.value)}
+                            />
+                          </label>
+                        </div>
+                        {repeatLine && <p className="pk-repeat-sum">{repeatLine}</p>}
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <p className="pk-lab">
@@ -1350,19 +1840,17 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                           aria-label="Destination URL"
                         />
                       ) : (
-                        <select
-                          className="pk-in"
+                        <SelectSheet
+                          mode="single"
                           value={linkPageId}
-                          onChange={(e) => setLinkPageId(e.target.value)}
+                          onChange={(next) => setLinkPageId(next)}
+                          options={(pages ?? []).map((p) => ({
+                            id: p.id,
+                            label: p.title || "Untitled",
+                          }))}
+                          placeholder="Choose a page…"
                           aria-label="Destination page"
-                        >
-                          <option value="">Choose a page…</option>
-                          {(pages ?? []).map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.title || "Untitled"}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       )}
                       <button type="submit" className="pk-mini">
                         Attach
@@ -1397,23 +1885,14 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                     <div className="pk-gauge" style={gaugeStyle} aria-hidden="true">
                       <b>{COLUMN_TAG[card.column]}</b>
                     </div>
-                    <div className="pk-dv">
-                      <span className="pk-dv-txt">{COLUMN_LABELS[card.column]}</span>
-                      <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M6 9l6 6 6-6" />
-                      </svg>
-                      <select
-                        className="pk-dv-sel"
-                        aria-label="Status"
+                    <div className="pk-dvwrap">
+                      <SelectSheet
+                        mode="single"
                         value={card.column}
-                        onChange={(e) => void patchCard({ column: e.target.value })}
-                      >
-                        {Object.entries(COLUMN_LABELS).map(([value, label]) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(next) => void patchCard({ column: next })}
+                        options={COLUMN_OPTIONS}
+                        aria-label="Status"
+                      />
                     </div>
                   </div>
                 </div>
@@ -1423,26 +1902,13 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                   <div className={`pk-hollow${card.priority >= 3 ? " high" : ""}`}>
                     <i style={{ width: `${(card.priority / 3) * 100}%` }} />
                   </div>
-                  <div className="pk-dv">
-                    <span className={`pk-dv-txt${card.priority === 0 ? " muted" : ""}`}>
-                      {PRIORITY_LABELS[card.priority] ?? PRIORITY_LABELS[0]}
-                    </span>
-                    <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M6 9l6 6 6-6" />
-                    </svg>
-                    <select
-                      className="pk-dv-sel"
-                      aria-label="Priority"
-                      value={card.priority}
-                      onChange={(e) => void patchCard({ priority: Number(e.target.value) })}
-                    >
-                      {PRIORITY_LABELS.map((label, i) => (
-                        <option key={label} value={i}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <SelectSheet
+                    mode="single"
+                    value={String(card.priority)}
+                    onChange={(next) => void patchCard({ priority: Number(next) })}
+                    options={PRIORITY_OPTIONS}
+                    aria-label="Priority"
+                  />
                 </div>
 
                 <div className="pk-dial">
@@ -1494,28 +1960,25 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
 
                 <div className="pk-dial">
                   <div className="pk-k">Assigned</div>
-                  <div className="pk-dv">
-                    <span className={`pk-dv-txt${unassigned ? " muted" : ""}`}>{assigneeName}</span>
-                    <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M6 9l6 6 6-6" />
-                    </svg>
-                    <select
-                      className="pk-dv-sel"
-                      aria-label="Assigned to"
-                      value={card.assignedTo ?? ""}
-                      onChange={(e) => void patchCard({ assignedTo: e.target.value || null })}
-                    >
-                      <option value="">Unassigned</option>
-                      <option value="user">Me</option>
-                      {agents
-                        .filter((a) => a.active)
-                        .map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
+                  <SelectSheet
+                    mode="multi"
+                    clearable
+                    value={assignedIds}
+                    onChange={(next) => void saveAssignees(next)}
+                    options={assigneeOptions}
+                    placeholder="Unassigned"
+                    aria-label="Assigned to"
+                  />
+                  {assignedIds.length > 0 && (
+                    <div className="pk-chips" style={{ marginTop: 6 }}>
+                      {assignedIds.map((id) => (
+                        <span key={id} className={`pk-tag${id === "user" ? " mine" : ""}`}>
+                          <i aria-hidden="true" />
+                          <span>{assigneeLabel(id)}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pk-dial">
