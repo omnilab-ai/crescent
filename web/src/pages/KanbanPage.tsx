@@ -21,6 +21,16 @@ const COLUMN_LABELS: Record<CardColumn, string> = {
   done: "Done",
 };
 
+/** mono caption under each lane title — reads as an instrument deck. */
+const COLUMN_CAPS: Record<CardColumn, string> = {
+  inbox: "untriaged · new",
+  backlog: "queued · planned",
+  doing: "active · in flight",
+  review: "awaiting sign-off",
+  done: "this week · shipped",
+};
+
+
 const MONTH_SHORT = [
   "JAN",
   "FEB",
@@ -50,6 +60,38 @@ function timeFor(iso: string): string {
   if (Number.isNaN(d.getTime())) return "";
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+
+/**
+ * Short mono ticket tag rendered in both views (board id-tag + table ID key),
+ * derived from the card uuid so a card reads the same in either presentation.
+ */
+function cardTag(id: string): string {
+  const hex = id.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  return `TSK-${hex.slice(-4) || "0000"}`;
+}
+
+/** end of the due day in local time — a task is not late until its day ends. */
+function dueEndMs(iso: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) {
+    const t = new Date(iso).getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999).getTime();
+}
+
+/** 7 sparkbar heights (percent) from 7 counts, never fully flat. */
+function barHeights(values: number[]): number[] {
+  const max = Math.max(1, ...values);
+  return values.map((v) => (v <= 0 ? 4 : Math.max(9, Math.round((v / max) * 100))));
+}
+
+/** a view's kind, reading the newer `kind` column first. */
+function viewKindOf(view: { kind?: "board" | "table"; viewType: "kanban" | "table" }): "board" | "table" {
+  if (view.kind) return view.kind;
+  return view.viewType === "table" ? "table" : "board";
+}
+
 
 /* ===========================================================================
    TAB CONFIG — filters + sorts stored on the saved view row (db-backed).
@@ -279,29 +321,48 @@ function fromLocalInput(value: string): string | null {
      .kb-col           one column: hairline header, scrolling body, add row
      .kb-card          hairline frosted card, cyan priority ramp, move row
 
-   Every colour resolves against the global --frost-* tokens, so the board can
-   never drift away from the rest of the app shell.
+   Every colour resolves against the page's own --kb-* design tokens
+   (glacier #f2f6fa, ice #0ea5e9 / #22d3ee, steel hairlines #d7e1ec), so the
+   flight bay never drifts from the B2 reference.
    =========================================================================== */
 
 const PAGE_CSS = `
 .kb-page {
-  --kb-ink: var(--frost-ink);
-  --kb-ink-2: var(--frost-ink-2);
-  --kb-ink-3: var(--frost-ink-3);
-  --kb-steel: var(--frost-steel);
-  --kb-mono: var(--frost-mono);
-  --kb-hair: var(--frost-hair);
-  --kb-hair-soft: var(--frost-hair-soft);
-  --kb-hair-strong: var(--frost-hair-strong);
-  --kb-ice: var(--frost-ice);
-  --kb-ice-bright: var(--frost-ice-bright);
-  --kb-ice-deep: var(--frost-ice-deep);
-  --kb-teal: var(--frost-teal);
-  --kb-panel: linear-gradient(180deg, rgba(248, 250, 252, 0.92) 0%, rgba(238, 242, 247, 0.88) 100%);
-  --kb-card-bg: rgba(248, 250, 252, 0.72);
+  /* design tokens — glacier #f2f6fa, white panels, ice cyan accents */
+  --kb-bg: #f2f6fa;
+  --kb-panel: #ffffff;
+  --kb-panel-2: #f7fafd;
+  --kb-panel-3: #eef3f9;
+  --kb-panel-4: #e6edf5;
+  --kb-ink: #0e1b28;
+  --kb-ink-2: #33475c;
+  --kb-ink-3: #5f748a;
+  --kb-ink-4: #8ea2b6;
+  --kb-steel: #64748b;
+  --kb-ice: #0ea5e9;
+  --kb-ice-bright: #22d3ee;
+  --kb-ice-deep: #0369a1;
+  --kb-teal: #14b8a6;
+  --kb-amber: #d97706;
+  --kb-rose: #e11d48;
+  --kb-violet: #7c3aed;
+  --kb-hair: #d7e1ec;
+  --kb-hair-soft: #e6edf5;
+  --kb-hair-strong: #c3d2e2;
+  --kb-card-bg: #ffffff;
+  --kb-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  --kb-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
   color: var(--kb-ink);
+  font-family: var(--kb-sans);
   font-size: 13px;
+  background:
+    radial-gradient(900px 520px at 12% -6%, rgba(226, 244, 255, 0.9), transparent 62%),
+    radial-gradient(760px 460px at 92% 2%, rgba(224, 247, 255, 0.6), transparent 60%),
+    linear-gradient(180deg, #fbfdff 0%, #f4f8fc 44%, #eaf1f8 100%);
 }
+
 
 /* the shell .btn / .btn-primary are frost already — inside the board they
    simply never stretch to fill their row */
@@ -315,21 +376,40 @@ const PAGE_CSS = `
 
 /* ---------- head ---------- */
 
-.fc-page .kb-head { align-items: center; }
+.fc-page .kb-head {
+  align-items: center;
+  gap: 12px;
+}
+
+.kb-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.kb-head-sub {
+  font-family: var(--kb-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--kb-ink-4);
+  white-space: nowrap;
+}
 
 .kb-board-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 11px 4px 9px;
+  padding: 4px 10px 4px 9px;
   border: 1px solid var(--kb-hair);
-  border-radius: 999px;
-  background: var(--frost-panel-2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  border-radius: 4px;
+  background: var(--kb-panel-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   font-family: var(--kb-mono);
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--kb-ink-2);
   white-space: nowrap;
@@ -343,8 +423,9 @@ const PAGE_CSS = `
   width: 6px;
   height: 6px;
   border-radius: 2px;
+  transform: rotate(45deg);
   background: var(--kb-ice);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
 
 .kb-head-right {
@@ -352,125 +433,207 @@ const PAGE_CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-/* segmented ice-gradient view toggle */
-.kb-viewtoggle {
+/* segmented kernel view kind — board | table */
+.kb-seg {
   display: inline-flex;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--kb-panel-2);
+  flex: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.kb-seg button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-right: 1px solid var(--kb-hair-soft);
+  background: transparent;
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.kb-seg button:last-child { border-right: none; }
+.kb-seg button:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-seg button[aria-pressed="true"],
+.kb-seg button[aria-pressed="true"]:hover {
+  background: var(--kb-ice-deep);
+  color: #ffffff;
+}
+.kb-seg button:disabled { cursor: default; opacity: 0.55; }
+.kb-seg .kb-seg-n { font-size: 9px; opacity: 0.72; font-variant-numeric: tabular-nums; }
+
+/* ---------- command ribbon ---------- */
+
+.kb-ribbon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #ffffff 0%, #f7fafd 100%);
+  box-shadow: 0 1px 2px rgba(15, 32, 52, 0.05),
+    0 24px 44px -40px rgba(14, 42, 70, 0.6);
+}
+.kb-ribbon::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 10px 0 0 10px;
+  background: linear-gradient(180deg, var(--kb-ice-bright), var(--kb-ice), transparent);
+}
+
+.kb-route {
+  flex: none;
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  background: var(--kb-ice-deep);
+  border-radius: 4px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+/* view tabs — never clipped, so the ⋯ menu can escape */
+.kb-tabs {
+  display: inline-flex;
+  align-items: center;
   gap: 1px;
   padding: 1px;
   border: 1px solid var(--kb-hair-strong);
-  border-radius: 10px;
-  background: var(--kb-hair-soft);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
-  backdrop-filter: blur(10px) saturate(118%);
-  -webkit-backdrop-filter: blur(10px) saturate(118%);
+  border-radius: 6px;
+  background: var(--kb-panel-2);
+  flex-wrap: nowrap;
+  min-width: 0;
 }
-.kb-viewtoggle button {
+.kb-tab-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.kb-tab {
   appearance: none;
-  border: none;
-  background: var(--frost-panel-2);
-  color: var(--kb-ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   min-height: 30px;
-  padding: 0 15px;
-  border-radius: 8px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--kb-ink-3);
   font-family: var(--kb-mono);
   font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
-}
-.kb-viewtoggle button:hover {
-  background: var(--frost-ice-wash);
-  color: var(--kb-ice-deep);
-}
-.kb-viewtoggle button[aria-pressed="true"] {
-  background: linear-gradient(180deg, var(--kb-ice) 0%, #0284c7 100%);
-  color: #ffffff;
-  box-shadow: var(--frost-glow);
-}
-.kb-viewtoggle button:focus-visible { outline: 2px solid var(--kb-ice); outline-offset: -2px; }
-.kb-view-glyph { margin-right: 6px; opacity: 0.7; }
-/* mono summary chip of the active tab's filter+sort config */
-.kb-tab-summary {
-  display: inline-block;
-  margin-left: 8px;
-  padding: 1px 7px;
-  border: 1px solid rgba(255, 255, 255, 0.46);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  font: inherit;
-  font-size: 8.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: currentColor;
-  max-width: 200px;
+  white-space: nowrap;
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: 1px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
 }
-.kb-open { background: var(--frost-ice-wash); color: var(--kb-ice-deep); }
-
-.kb-icon-btn {
-  appearance: none;
+.kb-tab:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-tab[aria-pressed="true"],
+.kb-tab[aria-pressed="true"]:hover {
+  background: var(--kb-ice-deep);
+  color: #ffffff;
+}
+.kb-tab .n {
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+.kb-tab-glyph {
   flex: none;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 9px;
-  background: var(--frost-panel-2);
-  color: var(--kb-ink-2);
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.8;
+  box-shadow: 5px 0 0 currentColor, 0 5px 0 currentColor, 5px 5px 0 currentColor;
+}
+.kb-tab-glyph--table {
+  width: 9px;
+  height: 2px;
+  border-radius: 1px;
+  box-shadow: 0 4px 0 currentColor, 0 8px 0 currentColor;
+  margin-top: -3px;
+}
+.kb-tab-more {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  margin: 0 3px 0 1px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: rgba(3, 105, 161, 0.1);
+  color: var(--kb-ice-deep);
   font-family: var(--kb-mono);
-  font-size: 15px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
-.kb-icon-btn:hover {
-  background: var(--frost-ice-wash);
-  border-color: rgba(14, 165, 233, 0.34);
-  color: var(--kb-ice-deep);
-}
+.kb-tab-more:hover,
+.kb-tab-more[aria-expanded="true"] { background: rgba(3, 105, 161, 0.2); }
 
-.kb-add-view-wrap {
-  position: relative;
-  flex: none;
-}
-.kb-add-view-menu {
+/* glass menus: view actions + add-view + add split */
+.kb-menu {
   position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 60;
+  top: calc(100% + 7px);
+  left: 0;
+  z-index: 70;
+  min-width: 190px;
+  padding: 5px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(244, 249, 253, 0.94) 100%);
+  box-shadow: 0 18px 40px -22px rgba(14, 42, 70, 0.5), 0 2px 6px rgba(15, 32, 52, 0.06);
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 156px;
-  padding: 5px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 11px;
-  background: linear-gradient(180deg, rgba(250, 252, 254, 0.96) 0%, rgba(239, 243, 247, 0.92) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), var(--frost-shadow);
-  backdrop-filter: blur(18px) saturate(120%);
-  -webkit-backdrop-filter: blur(18px) saturate(120%);
 }
-.kb-add-view-menu button {
+.kb-menu button {
   appearance: none;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
   padding: 8px 10px;
   border: none;
-  border-radius: 7px;
+  border-radius: 5px;
   background: transparent;
   color: var(--kb-ink-2);
   font-family: var(--kb-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -478,17 +641,268 @@ const PAGE_CSS = `
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
-.kb-add-view-menu button:hover,
-.kb-add-view-menu button:focus-visible {
-  background: var(--frost-ice-wash);
-  color: var(--kb-ice-deep);
+.kb-menu button::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--kb-ice);
 }
-.kb-add-view-menu-glyph {
-  font-size: 12px;
-  opacity: 0.72;
+.kb-menu button.kb-menu-teal::before { background: var(--kb-teal); }
+.kb-menu button.kb-menu-amber::before { background: var(--kb-amber); }
+.kb-menu button:hover,
+.kb-menu button:focus-visible { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-menu-note {
+  padding: 3px 10px 4px;
+  font-family: var(--kb-mono);
+  font-size: 8px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--kb-ink-4);
 }
 
-/* ---------- action row ---------- */
+/* summary chips */
+.kb-sums { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.kb-sum {
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  color: var(--kb-ink-2);
+  border: 1px solid var(--kb-hair);
+  border-radius: 4px;
+  padding: 3px 8px;
+  background: var(--kb-panel-2);
+  white-space: nowrap;
+}
+.kb-sum b { color: var(--kb-ice-deep); font-weight: 600; }
+.kb-sum.kb-sum--warn b { color: #be123c; }
+
+/* tools */
+.kb-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  flex-wrap: wrap;
+}
+.kb-tbtn {
+  appearance: none;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 6px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-3);
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.kb-tbtn svg { width: 14px; height: 14px; }
+.kb-tbtn:hover,
+.kb-tbtn.kb-open {
+  border-color: var(--kb-ice);
+  color: var(--kb-ice-deep);
+  background: #f0faff;
+}
+.kb-tbtn--wide {
+  width: auto;
+  padding: 0 10px;
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.kb-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 6px;
+  background: var(--kb-panel-2);
+  min-width: 168px;
+}
+.kb-search:focus-within { border-color: var(--kb-ice); background: #ffffff; }
+.kb-search svg { width: 12px; height: 12px; color: var(--kb-ink-4); flex: none; }
+.kb-search input {
+  border: none;
+  outline: none;
+  background: transparent;
+  width: 100%;
+  min-width: 0;
+  font-family: var(--kb-mono);
+  font-size: 10.5px;
+  color: var(--kb-ink-2);
+}
+.kb-search input::placeholder { color: var(--kb-ink-4); }
+.kb-search .kb-kbd {
+  font-family: var(--kb-mono);
+  font-size: 8.5px;
+  color: var(--kb-ink-4);
+  border: 1px solid var(--kb-hair-soft);
+  border-radius: 3px;
+  padding: 0 4px;
+  background: var(--kb-panel);
+}
+
+/* add split button */
+.kb-split-wrap { position: relative; flex: none; }
+.kb-split {
+  display: inline-flex;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 6px 14px -10px rgba(2, 132, 199, 0.95);
+}
+.kb-split-main,
+.kb-split-more {
+  appearance: none;
+  border: none;
+  background: linear-gradient(180deg, var(--kb-ice) 0%, #0284c7 100%);
+  color: #ffffff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--kb-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.kb-split-main { min-height: 30px; padding: 0 12px; gap: 6px; }
+.kb-split-more {
+  width: 25px;
+  justify-content: center;
+  border-left: 1px solid rgba(255, 255, 255, 0.3);
+  background: #0284c7;
+}
+.kb-split-more::after {
+  content: "";
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 4px solid #ffffff;
+}
+.kb-split-main:hover,
+.kb-split-more:hover { background: #0369a1; }
+.kb-split-more[aria-expanded="true"] { background: #0369a1; }
+.kb-menu-prev {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 7px);
+  z-index: 70;
+  min-width: 168px;
+  padding: 5px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(244, 249, 253, 0.94) 100%);
+  box-shadow: 0 18px 40px -22px rgba(14, 42, 70, 0.5), 0 2px 6px rgba(15, 32, 52, 0.06);
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kb-menu-prev button {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--kb-ink-2);
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-menu-prev button::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--kb-ice);
+}
+.kb-menu-prev button.kb-mk-table::before { background: var(--kb-teal); }
+.kb-menu-prev button:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
+
+/* ---------- stat strip (meta ticker) ---------- */
+
+.kb-ticker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--kb-hair);
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 32, 52, 0.04);
+}
+.kb-tick {
+  position: relative;
+  background: var(--kb-panel);
+  padding: 9px 14px 10px;
+  min-width: 0;
+}
+.kb-tick::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(180deg, var(--kb-ice-bright), transparent);
+}
+.kb-tick--due::after { background: linear-gradient(180deg, var(--kb-amber), transparent); }
+.kb-tick--over::after { background: linear-gradient(180deg, var(--kb-rose), transparent); }
+.kb-tick-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.kb-tick-k {
+  font-family: var(--kb-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--kb-ink-4);
+  white-space: nowrap;
+}
+.kb-tick-v {
+  font-family: var(--kb-mono);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--kb-ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.kb-tick-d {
+  margin-left: auto;
+  font-family: var(--kb-mono);
+  font-size: 8.5px;
+  color: var(--kb-ink-4);
+  white-space: nowrap;
+}
+.kb-spark { display: flex; align-items: flex-end; gap: 2px; height: 15px; margin-top: 7px; }
+.kb-spark i {
+  flex: 1 1 0;
+  min-height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--kb-ice-bright), rgba(34, 211, 238, 0.12));
+}
+.kb-tick--due .kb-spark i { background: linear-gradient(180deg, #fbbf24, rgba(251, 191, 36, 0.12)); }
+.kb-tick--over .kb-spark i { background: linear-gradient(180deg, var(--kb-rose), rgba(225, 29, 72, 0.1)); }
+
+/* ---------- action row (legacy spacer kept for layout swaps) ---------- */
 
 .kb-actions {
   display: flex;
@@ -499,7 +913,7 @@ const PAGE_CSS = `
 .kb-actions .spacer { flex: 1 1 auto; }
 .kb-stat {
   font-family: var(--kb-mono);
-  font-size: 10.5px;
+  font-size: 9.5px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--kb-ink-3);
@@ -511,7 +925,7 @@ const PAGE_CSS = `
 .fc-page .kb-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-height: 0;
 }
 .kb-body .error-text { margin: 0; }
@@ -524,15 +938,55 @@ const PAGE_CSS = `
   color: var(--kb-ink-3);
 }
 
+/* ---------- flight bay: faint orbital arcs behind floating lanes ---------- */
+
+.kb-bay { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.kb-arcs {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 46px;
+  width: 100%;
+  height: 300px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.5;
+}
+.kb-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 10px;
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--kb-ink-3);
+  position: relative;
+  z-index: 1;
+}
+.kb-note .kb-note-tick {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--kb-ice);
+  flex: none;
+}
+.kb-note .kb-note-rule { flex: 1; height: 1px; background: linear-gradient(90deg, var(--kb-hair-strong), transparent); }
+
 /* ---------- board ---------- */
 
 .kb-board {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: stretch;
-  gap: 14px;
+  gap: 16px;
   flex: 1 1 auto;
-  min-height: 0;
-  max-height: min(74vh, 820px);
+  min-height: 430px;
+  max-height: min(72vh, 800px);
   overflow-x: auto;
   overflow-y: hidden;
   padding: 2px 2px 6px;
@@ -546,92 +1000,121 @@ const PAGE_CSS = `
   border-radius: 999px;
 }
 
-/* ---------- column ---------- */
+/* ---------- lane ---------- */
 
 .kb-col {
+  position: relative;
   flex: 1 1 216px;
   min-width: 216px;
   max-width: 340px;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border: 1px solid var(--kb-hair);
-  border-radius: 14px;
-  background: var(--kb-panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
-  backdrop-filter: blur(14px) saturate(118%);
-  -webkit-backdrop-filter: blur(14px) saturate(118%);
-  overflow: hidden;
+  border: 1px solid rgba(163, 190, 215, 0.55);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 2px 4px rgba(15, 32, 52, 0.05),
+    0 26px 50px -30px rgba(14, 42, 70, 0.42);
+  backdrop-filter: blur(8px) saturate(112%);
+  -webkit-backdrop-filter: blur(8px) saturate(112%);
   transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
+/* ice connector stub between lanes */
+.kb-col::after {
+  content: "";
+  position: absolute;
+  top: 27px;
+  right: -16px;
+  width: 16px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.8), rgba(14, 165, 233, 0.22));
+  z-index: 3;
+  pointer-events: none;
+}
+.kb-col:last-of-type::after { display: none; }
 .kb-col.kb-col--drop {
-  border-color: rgba(14, 165, 233, 0.5);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    rgba(14, 165, 233, 0.16) 0 0 0 3px,
-    var(--frost-shadow);
+  border-color: rgba(14, 165, 233, 0.55);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14),
+    0 26px 50px -30px rgba(14, 42, 70, 0.42);
 }
 
 .kb-col-head {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding: 11px 12px;
-  border-bottom: 1px solid var(--kb-hair-soft);
-  background: var(--frost-panel-3);
+  border-bottom: 1px solid rgba(163, 190, 215, 0.35);
 }
 .kb-col-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+  transform: rotate(45deg);
   background: var(--kb-ice);
 }
-.kb-col-dot.kb-col-dot--inbox { background: var(--kb-ice-bright); }
-.kb-col-dot.kb-col-dot--backlog { background: #38bdf8; }
-.kb-col-dot.kb-col-dot--doing { background: var(--kb-ice); }
-.kb-col-dot.kb-col-dot--review { background: var(--kb-ice-deep); }
+.kb-col-dot.kb-col-dot--inbox { background: var(--kb-steel); }
+.kb-col-dot.kb-col-dot--backlog { background: var(--kb-ice); }
+.kb-col-dot.kb-col-dot--doing { background: var(--kb-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.16); }
+.kb-col-dot.kb-col-dot--review { background: var(--kb-violet); }
 .kb-col-dot.kb-col-dot--done { background: var(--kb-teal); }
+
+.kb-col-headtext { min-width: 0; }
 .kb-col-title {
   margin: 0;
-  font-size: 12px;
+  font-family: var(--kb-mono);
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.15em;
   text-transform: uppercase;
-  color: var(--kb-steel);
+  color: var(--kb-ink-2);
   white-space: nowrap;
+}
+.kb-col-cap {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--kb-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--kb-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kb-col-count {
   margin-left: auto;
   flex: none;
-  padding: 1px 8px;
+  padding: 1px 7px;
   border: 1px solid var(--kb-hair);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
+  border-radius: 4px;
+  background: var(--kb-panel);
   font-family: var(--kb-mono);
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
-  color: var(--kb-ink-2);
+  color: var(--kb-ink-3);
 }
 .kb-col-add {
   appearance: none;
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
   font-family: var(--kb-mono);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 .kb-col-add:hover {
-  background: var(--frost-ice-wash);
+  background: #eaf6fd;
   border-color: rgba(14, 165, 233, 0.3);
   color: var(--kb-ice-deep);
 }
@@ -643,151 +1126,181 @@ const PAGE_CSS = `
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   padding: 10px;
   scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.14) transparent;
+  scrollbar-color: rgba(15, 23, 42, 0.12) transparent;
 }
 .kb-col-body::-webkit-scrollbar { width: 6px; }
 .kb-col-body::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.14);
+  background: rgba(15, 23, 42, 0.12);
   border-radius: 999px;
 }
 
 .kb-col-empty {
   flex: 0 0 auto;
   border: 1px dashed var(--kb-hair);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 16px 10px;
   text-align: center;
   font-family: var(--kb-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
 }
 
-.kb-col-foot {
-  flex: none;
-  padding: 0 10px 10px;
-}
+.kb-col-foot { flex: none; padding: 0 10px 10px; }
 .kb-add-card {
   appearance: none;
   width: 100%;
-  min-height: 34px;
+  min-height: 32px;
   border: 1px dashed var(--kb-hair-strong);
-  border-radius: 10px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
   font-family: var(--kb-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   cursor: pointer;
   transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 .kb-add-card:hover {
-  border-color: rgba(14, 165, 233, 0.5);
+  border-color: rgba(14, 165, 233, 0.55);
   color: var(--kb-ice-deep);
-  background: var(--frost-ice-wash);
+  background: #f4fbff;
 }
 
 /* ---------- cards ---------- */
 
 .kb-card {
+  position: relative;
   flex: 0 0 auto;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 10px;
-  background: var(--kb-card-bg);
-  backdrop-filter: blur(8px) saturate(115%);
-  -webkit-backdrop-filter: blur(8px) saturate(115%);
-  padding: 11px 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+  padding: 10px 11px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--kb-panel);
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(15, 32, 52, 0.04);
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease,
-    background 0.16s ease;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .kb-card:hover {
-  transform: translateY(-1px);
-  border-color: rgba(14, 165, 233, 0.32);
-  background: rgba(252, 253, 255, 0.88);
-  box-shadow: var(--frost-shadow);
+  transform: translateY(-2px);
+  border-color: rgba(14, 165, 233, 0.34);
+  box-shadow: 0 4px 8px rgba(15, 32, 52, 0.08),
+    0 24px 40px -26px rgba(14, 42, 70, 0.5);
 }
-.kb-card.is-dragging { opacity: 0.45; }
+.kb-card.is-dragging { opacity: 0.45; transform: none; }
 
 .kb-card-top {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+  max-width: 100%;
 }
 .kb-card-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.34;
   color: var(--kb-ink);
+  overflow-wrap: anywhere;
 }
 .kb-card-desc {
   margin: 0;
-  font-size: 11.5px;
-  line-height: 1.55;
-  color: var(--kb-ink-2);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--kb-ink-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
-.kb-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.kb-card-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+
+.kb-id-tag {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--kb-mono);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--kb-ink-4);
+  border: 1px solid var(--kb-hair-soft);
+  border-radius: 3px;
+  padding: 1px 5px;
+  background: var(--kb-panel-2);
+  white-space: nowrap;
 }
 
-/* chips: hairline pills — cyan for fields, teal for agents, steel for dates */
+/* chips — mono small caps, hairline tints from the design palette */
 .kb-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   max-width: 100%;
-  padding: 2px 9px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.7);
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: var(--kb-panel-4);
   font-family: var(--kb-mono);
-  font-size: 9.5px;
+  font-size: 8.5px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--kb-ink-2);
+  color: var(--kb-ink-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.kb-chip--due { font-variant-numeric: tabular-nums; }
-.kb-chip--agent {
-  border-color: rgba(20, 184, 166, 0.34);
-  background: var(--frost-teal-wash);
-  color: #0f766e;
+.kb-chip--due {
+  background: #fff8eb;
+  color: #b45309;
+  border-color: #fde68a;
+  font-variant-numeric: tabular-nums;
+}
+.kb-chip--due.is-soon {
+  background: #fff1f3;
+  color: #be123c;
+  border-color: #fecdd3;
+}
+.kb-chip--remind {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border-color: #ddd6fe;
+  letter-spacing: 0.12em;
+}
+.kb-chip--assigned {
+  background: #eaf6fd;
+  color: #0369a1;
+  border-color: #bae6fd;
 }
 .kb-chip--field {
-  border-color: rgba(14, 165, 233, 0.26);
-  background: var(--frost-ice-wash);
-  color: var(--kb-ice-deep);
+  background: #eef2f7;
+  color: #475569;
+  border-color: #dbe3ec;
 }
-/* priority ramp — steel, ice, deep ice */
-.kb-chip--p1 { border-color: var(--kb-hair-strong); color: var(--kb-ink-2); }
-.kb-chip--p2 {
-  border-color: rgba(14, 165, 233, 0.38);
-  background: var(--frost-ice-wash);
-  color: var(--kb-ice-deep);
+/* priority ramp: steel · amber · rose, marked with a dot */
+.kb-chip--p1 { background: #eef2f7; color: #475569; border-color: #dbe3ec; }
+.kb-chip--p2 { background: #fff8eb; color: #b45309; border-color: #fde68a; }
+.kb-chip--p3 { background: #fff1f3; color: #be123c; border-color: #fecdd3; }
+.kb-chip--p1::before,
+.kb-chip--p2::before,
+.kb-chip--p3::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--kb-steel);
 }
-.kb-chip--p3 {
-  border-color: transparent;
-  background: linear-gradient(180deg, var(--kb-ice) 0%, #0284c7 100%);
-  color: #ffffff;
-  box-shadow: var(--frost-glow);
-}
+.kb-chip--p2::before { background: var(--kb-amber); }
+.kb-chip--p3::before { background: var(--kb-rose); }
 
 /* ---------- move row ---------- */
 
@@ -795,87 +1308,136 @@ const PAGE_CSS = `
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   border-top: 1px solid var(--kb-hair-soft);
-  padding-top: 9px;
+  padding-top: 7px;
 }
 .kb-move-label {
   font-family: var(--kb-mono);
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
 }
 .kb-move-btn {
   appearance: none;
-  padding: 2px 9px;
+  padding: 2px 8px;
   border: 1px solid var(--kb-hair);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.6);
-  color: var(--kb-ink-2);
+  border-radius: 4px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-3);
   font-family: var(--kb-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   letter-spacing: 0.04em;
   cursor: pointer;
   transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 .kb-move-btn:hover {
-  border-color: rgba(14, 165, 233, 0.4);
-  background: var(--frost-ice-wash);
+  border-color: rgba(14, 165, 233, 0.45);
+  background: #f0faff;
   color: var(--kb-ice-deep);
 }
 
-/* ---------- table view ---------- */
+/* ---------- table view: console sheet ---------- */
 
-.kb-table-panel {
+.kb-sheet {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  max-height: min(72vh, 800px);
+  flex: 1 1 auto;
+  border: 1px solid var(--kb-hair);
+  border-radius: 10px;
+  background: var(--kb-panel);
+  box-shadow: 0 2px 4px rgba(15, 32, 52, 0.05),
+    0 30px 56px -34px rgba(14, 42, 70, 0.45);
+  overflow: hidden;
+}
+.kb-sheet-hd {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--kb-hair-soft);
+  background: linear-gradient(90deg, #e8f6fd, #ffffff);
+}
+.kb-sheet-hd h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--kb-ink-2);
+}
+.kb-sheet-hd .kb-hint {
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  color: var(--kb-ink-4);
+  white-space: nowrap;
+}
+.kb-sheet-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: min(74vh, 820px);
   overflow: auto;
-  border: 1px solid var(--kb-hair);
-  border-radius: 14px;
-  background: var(--kb-panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
-  backdrop-filter: blur(14px) saturate(118%);
-  -webkit-backdrop-filter: blur(14px) saturate(118%);
   scrollbar-width: thin;
   scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
 }
 .kb-table {
   width: 100%;
-  border-collapse: collapse;
+  min-width: 940px;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12.5px;
 }
 .kb-table th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   text-align: left;
-  padding: 10px 12px;
-  background: var(--frost-panel-3);
+  padding: 9px 12px;
+  background: var(--kb-panel-3);
   border-bottom: 1px solid var(--kb-hair);
   font-family: var(--kb-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
   white-space: nowrap;
 }
+.kb-etch { color: var(--kb-hair-strong); padding: 0 4px; font-weight: 400; }
 .kb-table td {
   padding: 6px 12px;
   border-bottom: 1px solid var(--kb-hair-soft);
   vertical-align: middle;
-  color: var(--kb-ink-2);
+  background: var(--kb-panel);
+  color: var(--kb-ink);
+  transition: background 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
 }
-.kb-table tbody tr:hover td { background: rgba(255, 255, 255, 0.55); }
+/* row-hover lift */
+.kb-table tbody tr:hover td { background: #f0f8fe; transform: translateY(-1px); }
+.kb-table tbody tr:hover td:first-child { box-shadow: inset 2px 0 0 var(--kb-ice); }
 .kb-table tbody tr:last-child td { border-bottom: none; }
+.kb-table td.kb-rowid {
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--kb-ink-3);
+  white-space: nowrap;
+  letter-spacing: 0.04em;
+}
 .kb-table :is(.cell-input, .cell-field input, .cell-field select) {
   min-height: 30px;
   padding: 5px 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   font-family: inherit;
   font-size: 12.5px;
@@ -884,12 +1446,12 @@ const PAGE_CSS = `
 }
 .kb-table :is(.cell-input, .cell-field input, .cell-field select):hover {
   border-color: var(--kb-hair);
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--kb-panel);
 }
 .kb-table :is(.cell-input, .cell-field input, .cell-field select):focus {
   outline: none;
   border-color: rgba(14, 165, 233, 0.5);
-  background: var(--frost-panel-flat);
+  background: #ffffff;
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
 .kb-table .cell-field { min-width: 132px; }
@@ -898,12 +1460,28 @@ const PAGE_CSS = `
   margin: 0;
   padding: 18px;
   font-family: var(--kb-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
   text-align: center;
 }
+.kb-sheet-ft {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 16px;
+  border-top: 1px solid var(--kb-hair-soft);
+  background: var(--kb-panel-2);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--kb-ink-4);
+}
+.kb-sheet-ft .kb-ft-rows { margin-left: auto; color: var(--kb-ink-3); }
+
 
 /* ---------- modal forms ---------- */
 
@@ -928,7 +1506,7 @@ const PAGE_CSS = `
   min-height: 26px;
   border: 1px solid var(--kb-hair);
   border-radius: 999px;
-  background: var(--frost-panel-2);
+  background: var(--kb-panel-2);
   color: var(--kb-ink-2);
   font-family: var(--kb-mono);
   font-size: 9.5px;
@@ -940,14 +1518,14 @@ const PAGE_CSS = `
 }
 .kb-page .field-chips .chip:hover {
   border-color: rgba(14, 165, 233, 0.42);
-  background: var(--frost-ice-wash);
+  background: #eaf6fd;
   color: var(--kb-ice-deep);
 }
 .kb-page .field-chips .chip.chip-multi-active {
   border-color: transparent;
   background: linear-gradient(180deg, var(--kb-ice) 0%, #0284c7 100%);
   color: #ffffff;
-  box-shadow: var(--frost-glow);
+  box-shadow: 0 6px 16px -10px rgba(2, 132, 199, 0.9);
 }
 
 /* field manager rows live inside the modal — keep them off the legacy chip */
@@ -957,7 +1535,7 @@ const PAGE_CSS = `
   padding: 2px 9px;
   border: 1px solid rgba(14, 165, 233, 0.26);
   border-radius: 999px;
-  background: var(--frost-ice-wash);
+  background: #eaf6fd;
   color: var(--kb-ice-deep);
   font-family: var(--kb-mono);
   font-size: 9.5px;
@@ -976,18 +1554,18 @@ const PAGE_CSS = `
 }
 .kb-page .field-manager-row {
   border-color: var(--kb-hair);
-  background: var(--frost-panel-flat);
+  background: var(--kb-panel);
 }
 .kb-page .field-manager-add {
   border-style: solid;
   border-color: var(--kb-hair);
-  background: var(--frost-panel-2);
+  background: var(--kb-panel-2);
   color: inherit;
   cursor: default;
 }
 .kb-page .field-manager-add:hover {
   border-color: var(--kb-hair);
-  background: var(--frost-panel-2);
+  background: var(--kb-panel-2);
   color: inherit;
 }
 
@@ -999,7 +1577,7 @@ const PAGE_CSS = `
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--frost-ink-2);
+  color: var(--kb-ink-2);
 }
 
 .kb-mutators {
@@ -1016,7 +1594,7 @@ const PAGE_CSS = `
   padding: 4px 11px;
   border: 1px solid rgba(14, 165, 233, 0.26);
   border-radius: 999px;
-  background: var(--frost-ice-wash);
+  background: #eaf6fd;
   font-family: var(--kb-mono);
   font-size: 9.5px;
   font-weight: 600;
@@ -1038,7 +1616,7 @@ const PAGE_CSS = `
   border: 1px solid var(--kb-hair);
   border-radius: 12px;
   background: linear-gradient(180deg, rgba(250, 252, 254, 0.96) 0%, rgba(239, 243, 247, 0.92) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), var(--frost-shadow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 1px 2px rgba(15, 32, 52, 0.05), 0 18px 40px -30px rgba(14, 42, 70, 0.4);
   backdrop-filter: blur(18px) saturate(120%);
   -webkit-backdrop-filter: blur(18px) saturate(120%);
   display: flex;
@@ -1061,7 +1639,7 @@ const PAGE_CSS = `
   appearance: none;
   border: 1px solid var(--kb-hair);
   border-radius: 7px;
-  background: var(--frost-panel-2);
+  background: var(--kb-panel-2);
   color: var(--kb-ink-3);
   font-family: var(--kb-mono);
   font-size: 10px;
@@ -1072,7 +1650,7 @@ const PAGE_CSS = `
 .kb-popover-close:hover {
   border-color: rgba(14, 165, 233, 0.4);
   color: var(--kb-ice-deep);
-  background: var(--frost-ice-wash);
+  background: #eaf6fd;
 }
 .kb-rule-row {
   display: flex;
@@ -1086,7 +1664,7 @@ const PAGE_CSS = `
   padding: 5px 8px;
   border: 1px solid var(--kb-hair);
   border-radius: 8px;
-  background: var(--frost-panel-flat);
+  background: var(--kb-panel);
   color: var(--kb-ink);
   font-family: inherit;
   font-size: 12px;
@@ -1144,7 +1722,7 @@ const PAGE_CSS = `
 .kb-preset-btn:hover {
   border-color: rgba(14, 165, 233, 0.4);
   color: var(--kb-ice-deep);
-  background: var(--frost-ice-wash);
+  background: #eaf6fd;
 }
 .kb-and-note {
   font-family: var(--kb-mono);
@@ -1154,24 +1732,61 @@ const PAGE_CSS = `
   color: var(--kb-ink-3);
 }
 
-/* remind + assigned chips on cards */
-.kb-chip--remind {
-  border-color: rgba(14, 165, 233, 0.36);
-  background: var(--frost-ice-wash);
-  color: var(--kb-ice-deep);
-  letter-spacing: 0.14em;
-}
-.kb-chip--assigned {
-  border-color: var(--kb-hair-strong);
-  background: var(--frost-panel-2);
-  color: var(--kb-ink-2);
-}
 
 /* ---------- narrow screens ---------- */
 
+/* narrow desktop / small laptop: drop the route chip so the ribbon stays one line */
+@media (max-width: 1320px) {
+  .kb-route { display: none; }
+  .kb-search { min-width: 132px; max-width: 168px; }
+  .kb-mutators .kb-sum { display: none; }
+  /* the stat strip directly below carries the same numbers */
+  .kb-sums { display: none; }
+}
+
+@media (max-width: 1080px) {
+  .kb-search { min-width: 108px; max-width: 130px; }
+}
+
+@media (max-width: 900px) {
+  .kb-search { min-width: 0; flex: 1 1 140px; order: 9; max-width: none; }
+  .kb-tools { flex: 1 1 100%; margin-left: 0; }
+  .kb-sums { display: none; }
+  /* wrap instead of scrolling: a scroll container would clip the view menu */
+  .kb-tabs { flex: 1 1 100%; flex-wrap: wrap; }
+}
+
 @media (max-width: 760px) {
+  .fc-page.kb-page { padding: 16px 14px 22px; gap: 12px; }
+  .kb-head { gap: 8px; }
   .kb-head-right { margin-left: 0; width: 100%; }
-  .kb-actions .btn { flex: 1 1 auto; }
+  .kb-seg { width: 100%; }
+  .kb-seg button { flex: 1 1 50%; justify-content: center; }
+  .kb-ribbon { padding: 8px 9px; gap: 8px; }
+  .kb-sums { display: none; }
+  .kb-search { order: 9; }
+  .kb-ticker { grid-template-columns: 1fr 1fr; }
+  .kb-tick:first-child { grid-column: 1 / -1; }
+  .kb-arcs { display: none; }
+  .kb-board {
+    display: flex;
+    flex-wrap: nowrap;
+    grid-template-columns: none;
+    gap: 12px;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 10px;
+  }
+  .kb-col {
+    flex: 0 0 84vw;
+    width: 84vw;
+    min-width: 84vw;
+    max-width: 84vw;
+    scroll-snap-align: start;
+  }
+  .kb-col::after { display: none; }
+  .kb-sheet-hd .kb-hint { display: none; }
+  .kb-sheet-ft .kb-ft-views { display: none; }
 }
 `;
 
@@ -1189,6 +1804,8 @@ type BoardView = {
   id: string;
   name: string;
   viewType: "kanban" | "table";
+  /** newer presentation column: a table view is also a board view converted. */
+  kind?: "board" | "table";
   config?: Record<string, unknown>;
   position?: number;
 };
@@ -1482,7 +2099,8 @@ export function KanbanPage() {
     () => views.find((v) => v.id === activeViewId) ?? null,
     [views, activeViewId]
   );
-  const tableMode = activeView?.viewType === "table";
+  const activeKind = activeView ? viewKindOf(activeView) : "board";
+  const tableMode = activeKind === "table";
 
   /* ---------- view config (filters + sorts, db-backed on the view row) ---------- */
 
@@ -1492,17 +2110,40 @@ export function KanbanPage() {
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
 
+  /* view-actions (⋯) menu, add split-button menu, search and kind confirm */
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const viewMenuRef = useRef<HTMLSpanElement | null>(null);
+  const [addCardMenuOpen, setAddCardMenuOpen] = useState(false);
+  const addCardMenuRef = useRef<HTMLDivElement | null>(null);
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const [kindConfirm, setKindConfirm] = useState<{
+    viewId: string;
+    viewName: string;
+    from: "board" | "table";
+    to: "board" | "table";
+  } | null>(null);
+  const [kindSaving, setKindSaving] = useState(false);
+
   useEffect(() => {
-    if (!addViewMenuOpen) return;
+    if (!addViewMenuOpen && !viewMenuOpen && !addCardMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAddViewMenuOpen(false);
+      if (e.key === "Escape") {
+        setAddViewMenuOpen(false);
+        setViewMenuOpen(false);
+        setAddCardMenuOpen(false);
+      }
     };
     const onDown = (e: MouseEvent) => {
-      if (
-        addViewMenuRef.current &&
-        !addViewMenuRef.current.contains(e.target as Node)
-      ) {
+      const target = e.target as Node;
+      if (addViewMenuRef.current && !addViewMenuRef.current.contains(target)) {
         setAddViewMenuOpen(false);
+      }
+      if (viewMenuRef.current && !viewMenuRef.current.contains(target)) {
+        setViewMenuOpen(false);
+      }
+      if (addCardMenuRef.current && !addCardMenuRef.current.contains(target)) {
+        setAddCardMenuOpen(false);
       }
     };
     document.addEventListener("keydown", onKey);
@@ -1511,7 +2152,24 @@ export function KanbanPage() {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [addViewMenuOpen]);
+  }, [addViewMenuOpen, viewMenuOpen, addCardMenuOpen]);
+
+  /* "/" focuses the ribbon search, the way the console reads */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
 
   const viewConfig = useMemo<ViewConfigBag>(() => {
     const cfg = activeView?.config as ViewConfigBag | undefined;
@@ -1549,15 +2207,111 @@ export function KanbanPage() {
     [agents]
   );
 
-  const visibleCards = useMemo(
-    () =>
-      applySorts(
-        applyFilters(cards, viewConfig.filters ?? [], filtAttrs),
-        viewConfig.sorts ?? [],
-        filtAttrs
-      ),
-    [cards, viewConfig, filtAttrs]
-  );
+  /* free-text search: title, description, assignee — narrows both views alike */
+  const searchTerm = search.trim().toLowerCase();
+  const visibleCards = useMemo(() => {
+    const filtered = applyFilters(cards, viewConfig.filters ?? [], filtAttrs);
+    const searched = searchTerm
+      ? filtered.filter((card) => {
+          const hay = [
+            card.title,
+            card.description ?? "",
+            assignedName(card.assignedTo),
+            cardTag(card.id),
+          ]
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(searchTerm);
+        })
+      : filtered;
+    return applySorts(searched, viewConfig.sorts ?? [], filtAttrs);
+  }, [cards, viewConfig, filtAttrs, searchTerm, assignedName]);
+
+  /** card count per saved view tab (each view keeps its own filters). */
+  const viewCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const view of views) {
+      const cfg = (view.config as ViewConfigBag | undefined) ?? {};
+      map.set(view.id, applyFilters(cards, cfg.filters ?? [], filtAttrs).length);
+    }
+    return map;
+  }, [views, cards, filtAttrs]);
+
+  /* ---------- stat strip (meta ticker): open · due 48h · overdue ---------- */
+
+  const stats = useMemo(() => {
+    const now = Date.now();
+    const day = 86_400_000;
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayMs = startOfToday.getTime();
+
+    const openCards = visibleCards.filter((c) => c.column !== "done");
+    const dueMs = (c: WorkingCard) => (c.dueDate ? dueEndMs(c.dueDate) : null);
+
+    const overdueCards = openCards.filter((c) => {
+      const t = dueMs(c);
+      return t !== null && t < now;
+    });
+    const dueSoonCards = openCards.filter((c) => {
+      const t = dueMs(c);
+      return t !== null && t >= now && t <= now + 2 * day;
+    });
+
+    /* opens: new cards per day over the last week */
+    const openBars = Array.from({ length: 7 }, (_, i) => {
+      const from = todayMs - (6 - i) * day;
+      const to = from + day;
+      return openCards.filter((c) => {
+        const t = new Date(c.createdAt).getTime();
+        return !Number.isNaN(t) && t >= from && t < to;
+      }).length;
+    });
+    const openWeek = openBars.reduce((a, b) => a + b, 0);
+
+    /* due · 48h: due-date pressure over the next week */
+    const dueBarsRaw = Array.from({ length: 7 }, (_, i) => {
+      const from = todayMs + i * day;
+      const to = from + day;
+      return openCards.filter((c) => {
+        const t = dueMs(c);
+        return t !== null && t >= from && t < to;
+      }).length;
+    });
+    const nextDue = openCards
+      .map((c) => dueMs(c))
+      .filter((t): t is number => t !== null && t >= now)
+      .sort((a, b) => a - b)[0];
+
+    /* overdue: how many were late by the end of each of the last 7 days */
+    const overBars = Array.from({ length: 7 }, (_, i) => {
+      const dayEnd = todayMs - (6 - i) * day + day - 1;
+      return openCards.filter((c) => {
+        const t = dueMs(c);
+        return t !== null && t <= dayEnd;
+      }).length;
+    });
+    const deepest = overdueCards.length
+      ? Math.max(
+          ...overdueCards.map((c) => {
+            const t = dueMs(c);
+            return t === null ? 0 : Math.ceil((now - t) / day);
+          })
+        )
+      : 0;
+
+    return {
+      open: openCards.length,
+      openDelta: `wk +${openWeek}`,
+      openBars: barHeights(openBars),
+      due: dueSoonCards.length,
+      dueDelta: nextDue ? formatDue(new Date(nextDue).toISOString()) : "none",
+      dueBars: barHeights(dueBarsRaw),
+      overdue: overdueCards.length,
+      overDelta: overdueCards.length ? `d -${deepest}` : "clear",
+      overBars: barHeights(overBars),
+    };
+  }, [visibleCards]);
 
   const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 
@@ -1618,12 +2372,12 @@ export function KanbanPage() {
     }
   }
 
-  async function addView(kind: "kanban" | "table") {
+  async function addView(nav: "kanban" | "table") {
     if (!boardId) return;
     setAddViewMenuOpen(false);
     try {
-        const baseName = kind === "table" ? "Table" : "Board";
-        const sameKind = views.filter((v) => v.viewType === kind);
+        const baseName = nav === "table" ? "Table" : "Board";
+        const sameKind = views.filter((v) => viewKindOf(v) === (nav === "table" ? "table" : "board"));
         const name =
           sameKind.length === 0 ? baseName : `${baseName} ${sameKind.length + 1}`;
         const res = await api<{ view: BoardView }>(
@@ -1632,7 +2386,7 @@ export function KanbanPage() {
           method: "POST",
           body: JSON.stringify({
             name,
-            viewType: kind,
+            viewType: nav,
             config: {},
             position: views.length + 1,
           }),
@@ -1756,123 +2510,247 @@ export function KanbanPage() {
     return String(value);
   }
 
+  /** a due chip turns rose once the due day is within 48h (or past). */
+  function isDueSoon(card: WorkingCard): boolean {
+    if (!card.dueDate) return false;
+    const t = dueEndMs(card.dueDate);
+    if (t === null) return false;
+    return t - Date.now() <= 2 * 86_400_000;
+  }
+
   const canShowBoard = boards.length > 0 && !!boardId;
   const totalCards = cards.length;
+
+  /* ---------- view kind conversion (board <-> table) ---------- */
+
+  /** asks for confirmation; the PATCH only fires from the confirm dialog. */
+  function askKindSwitch(
+    view: { id: string; name: string; kind?: "board" | "table"; viewType: "kanban" | "table" },
+    to: "board" | "table"
+  ) {
+    setViewMenuOpen(false);
+    const from = viewKindOf(view);
+    if (from === to) return;
+    setKindConfirm({ viewId: view.id, viewName: view.name, from, to });
+  }
+
+  async function commitKindSwitch() {
+    if (!kindConfirm) return;
+    const { viewId, to } = kindConfirm;
+    setKindSaving(true);
+    try {
+      const res = await api<{ view: BoardView }>(`/api/user/views/${viewId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ kind: to }),
+      });
+      setViews((prev) =>
+        prev.map((v) =>
+          v.id === res.view.id
+            ? { ...v, ...res.view, kind: res.view.kind ?? to }
+            : v
+        )
+      );
+      if (to === "table") setTableDrafts({});
+      setKindConfirm(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to change the view kind.");
+    } finally {
+      setKindSaving(false);
+    }
+  }
+
 
   return (
     <div className="fc-page kb-page">
       <style>{PAGE_CSS}</style>
 
       <header className="fc-head kb-head">
-        <h1 className="fc-title">Task board</h1>
-        <span className="kb-board-chip" title={boardName || "Board"}>
-          {boardName || "Board"}
-        </span>
-
-        <div className="kb-head-right">
-          {views.length > 0 && (
-            <div className="kb-viewtoggle" role="group" aria-label="Board views">
-              {views.map((view) => (
-                <button
-                  key={view.id}
-                  type="button"
-                  aria-pressed={view.id === activeViewId}
-                  onClick={() => setActiveViewId(view.id)}
-                >
-                  <span className="kb-view-glyph" aria-hidden="true">
-                    {view.viewType === "table" ? "▤" : "▦"}
-                  </span>
-                  {view.name}
-                  {view.id === activeViewId &&
-                    summaryChip && <span className="kb-tab-summary">{summaryChip}</span>}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="kb-add-view-wrap" ref={addViewMenuRef}>
-            <button
-              type="button"
-              className="kb-icon-btn"
-              onClick={() => setAddViewMenuOpen((open) => !open)}
-              title="Add view"
-              aria-label="Add view"
-              aria-haspopup="menu"
-              aria-expanded={addViewMenuOpen}
-            >
-              +
-            </button>
-            {addViewMenuOpen && (
-              <div className="kb-add-view-menu" role="menu" aria-label="Create view">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void addView("kanban")}
-                >
-                  <span className="kb-add-view-menu-glyph" aria-hidden="true">
-                    ▦
-                  </span>
-                  Board
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void addView("table")}
-                >
-                  <span className="kb-add-view-menu-glyph" aria-hidden="true">
-                    ▤
-                  </span>
-                  Table
-                </button>
-              </div>
-            )}
-          </div>
+        <div className="kb-head-left">
+          <h1 className="fc-title">Task board</h1>
+          <span className="kb-head-sub">flight bay · task board</span>
+          <span className="kb-board-chip" title={boardName || "Board"}>
+            {boardName || "Board"}
+          </span>
         </div>
+
+        {canShowBoard && activeView && (
+          <div className="kb-head-right">
+            <div className="kb-seg" role="group" aria-label="View kind">
+              <button
+                type="button"
+                aria-pressed={!tableMode}
+                title={`Present ${activeView.name} as a board`}
+                onClick={() => askKindSwitch(activeView, "board")}
+              >
+                Board
+              </button>
+              <button
+                type="button"
+                aria-pressed={tableMode}
+                title={`Present ${activeView.name} as a table`}
+                onClick={() => askKindSwitch(activeView, "table")}
+              >
+                Table
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {canShowBoard && (
-        <div className="kb-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => openCreate("inbox")}
-          >
-            + New card
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => setFieldModalOpen(true)}
-          >
-            Fields
-          </button>
-          <div className="kb-mutators">
-            <button
-              type="button"
-              className={`btn btn-ghost${popover === "filter" ? " kb-open" : ""}`}
-              onClick={() => (popover === "filter" ? setPopover(null) : openPopover("filter"))}
-              aria-expanded={popover === "filter"}
-            >
-              Filter
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => (popover === "sort" ? setPopover(null) : openPopover("sort"))}
-              aria-expanded={popover === "sort"}
-            >
-              Sort
-            </button>
-            {(viewConfig.filters?.length || viewConfig.sorts?.length) ? (
+        <div className="kb-ribbon">
+          <span className="kb-route">crescent / task-board</span>
+
+          <div className="kb-tabs" role="group" aria-label="Board views">
+            {views.map((view) => {
+              const isActive = view.id === activeViewId;
+              const kind = viewKindOf(view);
+              const count =
+                isActive && searchTerm ? visibleCards.length : viewCounts.get(view.id) ?? 0;
+              return (
+                <span
+                  className="kb-tab-wrap"
+                  key={view.id}
+                  ref={isActive ? viewMenuRef : undefined}
+                >
+                  <button
+                    type="button"
+                    className="kb-tab"
+                    aria-pressed={isActive}
+                    title={`${view.name} · ${kind} view`}
+                    onClick={() => setActiveViewId(view.id)}
+                  >
+                    <span
+                      className={`kb-tab-glyph${kind === "table" ? " kb-tab-glyph--table" : ""}`}
+                      aria-hidden="true"
+                    />
+                    {view.name}
+                    <span className="n">{count}</span>
+                  </button>
+                  {isActive && (
+                    <button
+                      type="button"
+                      className="kb-tab-more"
+                      aria-label="View actions"
+                      aria-haspopup="menu"
+                      aria-expanded={viewMenuOpen}
+                      title="View actions"
+                      onClick={() => setViewMenuOpen((open) => !open)}
+                    >
+                      ⋯
+                    </button>
+                  )}
+                  {isActive && viewMenuOpen && (
+                    <div className="kb-menu" role="menu" aria-label="View actions">
+                      <span className="kb-menu-note">
+                        {view.name} · {kind} view
+                      </span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() =>
+                          askKindSwitch(view, kind === "table" ? "board" : "table")
+                        }
+                      >
+                        {kind === "table" ? "Switch to board" : "Switch to table"}
+                      </button>
+                    </div>
+                  )}
+                </span>
+              );
+            })}
+
+            <div className="kb-add-view-wrap" ref={addViewMenuRef}>
               <button
                 type="button"
-                className="btn btn-ghost"
-                onClick={() => void saveConfig({ clearFilters: true, sorts: [] })}
-                title="Clear the filters and sorts of this tab"
+                className="kb-icon-btn"
+                onClick={() => setAddViewMenuOpen((open) => !open)}
+                title="Add view"
+                aria-label="Add view"
+                aria-haspopup="menu"
+                aria-expanded={addViewMenuOpen}
               >
-                Reset
+                +
               </button>
-            ) : null}
-            {summaryChip && <span className="kb-summary">{summaryChip}</span>}
+              {addViewMenuOpen && (
+                <div className="kb-menu" role="menu" aria-label="Create view">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void addView("kanban")}
+                  >
+                    Board
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="kb-menu-teal"
+                    onClick={() => void addView("table")}
+                  >
+                    Table
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="kb-sums">
+            <span className="kb-sum">
+              <b>{byColumn.get("doing")?.length ?? 0}</b> doing
+            </span>
+            <span className="kb-sum">
+              <b>{stats.due}</b> due 48h
+            </span>
+            <span className="kb-sum kb-sum--warn">
+              <b>{stats.overdue}</b> overdue
+            </span>
+          </div>
+
+          <div className="kb-tools">
+            <div className="kb-mutators">
+              <button
+                type="button"
+                className={`kb-tbtn${popover === "filter" ? " kb-open" : ""}`}
+                onClick={() =>
+                  popover === "filter" ? setPopover(null) : openPopover("filter")
+                }
+                aria-label="Filter"
+                title="Filter"
+                aria-expanded={popover === "filter"}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+                  <path d="M4 5h16l-6 8v6l-4-2v-4z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`kb-tbtn${popover === "sort" ? " kb-open" : ""}`}
+                onClick={() =>
+                  popover === "sort" ? setPopover(null) : openPopover("sort")
+                }
+                aria-label="Sort"
+                title="Sort"
+                aria-expanded={popover === "sort"}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" />
+                </svg>
+              </button>
+              {(viewConfig.filters?.length || viewConfig.sorts?.length) ? (
+                <button
+                  type="button"
+                  className="kb-sum"
+                  onClick={() => void saveConfig({ clearFilters: true, sorts: [] })}
+                  title="Clear the filters and sorts of this tab"
+                >
+                  reset
+                </button>
+              ) : null}
+              {summaryChip && (
+                <span className="kb-sum" title={summaryChip}>
+                  {summaryChip}
+                </span>
+              )}
             {popover === "filter" && (
               <div className="kb-popover">
                 <div className="kb-popover-head">
@@ -2123,12 +3001,124 @@ export function KanbanPage() {
                 </div>
               </div>
             )}
+            </div>
+
+            <div className="kb-split-wrap" ref={addCardMenuRef}>
+              <div className="kb-split">
+                <button
+                  type="button"
+                  className="kb-split-main"
+                  onClick={() => {
+                    setAddCardMenuOpen(false);
+                    openCreate("inbox");
+                  }}
+                >
+                  + Add task
+                </button>
+                <button
+                  type="button"
+                  className="kb-split-more"
+                  aria-label="Add options"
+                  aria-haspopup="menu"
+                  aria-expanded={addCardMenuOpen}
+                  title="Add options"
+                  onClick={() => setAddCardMenuOpen((open) => !open)}
+                />
+              </div>
+              {addCardMenuOpen && (
+                <div className="kb-menu-prev" role="menu" aria-label="Add task">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAddCardMenuOpen(false);
+                      openCreate("inbox");
+                    }}
+                  >
+                    Board card
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="kb-mk-table"
+                    onClick={() => {
+                      setAddCardMenuOpen(false);
+                      openCreate("inbox");
+                    }}
+                  >
+                    Table row
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="kb-tbtn kb-tbtn--wide"
+              onClick={() => setFieldModalOpen(true)}
+              title="Fields"
+              aria-label="Fields"
+            >
+              Fields
+            </button>
+
+            <label className="kb-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4-4" />
+              </svg>
+              <input
+                ref={searchRef}
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="search tasks"
+                aria-label="Search tasks"
+              />
+              <span className="kb-kbd">/</span>
+            </label>
           </div>
-          <span className="spacer" />
-          <span className="kb-stat">
-            {totalCards} card{totalCards === 1 ? "" : "s"} · {fields.length} field
-            {fields.length === 1 ? "" : "s"}
-          </span>
+        </div>
+      )}
+
+      {canShowBoard && (
+        <div className="kb-ticker" aria-label="Board metrics">
+          <div className="kb-tick">
+            <div className="kb-tick-top">
+              <span className="kb-tick-k">Open</span>
+              <span className="kb-tick-v">{stats.open}</span>
+              <span className="kb-tick-d">{stats.openDelta}</span>
+            </div>
+            <div className="kb-spark" aria-hidden="true">
+              {stats.openBars.map((h, i) => (
+                <i key={i} style={{ height: `${h}%` }} />
+              ))}
+            </div>
+          </div>
+          <div className="kb-tick kb-tick--due">
+            <div className="kb-tick-top">
+              <span className="kb-tick-k">Due · 48h</span>
+              <span className="kb-tick-v">{stats.due}</span>
+              <span className="kb-tick-d">{stats.dueDelta}</span>
+            </div>
+            <div className="kb-spark" aria-hidden="true">
+              {stats.dueBars.map((h, i) => (
+                <i key={i} style={{ height: `${h}%` }} />
+              ))}
+            </div>
+          </div>
+          <div className="kb-tick kb-tick--over">
+            <div className="kb-tick-top">
+              <span className="kb-tick-k">Overdue</span>
+              <span className="kb-tick-v">{stats.overdue}</span>
+              <span className="kb-tick-d">{stats.overDelta}</span>
+            </div>
+            <div className="kb-spark" aria-hidden="true">
+              {stats.overBars.map((h, i) => (
+                <i key={i} style={{ height: `${h}%` }} />
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -2155,165 +3145,222 @@ export function KanbanPage() {
         )}
 
         {canShowBoard && !tableMode && (
-          <div className="kb-board" style={{ minHeight: 420 }}>
-            {CARD_COLUMNS.map((column) => (
-              <section
-                key={column}
-                className={`kb-col ${
-                  dropColumn === column ? "kb-col--drop" : ""
-                }`}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDropColumn(column);
-                }}
-                onDragLeave={() => setDropColumn((c) => (c === column ? null : c))}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDropColumn(null);
-                  const id = e.dataTransfer.getData("text/card-id") || dragCardId;
-                  if (id) void moveCard(id, column);
-                  setDragCardId(null);
-                }}
-              >
-                <div className="kb-col-head">
-                  <span
-                    className={`kb-col-dot kb-col-dot--${column}`}
-                    aria-hidden="true"
-                  />
-                  <h2 className="kb-col-title">{COLUMN_LABELS[column]}</h2>
-                  <span className="kb-col-count">
-                    {String(byColumn.get(column)?.length ?? 0).padStart(2, "0")}
-                  </span>
-                  <button
-                    type="button"
-                    className="kb-col-add"
-                    onClick={() => openCreate(column)}
-                    aria-label={`New card in ${COLUMN_LABELS[column]}`}
-                    title={`New card in ${COLUMN_LABELS[column]}`}
-                  >
-                    +
-                  </button>
-                </div>
-
-                <div className="kb-col-body">
-                  {(byColumn.get(column) ?? []).map((card) => (
-                    <article
-                      key={card.id}
-                      className={`kb-card ${
-                        dragCardId === card.id ? "is-dragging" : ""
-                      }`}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData("text/card-id", card.id);
-                        e.dataTransfer.effectAllowed = "move";
-                        setDragCardId(card.id);
-                      }}
-                      onDragEnd={() => {
-                        setDragCardId(null);
-                        setDropColumn(null);
-                      }}
-                      onClick={() => openEdit(card)}
+          <div className="kb-bay">
+            <div className="kb-note">
+              <span className="kb-note-tick" aria-hidden="true" />
+              board view
+              <span className="kb-note-rule" aria-hidden="true" />
+              <span>
+                {totalCards} card{totalCards === 1 ? "" : "s"} · {fields.length} field
+                {fields.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <svg
+              className="kb-arcs"
+              viewBox="0 0 1344 340"
+              fill="none"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <path d="M-40 268 C 260 140, 480 190, 700 150 S 1100 60, 1390 120" stroke="rgba(14,165,233,.30)" strokeWidth="1.2" strokeDasharray="2 7" />
+              <path d="M-40 310 C 320 240, 620 260, 880 190 S 1220 110, 1390 170" stroke="rgba(14,165,233,.20)" strokeWidth="1" />
+              <path d="M-40 210 C 300 90, 560 120, 820 100 S 1180 20, 1400 70" stroke="rgba(90,140,190,.20)" strokeWidth="1" strokeDasharray="1 6" />
+              <circle cx="700" cy="150" r="3" fill="rgba(14,165,233,.42)" />
+              <circle cx="1020" cy="92" r="2.4" fill="rgba(34,211,238,.4)" />
+              <circle cx="360" cy="206" r="2.4" fill="rgba(90,140,190,.36)" />
+            </svg>
+            <div className="kb-board">
+              {CARD_COLUMNS.map((column) => (
+                <section
+                  key={column}
+                  className={`kb-col ${
+                    dropColumn === column ? "kb-col--drop" : ""
+                  }`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDropColumn(column);
+                  }}
+                  onDragLeave={() => setDropColumn((c) => (c === column ? null : c))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDropColumn(null);
+                    const id = e.dataTransfer.getData("text/card-id") || dragCardId;
+                    if (id) void moveCard(id, column);
+                    setDragCardId(null);
+                  }}
+                >
+                  <div className="kb-col-head">
+                    <span
+                      className={`kb-col-dot kb-col-dot--${column}`}
+                      aria-hidden="true"
+                    />
+                    <div className="kb-col-headtext">
+                      <h2 className="kb-col-title">{COLUMN_LABELS[column]}</h2>
+                      <span className="kb-col-cap">{COLUMN_CAPS[column]}</span>
+                    </div>
+                    <span className="kb-col-count">
+                      {String(byColumn.get(column)?.length ?? 0).padStart(2, "0")}
+                    </span>
+                    <button
+                      type="button"
+                      className="kb-col-add"
+                      onClick={() => openCreate(column)}
+                      aria-label={`New card in ${COLUMN_LABELS[column]}`}
+                      title={`New card in ${COLUMN_LABELS[column]}`}
                     >
-                      <div className="kb-card-top">
-                        {card.priority > 0 && (
-                          <span className={`kb-chip kb-chip--p${card.priority}`}>
-                            {PRIORITY_LABELS[card.priority]}
-                          </span>
-                        )}
-                        {card.dueDate && (
-                          <span className="kb-chip kb-chip--due">
-                            {formatDue(card.dueDate)}
-                          </span>
-                        )}
-                        {card.remindAt && (
-                          <span
-                            className="kb-chip kb-chip--remind"
-                            title={`Remind at ${timeFor(card.remindAt)}`}
-                          >
-                            REMIND {formatDue(card.remindAt)}
-                          </span>
-                        )}
-                      </div>
+                      +
+                    </button>
+                  </div>
 
-                      <h3 className="kb-card-title">{card.title}</h3>
-
-                      {card.description && (
-                        <p className="kb-card-desc">{card.description}</p>
-                      )}
-
-                      <div className="kb-card-meta">
-                        {card.assignedTo && (
-                          <span className="kb-chip kb-chip--assigned" title={`Assigned to ${assignedName(card.assignedTo)}`}>
-                            → {assignedName(card.assignedTo)}
-                          </span>
-                        )}
-                        {fields.map((field) => {
-                          const shown = fieldDisplay(
-                            field,
-                            card.customFields?.[field.id]
-                          );
-                          if (!shown) return null;
-                          return (
-                            <span key={field.id} className="kb-chip kb-chip--field">
-                              {field.name}: {shown}
-                            </span>
-                          );
-                        })}
-                      </div>
-
-                      <div
-                        className="kb-card-move"
-                        onClick={(e) => e.stopPropagation()}
+                  <div className="kb-col-body">
+                    {(byColumn.get(column) ?? []).map((card) => (
+                      <article
+                        key={card.id}
+                        className={`kb-card ${
+                          dragCardId === card.id ? "is-dragging" : ""
+                        }`}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("text/card-id", card.id);
+                          e.dataTransfer.effectAllowed = "move";
+                          setDragCardId(card.id);
+                        }}
+                        onDragEnd={() => {
+                          setDragCardId(null);
+                          setDropColumn(null);
+                        }}
+                        onClick={() => openEdit(card)}
                       >
-                        <span className="kb-move-label">Move</span>
-                        {CARD_COLUMNS.filter((c) => c !== card.column).map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            className="kb-move-btn"
-                            title={`Move to ${COLUMN_LABELS[c]}`}
-                            onClick={() => void moveCard(card.id, c)}
-                          >
-                            {COLUMN_LABELS[c]}
-                          </button>
-                        ))}
-                      </div>
-                    </article>
-                  ))}
+                        <div className="kb-card-top">
+                          {card.priority > 0 && (
+                            <span className={`kb-chip kb-chip--p${card.priority}`}>
+                              {PRIORITY_LABELS[card.priority]}
+                            </span>
+                          )}
+                          {card.dueDate && (
+                            <span
+                              className={`kb-chip kb-chip--due${
+                                isDueSoon(card) ? " is-soon" : ""
+                              }`}
+                            >
+                              {formatDue(card.dueDate)}
+                            </span>
+                          )}
+                          {card.remindAt && (
+                            <span
+                              className="kb-chip kb-chip--remind"
+                              title={`Remind at ${timeFor(card.remindAt)}`}
+                            >
+                              REMIND {formatDue(card.remindAt)}
+                            </span>
+                          )}
+                          <span className="kb-id-tag" title={`Card ${cardTag(card.id)}`}>
+                            {cardTag(card.id)}
+                          </span>
+                        </div>
 
-                  {(byColumn.get(column)?.length ?? 0) === 0 && (
-                    <div className="kb-col-empty">Nothing here yet</div>
-                  )}
-                </div>
+                        <h3 className="kb-card-title">{card.title}</h3>
 
-                <div className="kb-col-foot">
-                  <button
-                    type="button"
-                    className="kb-add-card"
-                    onClick={() => openCreate(column)}
-                  >
-                    + Add card
-                  </button>
-                </div>
-              </section>
-            ))}
+                        {card.description && (
+                          <p className="kb-card-desc">{card.description}</p>
+                        )}
+
+                        <div className="kb-card-meta">
+                          {card.assignedTo && (
+                            <span className="kb-chip kb-chip--assigned" title={`Assigned to ${assignedName(card.assignedTo)}`}>
+                              → {assignedName(card.assignedTo)}
+                            </span>
+                          )}
+                          {fields.map((field) => {
+                            const shown = fieldDisplay(
+                              field,
+                              card.customFields?.[field.id]
+                            );
+                            if (!shown) return null;
+                            return (
+                              <span key={field.id} className="kb-chip kb-chip--field">
+                                {field.name}: {shown}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        <div
+                          className="kb-card-move"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="kb-move-label">Move</span>
+                          {CARD_COLUMNS.filter((c) => c !== card.column).map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              className="kb-move-btn"
+                              title={`Move to ${COLUMN_LABELS[c]}`}
+                              onClick={() => void moveCard(card.id, c)}
+                            >
+                              {COLUMN_LABELS[c]}
+                            </button>
+                          ))}
+                        </div>
+                      </article>
+                    ))}
+
+                    {(byColumn.get(column)?.length ?? 0) === 0 && (
+                      <div className="kb-col-empty">Nothing here yet</div>
+                    )}
+                  </div>
+
+                  <div className="kb-col-foot">
+                    <button
+                      type="button"
+                      className="kb-add-card"
+                      onClick={() => openCreate(column)}
+                    >
+                      + Add card
+                    </button>
+                  </div>
+                </section>
+              ))}
+            </div>
           </div>
         )}
 
         {canShowBoard && tableMode && (
-          <div className="kb-table-panel">
+          <div className="kb-bay">
+            <div className="kb-note">
+              <span className="kb-note-tick" aria-hidden="true" />
+              table view
+              <span className="kb-note-rule" aria-hidden="true" />
+              <span>
+                {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} · etched
+                column keys · hover to lift
+              </span>
+            </div>
+            <section className="kb-sheet">
+              <div className="kb-sheet-hd">
+                <h3>{activeView?.name ?? "All tasks"}</h3>
+                <span className="kb-hint">
+                  {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} · cell
+                  editing on blur
+                </span>
+              </div>
+              <div className="kb-sheet-scroll">
             <table className="kb-table">
               <thead>
                 <tr>
-                  <th>Title</th>
-                  <th>Description</th>
-                  <th>Column</th>
-                  <th>Priority</th>
-                  <th>Due</th>
-                  <th>Remind</th>
-                  <th>Assigned to</th>
+                  <th>ID<span className="kb-etch"> ·</span></th>
+                  <th>Task<span className="kb-etch"> ·</span></th>
+                  <th>Description<span className="kb-etch"> ·</span></th>
+                  <th>Status<span className="kb-etch"> ·</span></th>
+                  <th>Priority<span className="kb-etch"> ·</span></th>
+                  <th>Due<span className="kb-etch"> ·</span></th>
+                  <th>Remind<span className="kb-etch"> ·</span></th>
+                  <th>Assigned<span className="kb-etch"> ·</span></th>
                   {fields.map((field) => (
-                    <th key={field.id}>{field.name}</th>
+                    <th key={field.id}>
+                      {field.name}
+                      <span className="kb-etch"> ·</span>
+                    </th>
                   ))}
                   <th aria-label="Actions" />
                 </tr>
@@ -2329,6 +3376,9 @@ export function KanbanPage() {
                     td.description !== (card.description ?? "");
                   return (
                     <tr key={card.id}>
+                      <td className="kb-rowid" title={`Card ${cardTag(card.id)}`}>
+                        {cardTag(card.id)}
+                      </td>
                       <td>
                         <input
                           className="cell-input cell-title"
@@ -2511,6 +3561,22 @@ export function KanbanPage() {
             {visibleCards.length === 0 && (
               <p className="kb-table-note">No cards in this view yet. Add one from a board view.</p>
             )}
+              </div>
+              <div className="kb-sheet-ft">
+                <span>
+                  rows {visibleCards.length === 0 ? 0 : 1}-{visibleCards.length} of{" "}
+                  {visibleCards.length}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="kb-ft-views">
+                  view: {activeView?.name ?? "table"} ·{" "}
+                  {searchTerm ? `search "${search.trim()}"` : "unfiltered"}
+                </span>
+                <span className="kb-ft-rows">
+                  {stats.open} open · {stats.due} due 48h · {stats.overdue} overdue
+                </span>
+              </div>
+            </section>
           </div>
         )}
       </div>
@@ -2697,6 +3763,23 @@ export function KanbanPage() {
             </div>
           </form>
         </Modal>
+      )}
+
+      {kindConfirm && (
+        <ConfirmDialog
+          title={`Switch view to ${kindConfirm.to}`}
+          message={
+            kindConfirm.to === "table"
+              ? `Switch "${kindConfirm.viewName}" from the board to the table view? The cards, fields and filters stay exactly as they are — only the presentation changes.`
+              : `Switch "${kindConfirm.viewName}" from the table back to the board view? The cards, fields and filters stay exactly as they are — only the presentation changes.`
+          }
+          confirmLabel={kindSaving ? "Switching…" : `Switch to ${kindConfirm.to}`}
+          danger={false}
+          onConfirm={() => {
+            if (!kindSaving) void commitKindSwitch();
+          }}
+          onCancel={() => setKindConfirm(null)}
+        />
       )}
 
       {deleteTarget && (

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
@@ -12,11 +13,14 @@ import type {
 } from "../types";
 
 /* ---------------------------------------------------------------------------
-   CardPeek — Notion-style centre peek for a task card, shared by the Cockpit
-   task-board widget and the task board page. A document first, editors
-   second: every field row keeps a transparent border until hover/focus.
-   Changes autosave — on blur for text, on change for pickers — so Esc or a
-   backdrop click never loses typed data.
+   CardPeek — "Mission dock" centre peek for a task card, shared by the Cockpit
+   task-board widget and the task board page. Two columns: a written brief on
+   the left, an instrument dock on the right (status gauge, priority ticks,
+   due / assigned / reminder dials). A document first, editors second: every
+   value reads as text and lifts a cyan hairline on hover/focus. Changes
+   autosave — on blur for text, on change for pickers — so Esc or a backdrop
+   click never loses typed data. Comments sit in a lower compartment with
+   nested replies and a composer. Self-contained styling: index.css untouched.
    ------------------------------------------------------------------------- */
 
 const PRIORITY_LABELS = ["None", "Low", "Medium", "High"];
@@ -27,13 +31,53 @@ const COLUMN_LABELS: Record<CardColumn, string> = {
   review: "Review",
   done: "Done",
 };
+const COLUMN_TAG: Record<CardColumn, string> = {
+  inbox: "INBX",
+  backlog: "BKLOG",
+  doing: "DOING",
+  review: "REVIEW",
+  done: "DONE",
+};
+/** Gauge fill per lane — the dial reads as progress through the board. */
+const COLUMN_STAGE: Record<CardColumn, number> = {
+  inbox: 12,
+  backlog: 30,
+  doing: 62,
+  review: 84,
+  done: 100,
+};
 const MONTH_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const MONTH_TITLE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 function formatDue(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   if (!m) return iso.slice(0, 10);
   const month = MONTH_SHORT[Number(m[2]) - 1] ?? m[2];
   return `${Number(m[3])} ${month}`;
+}
+
+/** Human date for the dials: "Oct 28" (or "Oct 28 · Wed" via dueWeekday). */
+function formatDay(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso.slice(0, 10);
+  return `${MONTH_TITLE[Number(m[2]) - 1] ?? m[2]} ${Number(m[3])}`;
+}
+
+function dueWeekday(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return "";
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime())) return "";
+  return WEEKDAY[d.getUTCDay()] ?? "";
+}
+
+/** Comment stamp: "Oct 26 · 09:14". */
+function stamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${MONTH_TITLE[d.getMonth()]} ${d.getDate()} · ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function toLocalInput(iso: string | null | undefined): string {
@@ -62,6 +106,23 @@ function relTime(iso: string, seen: Date): string {
   return formatDue(iso);
 }
 
+/** Time-of-day for the reminder dial: "09:00". */
+function clockOf(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function initialsOf(name: string | null | undefined, fallback: string): string {
+  const clean = (name ?? "").trim();
+  if (!clean) return fallback;
+  const parts = clean.split(/\s+/).slice(0, 2);
+  const letters = parts.map((p) => p[0] ?? "").join("");
+  return (letters || fallback).toUpperCase();
+}
+
 export type CardPeekProps = {
   cardId: string;
   onClose: () => void;
@@ -72,403 +133,694 @@ export type CardPeekProps = {
 };
 
 const PEEK_CSS = `
-.peek-overlay {
+.pk-overlay {
   position: fixed;
   inset: 0;
-  z-index: 900;
+  z-index: 960;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 18px;
+  background: rgba(233, 240, 247, 0.55);
+  backdrop-filter: blur(8px) saturate(115%);
+  -webkit-backdrop-filter: blur(8px) saturate(115%);
+  overflow-y: auto;
+}
+.pk-pane {
+  --pk-ink: #0e1b28;
+  --pk-ink-2: #33475c;
+  --pk-ink-3: #5f748a;
+  --pk-ink-4: #8ea2b6;
+  --pk-ice: #0ea5e9;
+  --pk-ice-bright: #22d3ee;
+  --pk-ice-deep: #0369a1;
+  --pk-hair: #d7e1ec;
+  --pk-hair-2: #e6edf5;
+  --pk-hair-3: #c3d2e2;
+  --pk-panel: #ffffff;
+  --pk-panel-2: #f7fafd;
+  --pk-panel-3: #eef3f9;
+  --pk-rose: #e11d48;
+  --pk-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --pk-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  position: relative;
+  width: min(900px, 100%);
+  max-height: min(88vh, 880px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--pk-ink);
+  font-family: var(--pk-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(247, 250, 253, 0.97));
+  border: 1px solid rgba(195, 210, 226, 0.9);
+  border-radius: 12px;
+  box-shadow: 0 2px 6px rgba(15, 32, 52, 0.08), 0 40px 90px -40px rgba(14, 42, 70, 0.6), 0 0 0 4px rgba(255, 255, 255, 0.25);
+  outline: none;
+}
+.pk-pane * { box-sizing: border-box; }
+
+/* ---------------- header ---------------- */
+.pk-head {
+  flex: none;
   display: flex;
   align-items: flex-start;
-  justify-content: center;
-  padding: 6vh 18px 6vh;
-  background: rgba(15, 23, 42, 0.28);
-  overflow-y: auto;
+  gap: 16px;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--pk-hair);
 }
-.peek-pane {
-  width: min(680px, 92vw);
-  max-height: 88vh;
-  overflow-y: auto;
-  border: 1px solid var(--frost-hair, rgba(148, 163, 184, 0.4));
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgba(250, 252, 255, 0.96) 0%, rgba(238, 243, 248, 0.92) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 24px 70px rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(18px) saturate(120%);
-  -webkit-backdrop-filter: blur(18px) saturate(120%);
-  padding: 16px 22px 22px;
-  color: var(--frost-ink, #0f172a);
-  scroll-margin: 6vh;
-  overscroll-behavior: contain;
-}
-.peek-head {
+.pk-headmain { min-width: 0; flex: 1 1 auto; }
+.pk-eb {
+  font-family: var(--pk-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--pk-ice-deep);
   display: flex;
   align-items: center;
   gap: 10px;
+  margin-bottom: 7px;
 }
-.peek-kicker {
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--frost-ink-3, #64748b);
-}
-.peek-edit-btn {
+.pk-eb::before { content: ""; width: 22px; height: 1px; background: var(--pk-ice); flex: none; }
+.pk-eb .ref { color: var(--pk-ink-4); letter-spacing: 0.14em; }
+.pk-h1 { margin: 0; font-size: inherit; font-weight: inherit; line-height: inherit; min-width: 0; }
+.pk-title {
   appearance: none;
-  margin-left: auto;
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  background: transparent;
-  border-radius: 7px;
-  padding: 3px 10px;
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  color: var(--frost-ink-2, #475569);
-  cursor: pointer;
-}
-.peek-edit-btn:hover { color: #0e7490; border-color: rgba(14, 165, 233, 0.5); }
-.peek-close {
-  appearance: none;
+  display: inline;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 0 2px;
   border: none;
+  border-bottom: 1px solid transparent;
   background: transparent;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--frost-ink-3, #64748b);
-  cursor: pointer;
-  padding: 2px 6px;
+  font-family: var(--pk-sans);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--pk-ink);
+  text-align: left;
+  cursor: text;
+  transition: border-color 0.15s, background 0.15s;
+  border-radius: 2px;
 }
-.peek-close:hover { color: var(--frost-ink, #0f172a); }
-.peek-error {
-  margin: 10px 0 0;
+.pk-title:hover { border-bottom-color: var(--pk-ice); background: rgba(14, 165, 233, 0.04); }
+.pk-title:focus-visible { outline: none; border-bottom-color: var(--pk-ice); background: rgba(14, 165, 233, 0.06); }
+.pk-title-in {
+  width: 100%;
+  margin: 0;
+  padding: 0 0 2px;
+  border: none;
+  border-bottom: 1px solid var(--pk-ice);
+  background: rgba(255, 255, 255, 0.8);
+  font-family: var(--pk-sans);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--pk-ink);
+  outline: none;
+  border-radius: 2px;
+}
+.pk-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
+.pk-tool {
+  appearance: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--pk-ink-4);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.pk-tool svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.pk-tool:hover { color: var(--pk-rose); background: #fff; border-color: var(--pk-hair); box-shadow: 0 2px 5px -3px rgba(14, 42, 70, 0.35); }
+.pk-tool.x:hover { color: var(--pk-ink); }
+.pk-tool.armed { color: var(--pk-rose); background: #fff5f7; border-color: rgba(225, 29, 72, 0.35); width: auto; padding: 0 9px; font-family: var(--pk-mono); font-size: 9px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.pk-tool:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
+.pk-tool-txt { width: auto; padding: 0 10px; font-family: var(--pk-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pk-ink-3); }
+.pk-tool-txt:hover { color: var(--pk-ice-deep); }
+
+.pk-err {
+  margin: 10px 24px 0;
+  padding: 7px 10px;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  background: #fef2f2;
   font-size: 12px;
   color: #b91c1c;
 }
-.peek-loading {
-  margin: 18px 0;
-  font-family: var(--frost-mono, ui-monospace, monospace);
+.pk-loading {
+  margin: 22px 26px 26px;
+  font-family: var(--pk-mono);
   font-size: 10.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--frost-ink-3, #64748b);
-}
-.peek-title {
-  margin: 12px 0 14px;
-  font-size: 24px;
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-  cursor: text;
-  border-radius: 6px;
-  padding: 2px 6px;
-  margin-left: -6px;
-  border: 1px solid transparent;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-.peek-title:hover {
-  background: rgba(226, 232, 240, 0.45);
-  border-color: rgba(148, 163, 184, 0.3);
-}
-.peek-title-input {
-  width: calc(100% + 6px);
-  margin: 12px -6px 14px;
-  padding: 2px 6px;
-  border: 1px solid rgba(14, 165, 233, 0.5);
-  border-radius: 6px;
-  font-size: 24px;
-  font-weight: 650;
-  line-height: 1.25;
-  color: var(--frost-ink, #0f172a);
-  background: rgba(255, 255, 255, 0.9);
-}
-.peek-rows {
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.peek-row {
-  display: grid;
-  grid-template-columns: 116px minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-  padding: 5px 12px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-}
-.peek-row:last-child { border-bottom: none; }
-.peek-row--static { padding-top: 4px; padding-bottom: 4px; }
-.peek-key {
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 9.5px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--frost-ink-3, #64748b);
+  color: var(--pk-ink-4);
 }
-.peek-val { min-width: 0; }
-.peek-static {
-  font-size: 12px;
-  color: var(--frost-ink-2, #475569);
+
+/* ---------------- body: brief + dock ---------------- */
+.pk-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 248px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
-.peek-ctl {
-  appearance: none;
-  width: 100%;
-  max-width: 240px;
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.7);
-  padding: 4px 8px;
-  font-size: 12.5px;
-  color: var(--frost-ink, #0f172a);
-  cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-.peek-ctl:hover { border-color: rgba(14, 165, 233, 0.45); background: rgba(255, 255, 255, 0.95); }
-.peek-ctl:focus-visible { outline: 2px solid rgba(14, 165, 233, 0.6); outline-offset: 1px; }
-.peek-desc { margin: 16px 0 4px; }
-.peek-desc-input {
-  width: calc(100% + 6px);
-  margin-left: -6px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  padding: 8px 6px;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.65;
-  color: var(--frost-ink, #0f172a);
-  resize: vertical;
-  min-height: 72px;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-.peek-desc-input:hover { background: rgba(226, 232, 240, 0.35); }
-.peek-desc-input:focus-visible {
-  outline: none;
-  border-color: rgba(14, 165, 233, 0.5);
-  background: rgba(255, 255, 255, 0.85);
-}
-.peek-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid rgba(148, 163, 184, 0.3);
-}
-.peek-section-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-.peek-label {
-  font-family: var(--frost-mono, ui-monospace, monospace);
+.pk-brief { overflow-y: auto; padding: 16px 26px 20px; min-width: 0; overscroll-behavior: contain; }
+
+.pk-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.pk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--pk-hair-3);
+  border-radius: 4px;
+  background: var(--pk-panel);
+  padding: 3px 9px;
+  font-family: var(--pk-mono);
   font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  color: #0e7490;
-}
-.peek-label-mut {
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 9px;
+  font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--frost-ink-3, #94a3b8);
+  color: var(--pk-ink-3);
 }
-.peek-add-btn {
+.pk-chip.doing { color: var(--pk-ice-deep); background: #e6f7ff; border-color: #bae6fd; }
+.pk-chip.high { color: #9a3412; background: #fff7ed; border-color: #fed7aa; }
+.pk-chip.ghost { color: var(--pk-ink-4); border-style: dashed; background: transparent; }
+.pk-chip i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
+
+.pk-lab {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 7px;
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-lab .mut { letter-spacing: 0.06em; font-weight: 400; text-transform: none; color: var(--pk-ink-4); }
+.pk-desc {
+  width: 100%;
+  min-height: 74px;
+  max-height: 340px;
+  padding: 2px 0 6px;
+  border: none;
+  border-bottom: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  font-family: var(--pk-sans);
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--pk-ink-2);
+  resize: none;
+  overflow-y: hidden;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+.pk-desc:hover { border-bottom-color: var(--pk-hair-3); }
+.pk-desc:focus { border-bottom-color: var(--pk-ice); background: rgba(14, 165, 233, 0.03); }
+.pk-desc::placeholder { color: var(--pk-ink-4); }
+
+.pk-gap { height: 22px; }
+.pk-sechead { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+.pk-sechead .pk-lab { margin: 0; }
+.pk-add {
   appearance: none;
   margin-left: auto;
-  border: 1px solid rgba(14, 165, 233, 0.4);
-  background: rgba(255, 255, 255, 0.6);
-  border-radius: 6px;
-  padding: 2px 9px;
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 9.5px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  font-family: var(--pk-mono);
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: #0e7490;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
   cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
 }
-.peek-add-btn:hover { background: rgba(14, 165, 233, 0.12); }
-.peek-links { display: flex; flex-direction: column; gap: 5px; }
-.peek-link-pill {
+.pk-add:hover { color: var(--pk-ice-deep); background: rgba(14, 165, 233, 0.08); border-color: rgba(14, 165, 233, 0.28); }
+.pk-add:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
+
+.pk-links { border: 1px solid var(--pk-hair-2); border-radius: 7px; background: var(--pk-panel); overflow: hidden; }
+.pk-link { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--pk-hair-2); transition: background 0.15s; }
+.pk-link:last-child { border-bottom: none; }
+.pk-link:hover { background: #f4fafe; }
+.pk-link-open {
+  appearance: none;
   display: flex;
   align-items: center;
-  gap: 4px;
-}
-.peek-link-main {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex: 1 1 auto;
   min-width: 0;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(255, 255, 255, 0.62);
-  border-radius: 999px;
-  padding: 4px 12px 4px 7px;
-  font: inherit;
+  padding: 3px 0;
+  border: none;
+  background: none;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
 }
-.peek-link-main:hover {
-  border-color: rgba(14, 165, 233, 0.5);
-  background: rgba(255, 255, 255, 0.95);
-}
-.peek-pill-tag {
-  flex: none;
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: #0e7490;
-  border: 1px solid rgba(14, 165, 233, 0.4);
-  border-radius: 5px;
-  padding: 1px 5px;
-  background: rgba(14, 165, 233, 0.1);
-}
-.peek-pill-arrow {
-  flex: none;
-  font-size: 11px;
-  color: #0e7490;
-  width: 16px;
-  text-align: center;
-}
-.peek-pill-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  color: var(--frost-ink, #0f172a);
-}
-.peek-link-x {
-  appearance: none;
-  border: none;
-  background: transparent;
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  color: var(--frost-ink-3, #94a3b8);
-  cursor: pointer;
-  padding: 3px 7px;
-  border-radius: 5px;
-}
-.peek-link-x:hover { color: #b91c1c; background: rgba(185, 28, 28, 0.08); }
-.peek-link-form {
-  display: flex;
-  align-items: center;
+.pk-link-open:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; border-radius: 3px; }
+.pk-link-open svg { width: 13px; height: 13px; flex: none; stroke: var(--pk-ice); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pk-pill {
+  display: inline-flex;
+  align-items: baseline;
   gap: 6px;
-  flex-wrap: wrap;
+  min-width: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--pk-hair-2);
+  border-radius: 4px;
+  background: var(--pk-panel-3);
+  font-family: var(--pk-mono);
+  font-size: 10.5px;
+  color: var(--pk-ink-2);
 }
-.peek-link-label { max-width: 180px; width: 180px; }
-.peek-link-dest { flex: 1 1 180px; max-width: 260px; }
-.peek-link-kind { display: inline-flex; gap: 2px; }
-.peek-kind-btn {
+.pk-pill b { flex: none; font-weight: 600; color: var(--pk-ice-deep); }
+.pk-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-link-x {
   appearance: none;
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  background: rgba(255, 255, 255, 0.6);
-  border-radius: 6px;
-  padding: 3px 9px;
-  font-family: var(--frost-mono, ui-monospace, monospace);
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pk-ink-4);
+  cursor: pointer;
+  font-family: var(--pk-mono);
   font-size: 9px;
+  letter-spacing: 0.02em;
+}
+.pk-link-x svg { width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; }
+.pk-link-x:hover { color: var(--pk-rose); background: rgba(225, 29, 72, 0.08); }
+.pk-link-x.armed { width: auto; padding: 0 6px; color: var(--pk-rose); background: rgba(225, 29, 72, 0.09); font-size: 8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.pk-link-x:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 1px; }
+.pk-links-empty { margin: 0; font-size: 12px; color: var(--pk-ink-4); }
+
+.pk-linkform {
+  margin-top: 7px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--pk-hair-2);
+  border-radius: 7px;
+  background: var(--pk-panel-2);
+}
+.pk-linkform-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pk-in {
+  appearance: none;
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 4px 1px;
+  border: none;
+  border-bottom: 1px solid var(--pk-hair);
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--pk-sans);
+  font-size: 12.5px;
+  color: var(--pk-ink);
+  outline: none;
+}
+.pk-in:focus { border-bottom-color: var(--pk-ice); }
+.pk-in::placeholder { color: var(--pk-ink-4); }
+.pk-kind { display: inline-flex; gap: 2px; flex: none; }
+.pk-kind-btn {
+  appearance: none;
+  padding: 3px 9px;
+  border: 1px solid var(--pk-hair-2);
+  border-radius: 4px;
+  background: var(--pk-panel);
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
   letter-spacing: 0.1em;
-  color: var(--frost-ink-2, #475569);
+  text-transform: uppercase;
+  color: var(--pk-ink-3);
   cursor: pointer;
 }
-.peek-kind-btn.on {
-  border-color: rgba(14, 165, 233, 0.55);
-  background: rgba(14, 165, 233, 0.12);
-  color: #0e7490;
-}
-.peek-send {
+.pk-kind-btn.on { border-color: #bae6fd; background: #e6f7ff; color: var(--pk-ice-deep); }
+.pk-kind-btn:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 1px; }
+.pk-mini {
   appearance: none;
-  border: 1px solid rgba(14, 165, 233, 0.55);
-  border-radius: 7px;
-  background: linear-gradient(180deg, rgba(14, 165, 233, 0.95) 0%, #0284c7 100%);
-  color: #fff;
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 9.5px;
+  flex: none;
+  padding: 4px 11px;
+  border: 1px solid #bae6fd;
+  border-radius: 4px;
+  background: #e6f7ff;
+  font-family: var(--pk-mono);
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  padding: 6px 14px;
+  color: var(--pk-ice-deep);
   cursor: pointer;
 }
-.peek-send:disabled { opacity: 0.45; cursor: default; }
-.peek-comments { display: flex; flex-direction: column; gap: 10px; }
-.peek-empty {
-  margin: 0;
-  font-size: 12px;
-  color: var(--frost-ink-3, #94a3b8);
+.pk-mini:hover { background: #d6f0ff; }
+.pk-mini:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 1px; }
+
+.pk-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 16px;
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
 }
-.peek-replies {
+.pk-meta b { font-weight: 600; color: var(--pk-ink-3); letter-spacing: 0.04em; }
+
+/* ---------------- right instrument dock ---------------- */
+.pk-dock {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 4px 0 0 22px;
-  padding-left: 12px;
-  border-left: 2px solid rgba(148, 163, 184, 0.3);
+  min-height: 0;
+  overflow-y: auto;
+  border-left: 1px solid var(--pk-hair);
+  background: linear-gradient(180deg, rgba(238, 243, 249, 0.7), rgba(230, 237, 245, 0.55));
+  backdrop-filter: blur(6px);
+  overscroll-behavior: contain;
 }
-.peek-comment {
-  display: grid;
-  grid-template-columns: auto auto 1fr auto;
-  gap: 8px;
-  align-items: baseline;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-.peek-author {
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #0e7490;
-  white-space: nowrap;
-}
-.peek-author--user { color: #0e7490; }
-.peek-author--agent { color: #0f766e; }
-.peek-when {
-  font-family: var(--frost-mono, ui-monospace, monospace);
-  font-size: 8.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--frost-ink-3, #94a3b8);
-  white-space: nowrap;
-}
-.peek-body { min-width: 0; overflow-wrap: anywhere; }
-.peek-reply-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
-  font-size: 10.5px;
-  color: var(--frost-ink-3, #94a3b8);
-  cursor: pointer;
-  padding: 0 2px;
-  white-space: nowrap;
-}
-.peek-reply-btn:hover { color: #0e7490; text-decoration: underline; }
-.peek-composer { display: flex; flex-direction: column; gap: 5px; }
-.peek-reply-hint {
-  display: inline-flex;
+.pk-dock-head {
+  flex: none;
+  display: flex;
   align-items: center;
   gap: 8px;
-  font-family: var(--frost-mono, ui-monospace, monospace);
+  padding: 10px 16px 9px;
+  border-bottom: 1px solid var(--pk-hair-2);
+  font-family: var(--pk-mono);
   font-size: 9px;
-  letter-spacing: 0.08em;
+  font-weight: 600;
+  letter-spacing: 0.28em;
   text-transform: uppercase;
-  color: #0e7490;
+  color: var(--pk-ink-4);
 }
-.peek-reply-cancel {
+.pk-dock-head .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--pk-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15); flex: none; }
+.pk-dial { flex: none; padding: 10px 16px; border-bottom: 1px solid var(--pk-hair-2); }
+.pk-dial:last-of-type { border-bottom: none; }
+.pk-k {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  margin-bottom: 6px;
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-k::before { content: ""; width: 12px; height: 1px; background: var(--pk-hair-3); flex: none; }
+.pk-dialring { display: flex; align-items: center; gap: 11px; }
+.pk-gauge {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(from 180deg, var(--pk-ice) 0 var(--pk-pct), var(--pk-hair-2) var(--pk-pct) 100%);
+  box-shadow: 0 0 0 1px rgba(195, 210, 226, 0.7);
+}
+.pk-gauge b {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--pk-panel);
+  font-family: var(--pk-mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--pk-ice-deep);
+}
+.pk-dialring .pk-dv { min-width: 0; }
+
+.pk-hollow {
+  position: relative;
+  height: 5px;
+  margin: 4px 0 7px;
+  border: 1px solid var(--pk-hair-3);
+  border-radius: 99px;
+  background: var(--pk-panel);
+  overflow: hidden;
+}
+.pk-hollow i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: linear-gradient(90deg, var(--pk-ice), var(--pk-ice-bright)); opacity: 0.85; }
+.pk-hollow.high i { background: linear-gradient(90deg, #f59e0b, #d97706); }
+.pk-hollow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), rgba(195, 210, 226, 0.85) calc(25% - 1px), rgba(195, 210, 226, 0.85) 25%);
+  pointer-events: none;
+}
+
+/* read-first value: looks like text, native control sits invisibly on top */
+.pk-dv {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 1px 2px;
+  border-bottom: 1px solid transparent;
+  border-radius: 3px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.pk-dv:hover,
+.pk-dv:focus-within { border-bottom-color: var(--pk-ice); background: rgba(14, 165, 233, 0.05); }
+.pk-dv-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--pk-ink); }
+.pk-dv-txt.muted { font-weight: 400; color: var(--pk-ink-4); }
+.pk-dv-unit { flex: none; font-family: var(--pk-mono); font-size: 10px; font-weight: 400; letter-spacing: 0.06em; color: var(--pk-ink-4); }
+.pk-dv-chev { width: 8px; height: 8px; flex: none; stroke: var(--pk-ink-4); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: 0.8; }
+.pk-dv-sel { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: none; opacity: 0; appearance: none; cursor: pointer; }
+.pk-dv-in {
   appearance: none;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
   border: none;
   background: transparent;
-  font-size: 9px;
-  color: var(--frost-ink-3, #94a3b8);
+  font-family: var(--pk-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pk-ink);
+  outline: none;
+  color-scheme: light;
   cursor: pointer;
-  padding: 0 4px;
 }
-.peek-reply-cancel:hover { color: #b91c1c; }
-.peek-composer-row { display: flex; gap: 8px; align-items: flex-end; }
-.peek-composer-input {
+.pk-dv-in::-webkit-calendar-picker-indicator { opacity: 0.35; width: 11px; height: 11px; filter: grayscale(1); cursor: pointer; }
+.pk-dv:hover .pk-dv-in::-webkit-calendar-picker-indicator { opacity: 0.8; }
+.pk-dv:focus-within .pk-dv-in::-webkit-calendar-picker-indicator { opacity: 0.9; }
+.pk-dv-hit {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: text;
+}
+.pk-dv-hit:focus-visible { outline: none; }
+
+.pk-save {
+  margin-top: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--pk-hair-2);
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-save .led { width: 6px; height: 6px; border-radius: 50%; background: var(--pk-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.18); flex: none; }
+
+/* ---------------- comments compartment ---------------- */
+.pk-compart {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 288px;
+  border-top: 1px solid var(--pk-hair);
+  background: rgba(247, 250, 253, 0.6);
+}
+.pk-comp-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 26px; border-bottom: 1px solid var(--pk-hair-2); }
+.pk-comp-head .t { font-family: var(--pk-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.26em; text-transform: uppercase; color: var(--pk-ink-2); }
+.pk-comp-head .n { font-family: var(--pk-mono); font-size: 9px; font-weight: 600; color: var(--pk-ice-deep); background: #e6f7ff; border: 1px solid #bae6fd; border-radius: 99px; padding: 0 7px; }
+.pk-comp-head .quiet { margin-left: auto; font-family: var(--pk-mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pk-ink-4); }
+.pk-comp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.pk-thread { border-bottom: 1px solid var(--pk-hair-2); }
+.pk-thread:last-child { border-bottom: none; }
+.pk-comment { display: flex; gap: 11px; padding: 11px 26px; min-width: 0; }
+.pk-cavatar {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: var(--pk-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #fff;
+  background: linear-gradient(140deg, #0ea5e9, #0369a1);
+}
+.pk-cavatar.alt { background: linear-gradient(140deg, #7c3aed, #0369a1); }
+.pk-cmain { min-width: 0; flex: 1 1 auto; }
+.pk-cmeta { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
+.pk-who { font-size: 12px; font-weight: 600; color: var(--pk-ink); }
+.pk-when { font-family: var(--pk-mono); font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--pk-ink-4); }
+.pk-reply-btn {
+  appearance: none;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+}
+.pk-comment:hover .pk-reply-btn,
+.pk-comment:focus-within .pk-reply-btn,
+.pk-reply-btn:focus-visible { opacity: 1; }
+.pk-reply-btn:hover { color: var(--pk-ice-deep); }
+.pk-reply-btn:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
+.pk-cbody { margin-top: 3px; font-size: 12.5px; line-height: 1.55; color: var(--pk-ink-2); max-width: 64ch; overflow-wrap: anywhere; white-space: pre-wrap; }
+.pk-replies { margin-left: 37px; padding: 0 0 2px; position: relative; }
+.pk-replies::before { content: ""; position: absolute; left: 0; top: 0; bottom: 10px; width: 1px; background: var(--pk-hair-3); }
+.pk-reply { position: relative; padding: 6px 26px 8px 16px; }
+.pk-reply::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 10px;
+  height: 14px;
+  border-left: 1px solid var(--pk-hair-3);
+  border-bottom: 1px solid var(--pk-hair-3);
+  border-bottom-left-radius: 8px;
+}
+.pk-reply .pk-cavatar { width: 22px; height: 22px; font-size: 8.5px; }
+.pk-empty { margin: 0; padding: 12px 26px; font-size: 12px; color: var(--pk-ink-4); }
+
+.pk-comp-foot { flex: none; border-top: 1px solid var(--pk-hair-2); background: rgba(255, 255, 255, 0.5); }
+.pk-replyhint { display: flex; align-items: center; gap: 8px; padding: 7px 26px 0; font-family: var(--pk-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--pk-ice-deep); }
+.pk-replyhint button { appearance: none; border: none; background: none; color: var(--pk-ink-4); cursor: pointer; padding: 0 3px; }
+.pk-replyhint button:hover { color: var(--pk-rose); }
+.pk-replyhint button svg { width: 10px; height: 10px; display: block; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
+.pk-composer { display: flex; align-items: flex-end; gap: 10px; padding: 9px 26px 11px; }
+.pk-composer .pk-cavatar { width: 22px; height: 22px; font-size: 8.5px; }
+.pk-comp-in {
   flex: 1 1 auto;
-  min-height: 44px;
+  min-width: 0;
+  max-height: 84px;
+  padding: 6px 2px;
+  border: none;
+  border-bottom: 1px solid var(--pk-hair);
+  background: transparent;
+  font-family: var(--pk-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--pk-ink);
+  resize: none;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.pk-comp-in:focus { border-bottom-color: var(--pk-ice); }
+.pk-comp-in::placeholder { color: var(--pk-ink-4); }
+.pk-dispatch {
+  appearance: none;
+  flex: none;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  font-family: var(--pk-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--pk-ice-deep);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.pk-dispatch:hover { background: rgba(14, 165, 233, 0.1); }
+.pk-dispatch:disabled { color: var(--pk-ink-4); background: none; cursor: default; }
+.pk-dispatch:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 1px; }
+
+/* autosave pips: the footer of a control panel, not a save row */
+.pk-footnote {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 26px 9px;
+  font-family: var(--pk-mono);
+  font-size: 8px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+
+@media (max-width: 760px) {
+  .pk-overlay { padding: 0; align-items: stretch; }
+  .pk-pane { width: 100%; max-height: 100dvh; height: 100%; border-radius: 0; border-left: none; border-right: none; overflow-y: auto; }
+  .pk-head { flex: none; padding: 14px 14px 12px; gap: 10px; }
+  .pk-title, .pk-title-in { font-size: 19px; }
+  .pk-body { display: block; flex: none; overflow: visible; }
+  .pk-brief { overflow: visible; padding: 14px 16px 18px; }
+  .pk-dock { border-left: none; border-top: 1px solid var(--pk-hair); overflow: visible; background: var(--pk-panel-2); }
+  .pk-dock-head { padding: 10px 16px 8px; }
+  .pk-dial { padding: 11px 16px; }
+  .pk-dialring { gap: 10px; }
+  .pk-compart { flex: none; max-height: none; }
+  .pk-comp-scroll { max-height: none; overflow: visible; }
+  .pk-comp-head { padding: 9px 16px; }
+  .pk-comment { padding: 10px 16px; gap: 9px; }
+  .pk-replies { margin-left: 26px; }
+  .pk-reply { padding: 6px 16px 8px 12px; }
+  .pk-empty { padding: 12px 16px; }
+  .pk-composer, .pk-replyhint { padding-left: 16px; padding-right: 16px; }
+  .pk-footnote { padding: 2px 16px 8px; }
+  .pk-meta { margin-top: 14px; }
+  .pk-reply-btn { opacity: 0.7; }
+}
+@media (hover: none) {
+  .pk-reply-btn { opacity: 0.7; }
 }
 `;
 
@@ -485,6 +837,8 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   const [linkUrl, setLinkUrl] = useState("");
   const [linkPageId, setLinkPageId] = useState("");
   const [armedLinkId, setArmedLinkId] = useState<string | null>(null);
+  const [armedDelete, setArmedDelete] = useState(false);
+  const [dialEdit, setDialEdit] = useState<"due" | "remind" | null>(null);
   const [commentText, setCommentText] = useState("");
   const [replyTo, setReplyTo] = useState<{ id: string; author: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -493,6 +847,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   const [descDraft, setDescDraft] = useState<string | null>(null); // null = untouched, live card value
   const paneRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const descRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -528,7 +883,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     };
   }, [cardId]);
 
-  /* Esc closes; outside mousedown closes (flat close, no save loss). */
+  /* Esc closes; focus stays inside the dialog while it is open. */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -536,6 +891,53 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    paneRef.current?.focus();
+    const onTab = (e: KeyboardEvent) => {
+      const pane = paneRef.current;
+      if (e.key !== "Tab" || !pane) return;
+      const nodes = pane.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      const list = Array.from(nodes).filter((el) => el.offsetWidth > 0 || el.offsetHeight > 0);
+      if (list.length === 0) return;
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || active === pane)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onTab);
+    return () => {
+      document.removeEventListener("keydown", onTab);
+      previous?.focus?.();
+    };
+  }, []);
+
+  /* A confirm arm disarms itself, so a stray second click can't delete later. */
+  useEffect(() => {
+    if (!armedDelete && !armedLinkId) return;
+    const timer = window.setTimeout(() => {
+      setArmedDelete(false);
+      setArmedLinkId(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [armedDelete, armedLinkId]);
+
+  /* Description reads as body copy: the field grows to fit, never scrolls. */
+  useEffect(() => {
+    const el = descRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 1, 340)}px`;
+  }, [descDraft, card?.description, card?.id]);
 
   async function patchCard(updates: Record<string, unknown>) {
     try {
@@ -555,6 +957,21 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     const next = titleDraft.trim();
     if (card && next && next !== card.title) await patchCard({ title: next });
     else if (card) setTitleDraft(card.title);
+  }
+
+  async function deleteCard() {
+    if (!armedDelete) {
+      setArmedDelete(true);
+      return;
+    }
+    setArmedDelete(false);
+    try {
+      await api(`/api/user/cards/${cardId}`, { method: "DELETE" });
+      onChanged?.();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete the card.");
+    }
   }
 
   async function postComment() {
@@ -616,7 +1033,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   async function submitLink() {
     const label = linkLabel.trim();
     let href = "";
-    let kind = linkKind;
+    const kind = linkKind;
     if (linkKind === "url") href = linkUrl.trim();
     else href = `page:${linkPageId}`;
     if (!label || !href || (kind === "page" && !linkPageId)) return;
@@ -679,54 +1096,47 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
 
   if (typeof document === "undefined") return null;
 
+  const unassigned = !card?.assignedTo;
+  const assigneeName = !card
+    ? ""
+    : card.assignedTo === "user"
+      ? "Me"
+      : card.assignedTo
+        ? agents.find((a) => a.id === card.assignedTo)?.name ?? card.assigneeName ?? "Agent"
+        : "Unassigned";
+  const dueUnit = card?.dueDate ? `· ${dueWeekday(card.dueDate)}` : "";
+  const reminderUnit = card?.remindAt ? `· ${formatDay(card.remindAt)}` : "";
+  const load = card ? (card.priority / 3).toFixed(1) : "0.0";
+  const gaugePct = card ? COLUMN_STAGE[card.column] : 0;
+  const gaugeStyle = { ["--pk-pct" as string]: `${gaugePct}%` } as CSSProperties;
+
   return createPortal(
     <div
-      className="peek-overlay"
+      className="pk-overlay"
       role="dialog"
-      aria-label="Task details"
+      aria-modal="true"
+      aria-label={card ? `Task details — ${card.title}` : "Task details"}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <style>{PEEK_CSS}</style>
-      <div className="peek-pane" ref={paneRef}>
-        <div className="peek-head">
-          <span className="peek-kicker">Task</span>
-          {onEdit && card && (
-            <button
-              type="button"
-              className="peek-edit-btn"
-              onClick={() => onEdit(card)}
-            >
-              Edit card
-            </button>
-          )}
-          <button
-            type="button"
-            className="peek-close"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            ×
-          </button>
-        </div>
-
-        {error && (
-          <p className="peek-error" role="alert">
-            {error}
-          </p>
-        )}
-
-        {!card ? (
-          <p className="peek-loading">Loading…</p>
-        ) : (
-          <>
-            {titleEditing ? (
+      <div className="pk-pane" ref={paneRef} tabIndex={-1}>
+        <div className="pk-head">
+          <div className="pk-headmain">
+            <div className="pk-eb">
+              Mission brief
+              <span className="ref">{card ? `· ${card.id.slice(0, 8)}` : "· task"}</span>
+            </div>
+            {!card ? (
+              <p className="pk-loading" style={{ margin: 0 }}>Loading…</p>
+            ) : titleEditing ? (
               <input
-                className="peek-title-input"
+                className="pk-title-in"
                 value={titleDraft}
                 autoFocus
                 maxLength={300}
+                aria-label="Task title"
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={saveTitle}
                 onKeyDown={(e) => {
@@ -734,250 +1144,439 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                 }}
               />
             ) : (
-              <h1
-                className="peek-title"
-                title="Click to rename"
-                onClick={() => {
-                  setTitleDraft(card.title);
-                  setTitleEditing(true);
-                }}
-              >
-                {card.title}
-              </h1>
-            )}
-
-            <div className="peek-rows">
-              <div className="peek-row">
-                <span className="peek-key">Status</span>
-                <div className="peek-val">
-                  <select
-                    className="peek-ctl"
-                    aria-label="Status"
-                    value={card.column}
-                    onChange={(e) => void patchCard({ column: e.target.value })}
-                  >
-                    {Object.entries(COLUMN_LABELS).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="peek-row">
-                <span className="peek-key">Priority</span>
-                <div className="peek-val">
-                  <select
-                    className="peek-ctl"
-                    aria-label="Priority"
-                    value={card.priority}
-                    onChange={(e) => void patchCard({ priority: Number(e.target.value) })}
-                  >
-                    {PRIORITY_LABELS.map((label, i) => (
-                      <option key={label} value={i}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="peek-row">
-                <span className="peek-key">Due date</span>
-                <div className="peek-val">
-                  <input
-                    type="date"
-                    className="peek-ctl"
-                    aria-label="Due date"
-                    value={card.dueDate ? card.dueDate.slice(0, 10) : ""}
-                    onChange={(e) =>
-                      void patchCard({
-                        dueDate: e.target.value
-                          ? new Date(`${e.target.value}T00:00:00Z`).toISOString()
-                          : null,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-              <div className="peek-row">
-                <span className="peek-key">Assigned to</span>
-                <div className="peek-val">
-                  <select
-                    className="peek-ctl"
-                    aria-label="Assigned to"
-                    value={card.assignedTo ?? ""}
-                    onChange={(e) => void patchCard({ assignedTo: e.target.value || null })}
-                  >
-                    <option value="">Unassigned</option>
-                    <option value="user">Me</option>
-                    {agents
-                      .filter((a) => a.active)
-                      .map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-              <div className="peek-row">
-                <span className="peek-key">Remind</span>
-                <div className="peek-val">
-                  <input
-                    type="datetime-local"
-                    className="peek-ctl"
-                    aria-label="Remind at"
-                    value={toLocalInput(card.remindAt)}
-                    onChange={(e) => void patchCard({ remindAt: fromLocalInput(e.target.value) })}
-                  />
-                </div>
-              </div>
-              <div className="peek-row peek-row--static">
-                <span className="peek-key">Created</span>
-                <div className="peek-val peek-static">{new Date(card.createdAt).toLocaleString()}</div>
-              </div>
-              <div className="peek-row peek-row--static">
-                <span className="peek-key">Updated</span>
-                <div className="peek-val peek-static">{new Date(card.updatedAt).toLocaleString()}</div>
-              </div>
-            </div>
-
-            <div className="peek-desc">
-              <textarea
-                className="peek-desc-input"
-                aria-label="Description"
-                placeholder="Write something…"
-                rows={4}
-                value={descDraft ?? card.description ?? ""}
-                onChange={(e) => setDescDraft(e.target.value)}
-                onBlur={() => {
-                  const next = (descDraft ?? card.description ?? "").trim();
-                  if (next !== (card.description ?? "")) {
-                    void patchCard({ description: next || null });
-                  }
-                }}
-              />
-            </div>
-
-            <section className="peek-section">
-              <div className="peek-section-head">
-                <span className="peek-label">LINKS</span>
-                <span className="peek-label-mut">Attachment / links</span>
+              <h1 className="pk-h1">
                 <button
                   type="button"
-                  className="peek-add-btn"
-                  onClick={() => void openLinkForm()}
-                >
-                  ADD
-                </button>
-              </div>
-              {links.length > 0 && (
-                <div className="peek-links">
-                  {links.map((link) => (
-                    <div key={link.id} className="peek-link-pill">
-                      <button
-                        type="button"
-                        className="peek-link-main"
-                        onClick={() => clickLink(link)}
-                        title={
-                          link.kind === "page"
-                            ? "Open this workspace page"
-                            : "Open in a new tab"
-                        }
-                      >
-                        {link.kind === "page" ? (
-                          <span className="peek-pill-tag">PAGE</span>
-                        ) : (
-                          <span className="peek-pill-arrow" aria-hidden="true">
-                            ↗
-                          </span>
-                        )}
-                        <span className="peek-pill-label">{link.label}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="peek-link-x"
-                        aria-label={armedLinkId === link.id ? "Confirm delete link" : "Delete link"}
-                        onClick={() => void deleteLink(link)}
-                      >
-                        {armedLinkId === link.id ? "confirm" : "x"}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {linkFormOpen && (
-                <form
-                  className="peek-link-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void submitLink();
+                  className="pk-title"
+                  title="Click to rename"
+                  onClick={() => {
+                    setTitleDraft(card.title);
+                    setTitleEditing(true);
                   }}
                 >
-                  <input
-                    className="peek-ctl peek-link-label"
-                    placeholder="Label"
-                    value={linkLabel}
-                    onChange={(e) => setLinkLabel(e.target.value)}
-                    aria-label="Link label"
-                    autoFocus
-                  />
-                  <span className="peek-link-kind">
-                    <button
-                      type="button"
-                      className={`peek-kind-btn${linkKind === "url" ? " on" : ""}`}
-                      aria-pressed={linkKind === "url"}
-                      onClick={() => setLinkKind("url")}
-                    >
-                      URL
-                    </button>
-                    <button
-                      type="button"
-                      className={`peek-kind-btn${linkKind === "page" ? " on" : ""}`}
-                      aria-pressed={linkKind === "page"}
-                      onClick={() => setLinkKind("page")}
-                    >
-                      Page
-                    </button>
+                  {card.title}
+                </button>
+              </h1>
+            )}
+          </div>
+          <div className="pk-tools">
+            {onEdit && card && (
+              <button type="button" className="pk-tool pk-tool-txt" onClick={() => onEdit(card)}>
+                Edit
+              </button>
+            )}
+            {card && (
+              <button
+                type="button"
+                className={`pk-tool${armedDelete ? " armed" : ""}`}
+                aria-label={armedDelete ? "Confirm delete task" : "Delete task"}
+                title={armedDelete ? "Click again to delete" : "Delete task"}
+                onClick={() => void deleteCard()}
+              >
+                {armedDelete ? (
+                  "Confirm"
+                ) : (
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 7h16M10 7V5h4v2m-7 0 1 13h8l1-13M10 11v6m4-6v6" />
+                  </svg>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              className="pk-tool x"
+              aria-label="Close"
+              onClick={onClose}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <p className="pk-err" role="alert">
+            {error}
+          </p>
+        )}
+
+        {card && (
+          <>
+            <div className="pk-body">
+              <div className="pk-brief">
+                <div className="pk-strip">
+                  <span className={`pk-chip${card.column === "doing" ? " doing" : ""}`}>
+                    <i aria-hidden="true" />
+                    {COLUMN_LABELS[card.column]}
                   </span>
-                  {linkKind === "url" ? (
-                    <input
-                      className="peek-ctl peek-link-dest"
-                      placeholder="https://…"
-                      value={linkUrl}
-                      onChange={(e) => setLinkUrl(e.target.value)}
-                      aria-label="Destination URL"
-                    />
-                  ) : (
+                  {card.priority > 0 && (
+                    <span className={`pk-chip${card.priority >= 3 ? " high" : ""}`}>
+                      {PRIORITY_LABELS[card.priority]}
+                    </span>
+                  )}
+                  {card.dueDate && (
+                    <span className="pk-chip">Due {formatDay(card.dueDate)}</span>
+                  )}
+                  {card.remindAt && (
+                    <span className="pk-chip ghost">Remind {clockOf(card.remindAt)}</span>
+                  )}
+                </div>
+
+                <p className="pk-lab">
+                  Description <span className="mut">— click to edit in place</span>
+                </p>
+                <textarea
+                  className="pk-desc"
+                  aria-label="Description"
+                  placeholder="Write something…"
+                  rows={3}
+                  ref={descRef}
+                  value={descDraft ?? card.description ?? ""}
+                  onChange={(e) => setDescDraft(e.target.value)}
+                  onBlur={() => {
+                    const next = (descDraft ?? card.description ?? "").trim();
+                    if (next !== (card.description ?? "")) {
+                      void patchCard({ description: next || null });
+                    }
+                  }}
+                />
+
+                <div className="pk-gap" />
+                <div className="pk-sechead">
+                  <p className="pk-lab">
+                    Links <span className="mut">· attachments</span>
+                  </p>
+                  <button type="button" className="pk-add" onClick={() => void openLinkForm()}>
+                    + Add
+                  </button>
+                </div>
+                {links.length === 0 && !linkFormOpen ? (
+                  <p className="pk-links-empty">No links attached.</p>
+                ) : (
+                  <div className="pk-links">
+                    {links.map((link) => (
+                      <div key={link.id} className="pk-link">
+                        <button
+                          type="button"
+                          className="pk-link-open"
+                          onClick={() => clickLink(link)}
+                          title={
+                            link.kind === "page"
+                              ? "Open this workspace page"
+                              : "Open in a new tab"
+                          }
+                        >
+                          {link.kind === "page" ? (
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <rect x="4" y="4" width="16" height="16" rx="3" />
+                              <path d="M9 9h11M9 14h11" />
+                            </svg>
+                          ) : (
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
+                              <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
+                            </svg>
+                          )}
+                          <span className="pk-pill">
+                            <b>{link.kind === "page" ? "PAGE" : "URL"}</b>
+                            <span>{link.label}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`pk-link-x${armedLinkId === link.id ? " armed" : ""}`}
+                          aria-label={
+                            armedLinkId === link.id ? "Confirm delete link" : "Delete link"
+                          }
+                          onClick={() => void deleteLink(link)}
+                        >
+                          {armedLinkId === link.id ? (
+                            "Confirm"
+                          ) : (
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M6 6l12 12M18 6L6 18" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {linkFormOpen && (
+                  <form
+                    className="pk-linkform"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void submitLink();
+                    }}
+                  >
+                    <div className="pk-linkform-row">
+                      <input
+                        className="pk-in"
+                        placeholder="Label"
+                        value={linkLabel}
+                        onChange={(e) => setLinkLabel(e.target.value)}
+                        aria-label="Link label"
+                        autoFocus
+                      />
+                      <span className="pk-kind">
+                        <button
+                          type="button"
+                          className={`pk-kind-btn${linkKind === "url" ? " on" : ""}`}
+                          aria-pressed={linkKind === "url"}
+                          onClick={() => setLinkKind("url")}
+                        >
+                          URL
+                        </button>
+                        <button
+                          type="button"
+                          className={`pk-kind-btn${linkKind === "page" ? " on" : ""}`}
+                          aria-pressed={linkKind === "page"}
+                          onClick={() => setLinkKind("page")}
+                        >
+                          Page
+                        </button>
+                      </span>
+                    </div>
+                    <div className="pk-linkform-row">
+                      {linkKind === "url" ? (
+                        <input
+                          className="pk-in"
+                          placeholder="https://…"
+                          value={linkUrl}
+                          onChange={(e) => setLinkUrl(e.target.value)}
+                          aria-label="Destination URL"
+                        />
+                      ) : (
+                        <select
+                          className="pk-in"
+                          value={linkPageId}
+                          onChange={(e) => setLinkPageId(e.target.value)}
+                          aria-label="Destination page"
+                        >
+                          <option value="">Choose a page…</option>
+                          {(pages ?? []).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.title || "Untitled"}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <button type="submit" className="pk-mini">
+                        Attach
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="pk-meta">
+                  <span>
+                    Created <b>{stamp(card.createdAt)}</b>
+                  </span>
+                  <span>
+                    Updated <b>{stamp(card.updatedAt)}</b>
+                  </span>
+                  <span>
+                    Lane <b>{COLUMN_LABELS[card.column]}</b>
+                  </span>
+                </div>
+              </div>
+
+              {/* ---------- instrument dock ---------- */}
+              <aside className="pk-dock" aria-label="Instrument dock">
+                <div className="pk-dock-head">
+                  <span className="dot" aria-hidden="true" />
+                  Instrument dock
+                </div>
+
+                <div className="pk-dial">
+                  <div className="pk-k">Status</div>
+                  <div className="pk-dialring">
+                    <div className="pk-gauge" style={gaugeStyle} aria-hidden="true">
+                      <b>{COLUMN_TAG[card.column]}</b>
+                    </div>
+                    <div className="pk-dv">
+                      <span className="pk-dv-txt">{COLUMN_LABELS[card.column]}</span>
+                      <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M6 9l6 6 6-6" />
+                      </svg>
+                      <select
+                        className="pk-dv-sel"
+                        aria-label="Status"
+                        value={card.column}
+                        onChange={(e) => void patchCard({ column: e.target.value })}
+                      >
+                        {Object.entries(COLUMN_LABELS).map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pk-dial">
+                  <div className="pk-k">Priority · load {load}</div>
+                  <div className={`pk-hollow${card.priority >= 3 ? " high" : ""}`}>
+                    <i style={{ width: `${(card.priority / 3) * 100}%` }} />
+                  </div>
+                  <div className="pk-dv">
+                    <span className={`pk-dv-txt${card.priority === 0 ? " muted" : ""}`}>
+                      {PRIORITY_LABELS[card.priority] ?? PRIORITY_LABELS[0]}
+                    </span>
+                    <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
                     <select
-                      className="peek-ctl peek-link-dest"
-                      value={linkPageId}
-                      onChange={(e) => setLinkPageId(e.target.value)}
-                      aria-label="Destination page"
+                      className="pk-dv-sel"
+                      aria-label="Priority"
+                      value={card.priority}
+                      onChange={(e) => void patchCard({ priority: Number(e.target.value) })}
                     >
-                      <option value="">Choose a page…</option>
-                      {(pages ?? []).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.title || "Untitled"}
+                      {PRIORITY_LABELS.map((label, i) => (
+                        <option key={label} value={i}>
+                          {label}
                         </option>
                       ))}
                     </select>
-                  )}
-                  <button type="submit" className="peek-send peek-send--link">
-                    Add
-                  </button>
-                </form>
-              )}
-            </section>
+                  </div>
+                </div>
 
-            <section className="peek-section">
-              <span className="peek-label">COMMENTS</span>
-              <div className="peek-comments">
-                {threads.length === 0 && (
-                  <p className="peek-empty">Be the first to comment.</p>
-                )}
+                <div className="pk-dial">
+                  <div className="pk-k">Due {dueUnit && <span>{dueUnit}</span>}</div>
+                  <div className="pk-dv">
+                    {dialEdit === "due" ? (
+                      <input
+                        type="date"
+                        className="pk-dv-in"
+                        aria-label="Due date"
+                        autoFocus
+                        value={card.dueDate ? card.dueDate.slice(0, 10) : ""}
+                        onChange={(e) =>
+                          void patchCard({
+                            dueDate: e.target.value
+                              ? new Date(`${e.target.value}T00:00:00Z`).toISOString()
+                              : null,
+                          })
+                        }
+                        onBlur={() => setDialEdit(null)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setDialEdit(null);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className="pk-dv-hit"
+                        aria-label={
+                          card.dueDate
+                            ? `Set due date, currently ${formatDay(card.dueDate)}`
+                            : "Set due date, currently none"
+                        }
+                        onClick={() => setDialEdit("due")}
+                      >
+                        <span className={`pk-dv-txt${card.dueDate ? "" : " muted"}`}>
+                          {card.dueDate ? formatDay(card.dueDate) : "Not set"}
+                        </span>
+                        <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M6 9l6 6 6-6" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pk-dial">
+                  <div className="pk-k">Assigned</div>
+                  <div className="pk-dv">
+                    <span className={`pk-dv-txt${unassigned ? " muted" : ""}`}>{assigneeName}</span>
+                    <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                    <select
+                      className="pk-dv-sel"
+                      aria-label="Assigned to"
+                      value={card.assignedTo ?? ""}
+                      onChange={(e) => void patchCard({ assignedTo: e.target.value || null })}
+                    >
+                      <option value="">Unassigned</option>
+                      <option value="user">Me</option>
+                      {agents
+                        .filter((a) => a.active)
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="pk-dial">
+                  <div className="pk-k">Reminder {reminderUnit && <span>{reminderUnit}</span>}</div>
+                  <div className="pk-dv">
+                    {dialEdit === "remind" ? (
+                      <input
+                        type="datetime-local"
+                        className="pk-dv-in"
+                        aria-label="Remind at"
+                        autoFocus
+                        value={toLocalInput(card.remindAt)}
+                        onChange={(e) => void patchCard({ remindAt: fromLocalInput(e.target.value) })}
+                        onBlur={() => setDialEdit(null)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setDialEdit(null);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className="pk-dv-hit"
+                        aria-label={
+                          card.remindAt
+                            ? `Set reminder, currently ${stamp(card.remindAt)}`
+                            : "Set reminder, currently none"
+                        }
+                        onClick={() => setDialEdit("remind")}
+                      >
+                        <span className={`pk-dv-txt${card.remindAt ? "" : " muted"}`}>
+                          {card.remindAt ? clockOf(card.remindAt) : "No reminder"}
+                        </span>
+                        <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M6 9l6 6 6-6" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pk-save">
+                  <span className="led" aria-hidden="true" />
+                  Synced {relTime(card.updatedAt, new Date())} · autosave on
+                </div>
+              </aside>
+            </div>
+
+            {/* ---------- comments compartment ---------- */}
+            <footer className="pk-compart">
+              <div className="pk-comp-head">
+                <span className="t">Comments</span>
+                <span className="n">{comments.length}</span>
+                <span className="quiet">threaded</span>
+              </div>
+              <div className="pk-comp-scroll">
+                {threads.length === 0 && <p className="pk-empty">Be the first to comment.</p>}
                 {threads.map((cm) => (
-                  <div key={cm.id} className="peek-thread">
+                  <div key={cm.id} className="pk-thread">
                     <CommentRow
                       comment={cm}
                       onReply={() => {
@@ -985,62 +1584,71 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                         composerRef.current?.focus();
                       }}
                     />
-                    <div className="peek-replies">
-                      {repliesFor(cm.id).map((reply) => (
-                        <CommentRow
-                          key={reply.id}
-                          comment={reply}
-                          isReply
-                          onReply={() => {
-                            setReplyTo({ id: reply.id, author: reply.authorName ?? "comment" });
-                            composerRef.current?.focus();
-                          }}
-                        />
-                      ))}
-                    </div>
+                    {repliesFor(cm.id).length > 0 && (
+                      <div className="pk-replies">
+                        {repliesFor(cm.id).map((reply) => (
+                          <CommentRow
+                            key={reply.id}
+                            comment={reply}
+                            isReply
+                            onReply={() => {
+                              setReplyTo({ id: reply.id, author: reply.authorName ?? "comment" });
+                              composerRef.current?.focus();
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
-              <form
-                className="peek-composer"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void postComment();
-                }}
-              >
+              <div className="pk-comp-foot">
                 {replyTo && (
-                  <div className="peek-reply-hint">
+                  <div className="pk-replyhint">
                     Replying to {replyTo.author}
                     <button
                       type="button"
-                      className="peek-reply-cancel"
                       aria-label="Cancel reply"
                       onClick={() => setReplyTo(null)}
                     >
-                      x
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M6 6l12 12M18 6L6 18" />
+                      </svg>
                     </button>
                   </div>
                 )}
-                <div className="peek-composer-row">
+                <form
+                  className="pk-composer"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void postComment();
+                  }}
+                >
+                  <div className="pk-cavatar" aria-hidden="true">
+                    {initialsOf("Me", "ME")}
+                  </div>
                   <textarea
-                    className="peek-ctl peek-composer-input"
+                    className="pk-comp-in"
                     aria-label="Write a comment"
-                    placeholder="Write a comment…"
-                    rows={2}
+                    placeholder={replyTo ? `Reply to ${replyTo.author}…` : "Write a comment…"}
+                    rows={1}
                     value={commentText}
                     ref={composerRef}
                     onChange={(e) => setCommentText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void postComment();
+                      }
+                    }}
                   />
-                  <button
-                    type="submit"
-                    className="peek-send"
-                    disabled={!commentText.trim()}
-                  >
-                    Send
+                  <button type="submit" className="pk-dispatch" disabled={!commentText.trim()}>
+                    Dispatch
                   </button>
-                </div>
-              </form>
-            </section>
+                </form>
+                <div className="pk-footnote">Enter sends · Shift+Enter adds a line · Esc closes the brief</div>
+              </div>
+            </footer>
           </>
         )}
       </div>
@@ -1058,19 +1666,23 @@ function CommentRow({
   isReply?: boolean;
   onReply: () => void;
 }) {
+  const name = comment.authorName ?? (comment.authorType === "agent" ? "Agent" : "User");
+  const avatarClass = `pk-cavatar${comment.authorType === "agent" ? " alt" : ""}`;
   return (
-    <div className={`peek-comment${isReply ? " peek-comment--reply" : ""}`}>
-      <span
-        className={`peek-author peek-author--${comment.authorType}`}
-        title={comment.authorType === "agent" ? "Agent" : "User"}
-      >
-        {comment.authorName ?? (comment.authorType === "agent" ? "Agent" : "User")}
-      </span>
-      <span className="peek-when">{relTime(comment.createdAt, new Date())}</span>
-      <span className="peek-body">{comment.body}</span>
-      <button type="button" className="peek-reply-btn" onClick={onReply}>
-        Reply
-      </button>
+    <div className={`pk-comment${isReply ? " pk-comment--reply" : ""}`}>
+      <div className={avatarClass} aria-hidden="true">
+        {initialsOf(name, comment.authorType === "agent" ? "AG" : "ME")}
+      </div>
+      <div className="pk-cmain">
+        <div className="pk-cmeta">
+          <span className="pk-who">{name}</span>
+          <span className="pk-when">{stamp(comment.createdAt)}</span>
+          <button type="button" className="pk-reply-btn" onClick={onReply}>
+            Reply
+          </button>
+        </div>
+        <div className="pk-cbody">{comment.body}</div>
+      </div>
     </div>
   );
 }

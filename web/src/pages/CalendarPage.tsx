@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
 import { api } from "../api/client";
 import {
   dateKey,
@@ -12,25 +20,32 @@ import {
 } from "../lib/recurrence";
 
 /* ---------------------------------------------------------------------------
-   Crescent Calendar page — Frost Console rebuild (stage 2B).
+   Crescent Calendar page — Event-dial rebuild (stage 2D).
 
    Layout contract
      .fc-page
-       .fc-head    title + mono readout + month/week/list switch
-                   + New event (frost primary) + Today (ghost)
-       .fc-body    .fc-layout → month/week grid panel  +  day panel
-       draft form  (inline panel under the body)
+       .fc-head    caps label + month/week/list switch
+                   + New event (cyan-gradient pill) + Today (ghost)
+       .fc-body    .fc-layout → grid panel  +  right-hand day agenda
+       .fc-ev-*    centre pop-up ("Event dial") for create + edit
 
    Rules the markup obeys
-     · the month grid is a 7-column grid of frosted day cells; every chip
-       lives inside its own cell, so nothing can ever overlap
+     · the month grid is the agenda-1 backdrop: 7 frosted cells per row, mono
+       weekday header, quiet out-of-month numerals, chips, today ring
+     · the week grid is the agenda-2 backdrop: mono hour gutter + seven tall
+       banded cells
+     · every day cell is one big select target (role=button, Enter/Space);
+       chips stop propagation so an existing event still opens its editor
      · a cell shows at most MAX_CHIPS chips and then a monospaced "+N more"
-     · chips carry the event colour on a 3px left rail plus a tinted wash —
-       the colour is never used for the text
-     · today is the only cell that gets the ice-cyan inset ring
+     · the right-hand day panel is the agenda-2 day dial: big numeral, mono
+       meta, 58px hour-tick gutter, colour-chipped rows, all-day flag row,
+       empty-state hint and a "New event" primary — it is a SIDE PANEL and
+       never becomes a modal
+     · no emoji: only inline SVG chevrons / close / plus / arrow
 
-   All styling lives in the PAGE_CSS block below; index.css and shell.css are
-   untouched. Every event, recurrence and API behaviour is unchanged.
+   All styling lives in PAGE_CSS below; index.css and shell.css are untouched.
+   Event fetch range, recurrence expansion, task reminders, list view, API
+   calls and delete semantics are unchanged.
    ------------------------------------------------------------------------- */
 
 interface CalendarEvent extends RecurringEventLike {
@@ -55,6 +70,12 @@ interface EventDraft {
   color: string;
 }
 
+/** What the open draft belongs to: the edited row plus the occurrence day. */
+interface DraftContext {
+  event: CalendarEvent | null;
+  day: string;
+}
+
 type CalView = "month" | "week" | "list";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -73,12 +94,21 @@ const REPEAT_RULES: { value: RepeatRule; label: string }[] = [
   { value: "monthly-weekday", label: "Monthly (same weekday)" },
   { value: "yearly", label: "Yearly" },
 ];
+const REPEAT_SHORT: Record<RepeatRule, string> = {
+  none: "Off",
+  daily: "Daily",
+  weekly: "Weekly",
+  monthly: "Monthly",
+  "monthly-weekday": "Monthly · wd",
+  yearly: "Yearly",
+};
 /* Frost Console palette for the colour picker: ice, teal, violet, rose, green
    and steel. No blue, no warm amber. */
 const SWATCHES = [
   "#0369a1", "#0f766e", "#6d28d9", "#be123c", "#15803d", "#0e7490", "#334155",
 ];
 const MAX_CHIPS = 3;
+const TICK_HOURS = ["08:00", "11:00", "14:00", "17:00", "20:00"];
 
 function firstOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -177,28 +207,38 @@ function normalizeHex(color: string | null | undefined): string | null {
 }
 
 /**
- * Chip variables: the event colour drives a 3px left rail and a faint wash.
- * Reminders fall back to teal, plain events to steel — ice-cyan stays reserved
- * for interactive and active states.
+ * Chip variables: the event colour drives a 3px left rail, a 2.5% wash and a
+ * hairline of the same hue. Reminders fall back to teal, plain events to
+ * steel — ice-cyan stays reserved for interactive and active states.
  */
 function chipStyle(event: RecurringEventLike): CSSProperties {
   const hex = normalizeHex(event.color);
   if (hex) {
     return {
       "--chip-rail": hex,
-      "--chip-wash": `${hex}14`,
+      "--chip-wash": `${hex}18`,
+      "--chip-line": `${hex}3d`,
     } as CSSProperties;
   }
   if (event.kind === "reminder") {
     return {
-      "--chip-rail": "var(--frost-teal)",
-      "--chip-wash": "var(--frost-teal-wash)",
+      "--chip-rail": "#0f766e",
+      "--chip-wash": "rgba(20, 184, 166, 0.10)",
+      "--chip-line": "rgba(20, 184, 166, 0.28)",
     } as CSSProperties;
   }
   return {
-    "--chip-rail": "var(--frost-steel)",
-    "--chip-wash": "rgba(15, 23, 42, 0.045)",
+    "--chip-rail": "#64748b",
+    "--chip-wash": "rgba(100, 116, 139, 0.10)",
+    "--chip-line": "rgba(100, 116, 139, 0.26)",
   } as CSSProperties;
+}
+
+/** A solid rail colour for the day-panel bar. */
+function railColor(event: RecurringEventLike): string {
+  const hex = normalizeHex(event.color);
+  if (hex) return hex;
+  return event.kind === "reminder" ? "#0f766e" : "#0ea5e9";
 }
 
 /** The events endpoint answers with a bare list or a wrapped envelope. */
@@ -225,364 +265,805 @@ function syncDayToMonth(monthDate: Date, currentKey: string): string {
   );
 }
 
+/** ISO week number, Monday-first. */
+function weekNumber(d: Date): number {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = (t.getUTCDay() + 6) % 7;
+  t.setUTCDate(t.getUTCDate() - dayNum + 3);
+  const firstThursday = new Date(Date.UTC(t.getUTCFullYear(), 0, 4));
+  const fDayNum = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - fDayNum + 3);
+  return 1 + Math.round((t.getTime() - firstThursday.getTime()) / (7 * 86_400_000));
+}
+
+function dayOfYear(d: Date): number {
+  const start = new Date(d.getFullYear(), 0, 1);
+  const here = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.round((here.getTime() - start.getTime()) / 86_400_000) + 1;
+}
+
+/** "Tue · 28 Oct 2026" for the date station. */
+function longDateLabel(key: string): string {
+  const d = parseDateKey(key);
+  if (!d) return key;
+  return `${WEEKDAYS[d.getDay()]} · ${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`;
+}
+
+/** Countdown chip for the parked side card: T-3d / TODAY / T+2d. */
+function countdownLabel(key: string): string {
+  const d = parseDateKey(key);
+  if (!d) return "T—";
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.round((d.getTime() - today.getTime()) / 86_400_000);
+  if (days === 0) return "TODAY";
+  return days > 0 ? `T-${days}d` : `T+${Math.abs(days)}d`;
+}
+
+/** Side-card sub line: the size of the block. */
+function windowLabel(draft: EventDraft): string {
+  if (draft.allDay) return "all-day block";
+  const start = draft.time ? hhmmToMinutes(draft.time) : null;
+  const end = draft.endTime ? hhmmToMinutes(draft.endTime) : null;
+  if (start === null) return "no time set";
+  if (end === null) return `opens ${draft.time}`;
+  const mins = end > start ? end - start : end + 1440 - start;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  const len = h ? `${h}h${m ? String(m).padStart(2, "0") : ""}` : `${m}m`;
+  return `${draft.time} · ${len} block`;
+}
+
 /* self-contained layout CSS — index.css and shell.css are not touched */
 const PAGE_CSS = `
-.fc-page { font-size: 13px; }
+.fc-page {
+  /* page palette (glacier / panel / ink / ice / hairline) */
+  --fc-glacier: #f2f6fa;
+  --fc-a: #ffffff; --fc-b: #f7fafd;
+  --fc-ink: #0e1b28; --fc-ink-2: #40506a; --fc-ink-3: #6b7a92;
+  --fc-cyan: #0ea5e9; --fc-cyan2: #22d3ee;
+  --fc-hair: #d7e1ec; --fc-hair-strong: #bfcfde;
+  --fc-red: #e5484d;
+  --fc-grad: linear-gradient(180deg, #ffffff 0%, #f7fafd 100%);
+  --fc-cyan-grad: linear-gradient(135deg, #0ea5e9 0%, #22d3ee 100%);
+  color: var(--fc-ink);
+  font-size: 13px;
+}
 /* the template .btn is full width; inside the page every control is compact */
 .fc-page .btn:not(.btn-block) { width: auto; }
 
 /* ---------- head ---------- */
-.fc-page .fc-head { align-items: center; }
-.fc-head-main { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.fc-head-actions { margin-left: auto; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.fc-page .fc-head { align-items: flex-end; }
+.fc-head-main { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; min-width: 0; }
+.fc-caps {
+  display: block; font-family: var(--frost-mono); font-size: 10px; font-weight: 500;
+  letter-spacing: 0.2em; text-transform: uppercase; color: var(--fc-ink-3);
+  margin-bottom: 4px;
+}
+.fc-page .fc-title {
+  font-size: 19px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2;
+  color: var(--fc-ink);
+}
+.fc-stepper { display: flex; align-items: center; gap: 6px; padding-bottom: 3px; }
+.fc-step-btn {
+  width: 26px; height: 26px; flex: none; display: grid; place-items: center;
+  border-radius: 7px; border: 1px solid var(--fc-hair); background: #ffffff;
+  color: var(--fc-ink-3); cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.fc-step-btn:hover { border-color: var(--fc-cyan); color: var(--fc-cyan); background: var(--fc-b); }
+.fc-step-btn:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
 .fc-readout {
-  font-family: var(--frost-mono); font-size: 11px; font-weight: 600;
-  letter-spacing: 0.12em; text-transform: uppercase; color: var(--frost-ink-2);
-  padding: 3px 9px; border-radius: 6px;
-  border: 1px solid var(--frost-hair-soft); background: var(--frost-panel-2);
+  font-family: var(--frost-mono); font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.16em; text-transform: uppercase; color: var(--fc-ink-2);
+  padding: 6px 11px; border-radius: 8px;
+  border: 1px solid var(--fc-hair); background: var(--fc-grad);
   white-space: nowrap;
 }
-.fc-nav-btn {
-  width: 28px; height: 28px; flex: none; display: grid; place-items: center;
-  border-radius: 8px; border: 1px solid var(--frost-hair);
-  background: var(--frost-panel-2); color: var(--frost-ink-2);
-  font: inherit; font-size: 14px; line-height: 1; cursor: pointer;
-  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-.fc-nav-btn:hover {
-  background: var(--frost-ice-wash); border-color: rgba(14, 165, 233, 0.38);
-  color: var(--frost-ice-deep);
-}
-.fc-nav-btn:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
+.fc-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-/* segmented view switch — the active segment is the only ice-cyan block */
+/* segmented view switch — the active segment is the only filled block */
 .fc-segmented {
-  display: inline-flex; gap: 2px; padding: 2px; border-radius: 10px;
-  background: var(--frost-panel-3); border: 1px solid var(--frost-hair);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px;
+  background: var(--fc-b); border: 1px solid var(--fc-hair);
 }
 .fc-segmented button {
-  border: none; background: transparent; color: var(--frost-ink-2);
-  font-family: var(--frost-mono); font-size: 10.5px; font-weight: 600;
-  letter-spacing: 0.1em; text-transform: uppercase;
-  padding: 6px 13px; border-radius: 8px; cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  border: none; background: transparent; color: var(--fc-ink-3);
+  font-family: var(--frost-mono); font-size: 10px; font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase;
+  padding: 6px 12px; border-radius: 7px; cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
 }
-.fc-segmented button:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.fc-segmented button:hover { background: rgba(14, 165, 233, 0.08); color: #0b7fb5; }
 .fc-segmented button[aria-checked="true"] {
-  background: linear-gradient(180deg, var(--frost-ice) 0%, #0284c7 100%);
-  color: #ffffff; box-shadow: var(--frost-glow);
+  background: var(--fc-cyan-grad); color: #ffffff;
+  box-shadow: 0 6px 14px -9px rgba(14, 165, 233, 0.95);
 }
-.fc-segmented button:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.fc-segmented button:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+
+/* cyan-gradient primary + hairline ghost, mono small-caps */
+.fc-btn-add {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-family: var(--frost-mono); font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.16em; text-transform: uppercase;
+  padding: 9px 16px; border-radius: 999px; border: none;
+  background: var(--fc-cyan-grad); color: #ffffff; cursor: pointer;
+  box-shadow: 0 8px 18px -11px rgba(14, 165, 233, 0.95);
+  transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+.fc-btn-add:hover { box-shadow: 0 10px 24px -10px rgba(14, 165, 233, 0.95); transform: translateY(-1px); }
+.fc-btn-add:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+.fc-btn-ghost {
+  font-family: var(--frost-mono); font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.16em; text-transform: uppercase;
+  padding: 9px 15px; border-radius: 999px;
+  border: 1px solid var(--fc-hair-strong); background: transparent;
+  color: var(--fc-ink-2); cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.fc-btn-ghost:hover { border-color: var(--fc-ink-3); color: var(--fc-ink); background: var(--fc-b); }
+.fc-btn-ghost:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
 
 /* ---------- layout ---------- */
 .fc-body { display: block; }
 .fc-layout {
-  display: grid; grid-template-columns: minmax(0, 1fr) 322px; gap: 18px; align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 16px; align-items: start;
 }
 @media (max-width: 1080px) { .fc-layout { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- panels ---------- */
-.fc-panel {
-  background: var(--frost-panel);
-  border: 1px solid var(--frost-hair);
+.fc-page .fc-panel {
+  background: var(--fc-grad);
+  border: 1px solid var(--fc-hair);
   border-radius: 14px;
-  box-shadow: var(--frost-shadow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 12px 30px -26px rgba(14, 27, 40, 0.5);
   overflow: hidden;
 }
-.fc-panel-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 11px 16px;
-  border-bottom: 1px solid var(--frost-hair-soft);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.66), rgba(248, 250, 252, 0.28));
+.fc-page .fc-panel-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--fc-hair);
+  background: rgba(247, 250, 253, 0.7);
 }
 .fc-panel-title {
-  font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--frost-ink-2); white-space: nowrap;
+  font-family: var(--frost-mono); font-size: 10px; font-weight: 600;
+  letter-spacing: 0.22em; text-transform: uppercase; color: var(--fc-ink-3);
+  white-space: nowrap;
 }
 .fc-panel-hint {
-  font-family: var(--frost-mono); font-size: 10px; letter-spacing: 0.08em;
-  text-transform: uppercase; color: var(--frost-ink-3);
+  font-family: var(--frost-mono); font-size: 9.5px; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--fc-ink-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.fc-panel-bd { padding: 14px 16px 16px; }
+.fc-panel-bd { padding: 12px; }
 
-/* ---------- month / week grid ---------- */
-.fc-weekdays {
-  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 9px;
-  margin-bottom: 9px;
+/* ---------- month view (agenda-1 backdrop) ---------- */
+.fc-dow {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px;
+  margin-bottom: 7px;
+}
+.fc-dow span {
   font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
-  letter-spacing: 0.16em; text-transform: uppercase; color: var(--frost-ink-3);
+  letter-spacing: 0.2em; text-transform: uppercase; color: var(--fc-ink-3);
+  text-align: center;
 }
-.fc-weekdays span { text-align: center; }
-.fc-cells { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 9px; }
-/* the week view is a single band of seven taller cells */
-.fc-cells.is-week .fc-day { min-height: 188px; }
+.fc-month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
 
+/* ---------- week view (agenda-2 backdrop) ---------- */
+.fc-week-head {
+  display: grid; grid-template-columns: 44px repeat(7, minmax(0, 1fr)); gap: 7px;
+  margin-bottom: 7px;
+}
+.fc-week-head .fc-gh {
+  font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
+  letter-spacing: 0.18em; text-transform: uppercase; color: var(--fc-ink-3);
+  text-align: center;
+}
+.fc-week-body { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 7px; }
+.fc-axis {
+  display: flex; flex-direction: column; justify-content: space-between;
+  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.06em;
+  color: var(--fc-ink-3); text-align: right; padding: 9px 0 12px;
+}
+.fc-axis span { position: relative; }
+.fc-axis span::after {
+  content: ""; position: absolute; right: -5px; top: 50%; width: 4px; height: 1px;
+  background: var(--fc-hair-strong);
+}
+.fc-week-cols { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
+.fc-week-cols .fc-day { min-height: 250px; }
+
+/* ---------- day cell ---------- */
 .fc-day {
-  min-width: 0; min-height: 104px;
-  display: flex; flex-direction: column; gap: 6px;
+  position: relative; min-width: 0; min-height: 96px;
+  container-type: inline-size; container-name: daycell;
+  display: flex; flex-direction: column; gap: 5px;
   padding: 7px 7px 8px; border-radius: 10px;
-  background: rgba(248, 250, 252, 0.66);
-  border: 1px solid var(--frost-hair);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74);
-  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  background: var(--fc-grad);
+  border: 1px solid var(--fc-hair);
+  cursor: pointer; text-align: left;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
 }
-.fc-day:hover {
-  background: rgba(252, 253, 255, 0.88);
-  border-color: rgba(14, 165, 233, 0.30);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.86), var(--frost-shadow);
-}
+.fc-day:hover { border-color: rgba(14, 165, 233, 0.45); box-shadow: 0 10px 22px -20px rgba(14, 27, 40, 0.6); }
+.fc-day:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
 /* a day that belongs to the neighbouring month reads as quieter */
-.fc-day.is-out { background: rgba(240, 244, 248, 0.42); border-color: var(--frost-hair-soft); box-shadow: none; }
-.fc-day.is-pad { background: transparent; border-color: transparent; box-shadow: none; min-height: 0; }
-.fc-day.is-pad:hover { background: transparent; border-color: transparent; box-shadow: none; }
-/* today: the only cell that gets the ice-cyan inset ring */
-.fc-day.is-today {
-  background: linear-gradient(180deg, rgba(14, 165, 233, 0.11) 0%, rgba(14, 165, 233, 0.05) 100%);
-  border-color: rgba(14, 165, 233, 0.32);
-  box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.55);
+.fc-day.is-out { background: rgba(247, 250, 253, 0.55); border-color: rgba(215, 225, 236, 0.7); }
+.fc-day.is-out .fc-day-num { color: var(--fc-ink-3); font-weight: 500; }
+/* today: ice-cyan inset ring plus a filled numeral, so "today" and
+   "selected" never read as the same state */
+.fc-day.is-today { border-color: var(--fc-cyan); box-shadow: inset 0 0 0 1px var(--fc-cyan); }
+.fc-day.is-today .fc-day-num {
+  background: var(--fc-cyan-grad); color: #ffffff;
+  border-radius: 5px; padding: 1px 5px;
 }
-.fc-day.is-selected { border-color: rgba(14, 165, 233, 0.42); }
-.fc-day.is-selected.is-today { box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.62); }
+/* selected: cyan wash, the day the right-hand panel is showing */
+.fc-day.is-selected {
+  border-color: rgba(14, 165, 233, 0.55);
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.08) 0%, var(--fc-b) 100%);
+}
+.fc-day.is-selected.is-today { box-shadow: inset 0 0 0 1px var(--fc-cyan); }
+.fc-day.is-selected:not(.is-today) .fc-day-num { color: #0b7fb5; }
 
 .fc-day-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .fc-day-num {
   font-family: var(--frost-mono); font-size: 11px; font-weight: 600;
-  line-height: 1.2; font-variant-numeric: tabular-nums;
-  color: var(--frost-ink-2); background: transparent; border: none;
-  padding: 2px 4px; margin: -2px -4px; border-radius: 6px; cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--fc-ink-2);
 }
-.fc-day-num:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
-.fc-day-num:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
-.fc-day.is-today .fc-day-num { color: var(--frost-ice-deep); font-weight: 700; }
-.fc-day.is-selected .fc-day-num { background: var(--frost-ice-wash-2); }
 .fc-day-count {
-  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.04em;
-  color: var(--frost-ink-3); flex: none;
+  font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.06em;
+  color: var(--fc-ink-3); flex: none;
 }
 
 /* chips: colour rides a 3px left rail plus a faint wash, never the text */
-.fc-day-chips { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fc-day-chips { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .fc-chip {
-  display: flex; align-items: baseline; gap: 5px;
-  width: 100%; min-width: 0;
-  padding: 2px 6px 2px 5px; border-radius: 6px;
-  border: 1px solid var(--frost-hair-soft);
-  border-left: 3px solid var(--chip-rail, var(--frost-steel));
-  background: var(--chip-wash, rgba(15, 23, 42, 0.045));
-  color: var(--frost-ink); font: inherit; text-align: left; cursor: pointer;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  display: flex; align-items: baseline; gap: 4px;
+  width: 100%; min-width: 0; overflow: hidden;
+  padding: 2px 5px 2px 4px; border-radius: 6px;
+  border: 1px solid var(--chip-line, rgba(14, 165, 233, 0.25));
+  border-left: 3px solid var(--chip-rail, var(--fc-cyan));
+  background: var(--chip-wash, rgba(14, 165, 233, 0.10));
+  font: inherit; text-align: left; cursor: pointer;
+  transition: box-shadow 0.14s ease, border-color 0.14s ease;
 }
-.fc-chip:hover {
-  border-color: var(--frost-hair-strong);
-  border-left-color: var(--chip-rail, var(--frost-steel));
-  box-shadow: var(--frost-shadow);
-}
-.fc-chip:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.fc-chip:hover { box-shadow: 0 6px 14px -12px rgba(14, 27, 40, 0.7); }
+.fc-chip:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
 .fc-chip-time {
-  flex: none; font-family: var(--frost-mono); font-size: 10.5px;
-  color: var(--frost-steel); letter-spacing: 0.01em; white-space: nowrap;
+  flex: none; font-family: var(--frost-mono); font-size: 9.5px;
+  color: var(--fc-ink-3); letter-spacing: 0.01em; white-space: nowrap;
 }
 .fc-chip-title {
-  flex: 1; min-width: 0; font-size: 12px; font-weight: 500; color: var(--frost-ink);
+  flex: 1; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--fc-ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* a narrow month cell keeps the title and drops the mono time, so the chip
+   never collapses to a single truncated glyph */
+@container daycell (max-width: 148px) {
+  .fc-chip { gap: 0; }
+  .fc-chip-time { display: none; }
 }
 .fc-more {
   align-self: flex-start;
-  font-family: var(--frost-mono); font-size: 9.5px; letter-spacing: 0.06em;
-  color: var(--frost-ink-3); background: transparent; border: none;
+  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.08em;
+  color: var(--fc-ink-3); background: transparent; border: none;
   padding: 1px 4px; border-radius: 5px; cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;
 }
-.fc-more:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
-.fc-more:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.fc-more:hover { background: rgba(14, 165, 233, 0.08); color: #0b7fb5; }
+.fc-more:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
 
 /* ---------- agenda (list) view ---------- */
 .fc-agenda-day {
   display: flex; align-items: baseline; gap: 9px; width: 100%;
   font-family: var(--frost-mono); font-size: 10px; font-weight: 600;
-  letter-spacing: 0.14em; text-transform: uppercase; color: var(--frost-ink-3);
+  letter-spacing: 0.18em; text-transform: uppercase; color: var(--fc-ink-3);
   background: transparent; border: none; padding: 14px 2px 7px; cursor: pointer;
   text-align: left;
 }
-.fc-agenda-day:hover { color: var(--frost-ice-deep); }
-.fc-agenda-day:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
-.fc-agenda-day .today-flag { color: var(--frost-ice-deep); }
+.fc-agenda-day:hover { color: #0b7fb5; }
+.fc-agenda-day:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+.fc-agenda-day .today-flag { color: var(--fc-cyan); }
 .fc-agenda-row {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 9px 11px; border-radius: 9px; text-align: left;
-  background: var(--frost-panel-flat); border: 1px solid var(--frost-hair-soft);
-  font: inherit; color: var(--frost-ink); cursor: pointer; margin-bottom: 6px;
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 9px 11px; border-radius: 10px; text-align: left;
+  background: #ffffff; border: 1px solid var(--fc-hair);
+  font: inherit; color: var(--fc-ink); cursor: pointer; margin-bottom: 6px;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.fc-agenda-row:hover { border-color: rgba(14, 165, 233, 0.32); box-shadow: var(--frost-shadow); }
-.fc-agenda-row:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
-.fc-agenda-row .fc-agenda-title { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fc-agenda-row .fc-agenda-time { flex: none; font-family: var(--frost-mono); font-size: 10.5px; color: var(--frost-steel); }
+.fc-agenda-row:hover { border-color: rgba(14, 165, 233, 0.45); box-shadow: 0 8px 18px -18px rgba(14, 27, 40, 0.7); }
+.fc-agenda-row:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+.fc-agenda-row .fc-agenda-bar { width: 3px; align-self: stretch; border-radius: 2px; flex: none; }
+.fc-agenda-row .fc-agenda-title {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fc-agenda-row .fc-agenda-time {
+  flex: none; font-family: var(--frost-mono); font-size: 10px; color: var(--fc-ink-3);
+}
 .fc-kind-badge {
   flex: none; font-family: var(--frost-mono); font-size: 9px; font-weight: 600;
-  letter-spacing: 0.1em; text-transform: uppercase;
-  padding: 2px 7px; border-radius: 5px;
-  border: 1px solid var(--frost-hair); background: var(--frost-panel-2); color: var(--frost-ink-2);
+  letter-spacing: 0.16em; text-transform: uppercase;
+  padding: 3px 8px; border-radius: 5px;
+  border: 1px solid rgba(14, 165, 233, 0.3); background: rgba(14, 165, 233, 0.08);
+  color: #0b7fb5;
 }
 .fc-kind-badge.is-reminder {
-  background: var(--frost-teal-wash); border-color: rgba(20, 184, 166, 0.30); color: #0f766e;
-}
-.fc-color-dot {
-  width: 8px; height: 8px; flex: none; border-radius: 2px;
-  background: var(--dot-color, var(--frost-steel));
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.14) inset;
+  background: rgba(20, 184, 166, 0.10); border-color: rgba(20, 184, 166, 0.32); color: #0f766e;
 }
 
-/* ---------- day panel ---------- */
-.fc-day-big {
-  display: flex; align-items: baseline; gap: 10px;
-  padding: 13px 16px 12px; border-bottom: 1px solid var(--frost-hair-soft);
-  background: linear-gradient(90deg, rgba(14, 165, 233, 0.08) 0%, rgba(255, 255, 255, 0) 68%);
+/* ---------- right-hand day panel (agenda-2 day dial) ---------- */
+.fc-daypanel { display: flex; flex-direction: column; }
+.fc-dp-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 14px; border-bottom: 1px solid var(--fc-hair);
+  background: rgba(247, 250, 253, 0.7);
 }
-.fc-day-big-num {
-  font-family: var(--frost-mono); font-size: 32px; font-weight: 600; line-height: 1;
-  color: var(--frost-ice-deep); font-variant-numeric: tabular-nums;
+.fc-dp-head .fc-caps { margin: 0; }
+.fc-dp-head-meta {
+  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--fc-cyan);
+  border: 1px solid rgba(14, 165, 233, 0.24); background: rgba(14, 165, 233, 0.07);
+  border-radius: 5px; padding: 2px 7px;
 }
-.fc-day-big-meta {
-  font-family: var(--frost-mono); font-size: 10px; letter-spacing: 0.12em;
-  text-transform: uppercase; color: var(--frost-ink-3);
+.fc-dp-dial { display: flex; align-items: flex-end; gap: 14px; padding: 14px 14px 12px; }
+.fc-dp-num {
+  font-family: var(--frost-mono); font-size: 50px; font-weight: 600; line-height: 0.9;
+  letter-spacing: -0.02em;
+  background: var(--fc-cyan-grad); -webkit-background-clip: text; background-clip: text;
+  color: transparent; font-variant-numeric: tabular-nums;
 }
-.fc-day-big-count {
-  margin-left: auto; font-family: var(--frost-mono); font-size: 10px;
-  letter-spacing: 0.1em; text-transform: uppercase; color: var(--frost-ink-3);
+.fc-dp-side { padding-bottom: 4px; min-width: 0; }
+.fc-dp-date {
+  font-family: var(--frost-mono); font-size: 11.5px; letter-spacing: 0.12em;
+  color: var(--fc-ink); white-space: nowrap;
 }
-.fc-day-rows { position: relative; padding: 4px 16px 14px 30px; }
-.fc-day-rows::before {
-  content: ""; position: absolute; left: 16px; top: 16px; bottom: 22px; width: 1px;
-  background: linear-gradient(180deg, rgba(14, 165, 233, 0.40), rgba(14, 165, 233, 0.08));
+.fc-dp-sub {
+  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--fc-ink-3); margin-top: 3px; white-space: nowrap;
 }
-.fc-day-row { position: relative; padding: 10px 0; border-bottom: 1px solid var(--frost-hair-soft); }
-.fc-day-row:last-child { border-bottom: none; }
-.fc-day-row::before {
-  content: ""; position: absolute; left: -18px; top: 15px; width: 8px; height: 8px;
-  border-radius: 50%; background: var(--dot-color, var(--frost-ice));
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+.fc-dp-strip {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px;
+  padding: 0 14px 12px;
 }
-.fc-day-row-top { display: flex; align-items: baseline; gap: 10px; }
-.fc-day-row-title {
-  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--frost-ink);
+.fc-ds {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 6px 1px; border-radius: 7px; border: 1px solid var(--fc-hair);
+  background: #ffffff; cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.fc-ds .fc-ds-n {
+  font-family: var(--frost-mono); font-size: 10.5px; color: var(--fc-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.fc-ds .fc-ds-w {
+  font-family: var(--frost-mono); font-size: 7px; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--fc-ink-3);
+}
+.fc-ds:hover { border-color: rgba(14, 165, 233, 0.45); }
+.fc-ds:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+.fc-ds.pas { opacity: 0.5; }
+.fc-ds.on { background: var(--fc-cyan-grad); border-color: transparent; }
+.fc-ds.on .fc-ds-n, .fc-ds.on .fc-ds-w { color: #ffffff; }
+
+.fc-dp-list { padding: 0 14px 6px; }
+.fc-dp-row { display: grid; grid-template-columns: 52px minmax(0, 1fr); margin-bottom: 8px; }
+.fc-dp-gutter {
+  font-family: var(--frost-mono); font-size: 10px; color: var(--fc-cyan);
+  text-align: right; padding: 13px 12px 0 0; position: relative; white-space: nowrap;
+}
+.fc-dp-gutter::after {
+  content: ""; position: absolute; right: 0; top: 21px; width: 6px; height: 2px;
+  background: var(--fc-cyan); border-radius: 2px;
+}
+.fc-dp-gutter.is-quiet { color: var(--fc-ink-3); }
+.fc-dp-gutter.is-quiet::after { background: var(--fc-hair-strong); }
+.fc-dp-gutter.is-allday { font-size: 9px; letter-spacing: 0.08em; color: var(--fc-ink-3); padding-top: 12px; }
+.fc-dp-gutter.is-allday::after { background: var(--fc-hair-strong); }
+
+.fc-dp-ev {
+  display: flex; align-items: center; gap: 9px; min-width: 0;
+  background: #ffffff; border: 1px solid var(--fc-hair); border-radius: 11px;
+  padding: 9px 10px; font: inherit; color: var(--fc-ink); text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+button.fc-dp-ev:hover { border-color: rgba(14, 165, 233, 0.45); box-shadow: 0 8px 18px -18px rgba(14, 27, 40, 0.7); }
+button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+.fc-dp-ev.is-allday {
+  border-style: dashed; border-color: rgba(34, 211, 238, 0.5);
+  background: rgba(34, 211, 238, 0.07);
+}
+.fc-dp-ev.is-task { cursor: default; }
+.fc-dp-bar { width: 3px; align-self: stretch; border-radius: 2px; flex: none; }
+.fc-dp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.fc-dp-name {
+  font-size: 12px; font-weight: 600; color: var(--fc-ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.fc-day-row-time {
-  flex: none; font-family: var(--frost-mono); font-size: 11.5px; font-weight: 600;
-  color: var(--frost-ink-2); font-variant-numeric: tabular-nums; white-space: nowrap;
-}
-.fc-day-row-meta {
-  margin-top: 3px; font-family: var(--frost-mono); font-size: 9.5px; letter-spacing: 0.04em;
-  text-transform: uppercase; color: var(--frost-ink-3);
+.fc-dp-evsub {
+  font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--fc-ink-3); margin-top: 2px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.fc-day-row-actions { display: flex; gap: 6px; margin-top: 8px; }
-.fc-mini {
-  font-family: var(--frost-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.1em;
-  text-transform: uppercase; padding: 4px 9px; border-radius: 6px;
-  border: 1px solid var(--frost-hair); background: var(--frost-panel-2);
-  color: var(--frost-ink-2); cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+.fc-dp-chip {
+  flex: none; font-family: var(--frost-mono); font-size: 8px; font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase; padding: 2px 6px; border-radius: 4px;
+  border: 1px solid rgba(14, 165, 233, 0.3); background: rgba(14, 165, 233, 0.08);
+  color: #0b7fb5;
 }
-.fc-mini:hover {
-  background: var(--frost-ice-wash); border-color: rgba(14, 165, 233, 0.38);
-  color: var(--frost-ice-deep);
+.fc-dp-chip.is-rem {
+  border-color: rgba(20, 184, 166, 0.32); background: rgba(20, 184, 166, 0.10); color: #0f766e;
 }
-.fc-mini:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
-.fc-mini.is-danger {
-  background: rgba(225, 29, 72, 0.05); border-color: rgba(225, 29, 72, 0.24); color: #be123c;
+.fc-dp-chip.is-task {
+  border-color: rgba(14, 165, 233, 0.34); background: rgba(255, 255, 255, 0.8); color: #0b7fb5;
 }
-.fc-mini.is-danger:hover {
-  background: rgba(225, 29, 72, 0.11); border-color: rgba(225, 29, 72, 0.42); color: #9f1239;
+.fc-dp-empty {
+  display: flex; align-items: center; gap: 9px; min-width: 0;
+  border: 1px dashed var(--fc-hair-strong); border-radius: 11px;
+  background: rgba(255, 255, 255, 0.62); padding: 10px 11px;
+}
+.fc-dp-empty span {
+  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.14em;
+  text-transform: uppercase; color: var(--fc-ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fc-dp-empty .fc-arrow { margin-left: auto; color: var(--fc-cyan); display: flex; flex: none; }
+.fc-dp-foot {
+  display: flex; align-items: center; gap: 8px;
+  padding: 11px 14px 13px; border-top: 1px solid var(--fc-hair);
+  background: rgba(247, 250, 253, 0.6); margin-top: auto;
+}
+.fc-dp-foot-meta {
+  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.14em;
+  text-transform: uppercase; color: var(--fc-ink-3); margin-right: auto;
+  white-space: nowrap;
 }
 
 /* ---------- task reminders (kanban remind_at, read-only merge) ---------- */
-/* month/week cell chips: cyan bolt dot + mono title + TASK chip */
 .fc-remind-chip {
   display: flex; align-items: baseline; gap: 5px;
   width: 100%; min-width: 0;
   padding: 2px 6px 2px 5px; border-radius: 6px;
   border: 1px solid rgba(14, 165, 233, 0.22);
-  border-left: 3px solid var(--frost-ice);
-  background: var(--frost-ice-wash);
+  border-left: 3px solid var(--fc-cyan);
+  background: rgba(14, 165, 233, 0.08);
 }
 .fc-remind-dot {
-  flex: none; width: 10px; height: 10px; line-height: 10px; text-align: center;
-  border-radius: 3px; background: var(--frost-ice);
-  color: #ffffff; font-family: var(--frost-mono); font-size: 8px; font-weight: 700;
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+  flex: none; width: 9px; height: 9px; line-height: 9px; text-align: center;
+  border-radius: 2px; background: var(--fc-cyan);
+  color: #ffffff; font-family: var(--frost-mono); font-size: 7px; font-weight: 700;
 }
 .fc-remind-chip-time {
-  flex: none; font-family: var(--frost-mono); font-size: 10px; font-weight: 600;
-  color: var(--frost-ice-deep); white-space: nowrap;
+  flex: none; font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
+  color: #0b7fb5; white-space: nowrap;
 }
 .fc-remind-chip-title {
-  flex: 1; min-width: 0; font-family: var(--frost-mono); font-size: 11px;
-  font-weight: 600; color: var(--frost-ink-2);
+  flex: 1; min-width: 0; font-family: var(--frost-mono); font-size: 10px;
+  font-weight: 600; color: var(--fc-ink-2);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .fc-remind-kind {
-  flex: none; font-family: var(--frost-mono); font-size: 8.5px; font-weight: 700;
-  letter-spacing: 0.12em;
+  flex: none; font-family: var(--frost-mono); font-size: 8px; font-weight: 700;
+  letter-spacing: 0.14em;
   padding: 0 5px; border-radius: 4px;
-  border: 1px solid rgba(14, 165, 233, 0.3); background: rgba(255, 255, 255, 0.72);
-  color: var(--frost-ice-deep);
-}
-/* day panel reminder block */
-.fc-day-reminds { padding-top: 10px; border-top: 1px dashed var(--frost-hair-soft); border-top-style: dashed; }
-.fc-remind-heading {
-  margin: 6px 0 4px; font-family: var(--frost-mono); font-size: 9px;
-  font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--frost-ice-deep);
+  border: 1px solid rgba(14, 165, 233, 0.3); background: rgba(255, 255, 255, 0.75);
+  color: #0b7fb5;
 }
 
-/* ---------- draft form ---------- */
-.fc-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; }
-.fc-form-grid .span2 { grid-column: 1 / -1; }
-.fc-form-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
-.fc-colors { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
-.fc-swatch {
-  width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--frost-hair-strong);
-  cursor: pointer; padding: 0; flex: none;
+/* ==================================================================
+   EVENT DIAL — centre pop-up (cal-event-2)
+   ================================================================== */
+.fc-ev-root {
+  position: fixed; inset: 0; z-index: 90;
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.fc-ev-dim {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse 55% 38% at 22% 8%, rgba(14, 165, 233, 0.10) 0%, rgba(14, 165, 233, 0) 60%),
+    rgba(14, 27, 40, 0.46);
+  animation: fc-ev-fade 0.16s ease-out;
+}
+.fc-ev-modal {
+  position: relative; z-index: 1;
+  width: 560px; max-width: 100%; max-height: calc(100vh - 36px);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--fc-grad);
+  border: 1px solid var(--fc-hair-strong); border-radius: 18px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9),
+              0 24px 60px rgba(14, 27, 40, 0.3),
+              0 0 0 1px rgba(14, 165, 233, 0.10);
+  animation: fc-ev-rise 0.18s ease-out;
+}
+.fc-ev-modal::before {
+  content: ""; position: absolute; top: -170px; left: -190px; width: 360px; height: 360px;
+  border-radius: 50%; border: 1px solid rgba(14, 165, 233, 0.11);
+  pointer-events: none; z-index: 0;
+}
+@keyframes fc-ev-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fc-ev-rise {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fc-ev-dim, .fc-ev-modal { animation: none; }
+}
+.fc-ev-form { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.fc-ev-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 16px 20px 13px; border-bottom: 1px solid var(--fc-hair);
+  position: relative; z-index: 1;
+}
+.fc-ev-caps {
+  font-family: var(--frost-mono); font-size: 10px; font-weight: 500;
+  letter-spacing: 0.26em; text-transform: uppercase; color: var(--fc-ink-3);
+}
+.fc-ev-caps b { color: var(--fc-cyan); font-weight: 600; }
+.fc-ev-close {
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  border-radius: 8px; border: 1px solid var(--fc-hair); background: #ffffff;
+  color: var(--fc-ink-3); cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.fc-ev-close:hover { border-color: var(--fc-hair-strong); color: var(--fc-ink); }
+.fc-ev-close:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+.fc-ev-body {
+  padding: 16px 18px 8px; overflow-y: auto; overflow-x: hidden; min-height: 0; flex: 1;
+}
+.fc-ev-label {
+  display: block; font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
+  letter-spacing: 0.22em; text-transform: uppercase; color: var(--fc-ink-3);
+  margin-bottom: 5px;
+}
+.fc-ev-title-row { display: flex; align-items: flex-end; gap: 12px; }
+.fc-ev-title-wrap { flex: 1; min-width: 0; }
+.fc-ev-title {
+  width: 100%; font: 700 25px/1.2 var(--sans-font, inherit); letter-spacing: -0.02em;
+  color: var(--fc-ink); background: transparent; border: none;
+  border-bottom: 1px solid transparent; outline: none; padding: 2px 0 6px;
+}
+.fc-ev-title::placeholder { color: rgba(107, 122, 146, 0.55); font-weight: 600; }
+.fc-ev-title:focus { border-bottom-color: var(--fc-cyan); }
+.fc-ev-coord {
+  font-family: var(--frost-mono); font-size: 10px; letter-spacing: 0.14em;
+  color: var(--fc-ink-3); padding-bottom: 9px; white-space: nowrap; flex: none;
+}
+/* mobile-only countdown strip (desktop shows the parked side card) */
+.fc-ev-sidebar {
+  display: none; align-items: center; gap: 12px;
+  margin: 0 0 12px; padding: 9px 12px;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.08), rgba(34, 211, 238, 0.10));
+  border: 1px solid rgba(14, 165, 233, 0.22); border-radius: 10px;
+}
+.fc-ev-sidebar .fc-ev-side-big { font-size: 17px; }
+.fc-ev-side-big {
+  font-family: var(--frost-mono); font-size: 22px; font-weight: 600; color: var(--fc-cyan);
+  line-height: 1.1;
+}
+.fc-ev-side-sub {
+  font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--fc-ink-3); margin-top: 3px;
+}
+
+/* dial: hairline rail with stations */
+.fc-ev-dial { position: relative; padding-left: 26px; margin-top: 14px; }
+.fc-ev-rail {
+  position: absolute; left: 9px; top: 10px; bottom: 14px; width: 2px;
+  background: linear-gradient(180deg, var(--fc-cyan) 0%, rgba(14, 165, 233, 0.16) 100%);
+  border-radius: 2px;
+}
+.fc-ev-station {
+  position: relative; background: #ffffff; border: 1px solid var(--fc-hair);
+  border-radius: 12px; padding: 10px 12px; margin-bottom: 11px;
+}
+.fc-ev-station::before {
+  content: ""; position: absolute; left: -21px; top: 15px;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--fc-cyan-grad); border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px var(--fc-hair-strong);
+}
+.fc-ev-station.is-off::before { background: #ffffff; border-color: #ffffff; box-shadow: 0 0 0 1px var(--fc-hair-strong); }
+.fc-ev-station.pas { margin-right: 118px; }
+.fc-ev-side {
+  position: absolute; right: -110px; top: 8px; width: 104px; text-align: right;
+}
+.fc-ev-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.fc-ev-row + .fc-ev-row {
+  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--fc-hair);
+}
+.fc-ev-tag {
+  flex: none; font-family: var(--frost-mono); font-size: 9px; font-weight: 600;
+  letter-spacing: 0.18em; text-transform: uppercase; color: var(--fc-cyan);
+  background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.22);
+  border-radius: 5px; padding: 2px 6px;
+}
+.fc-ev-tag.off {
+  color: var(--fc-ink-3); background: var(--fc-b); border-color: var(--fc-hair);
+}
+.fc-ev-row .fc-ev-label { margin: 0; }
+.fc-ev-spacer { flex: 1 1 auto; }
+.fc-ev-val {
+  font-size: 13px; font-weight: 600; color: var(--fc-ink); white-space: nowrap;
+}
+.fc-ev-val.mono { font-family: var(--frost-mono); font-size: 11.5px; letter-spacing: 0.03em; }
+.fc-ev-val.dim { color: var(--fc-ink-3); font-weight: 500; }
+
+/* inputs — mono values on white, cyan focus */
+.fc-ev-input {
+  font-family: var(--frost-mono); font-size: 12px; letter-spacing: 0.02em;
+  color: var(--fc-ink); background: #ffffff;
+  border: 1px solid var(--fc-hair); border-radius: 8px;
+  padding: 6px 9px; min-width: 0; outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.fc-ev-input:focus {
+  border-color: var(--fc-cyan); box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.fc-ev-input:disabled { color: var(--fc-ink-3); background: var(--fc-b); }
+.fc-ev-input.grow { flex: 1 1 140px; }
+.fc-ev-input.time { width: 104px; flex: none; }
+.fc-ev-dash { font-family: var(--frost-mono); font-size: 12px; color: var(--fc-ink-3); flex: none; }
+
+/* toggle switch */
+.fc-ev-toggle {
+  position: relative; width: 38px; height: 22px; flex: none;
+  border-radius: 11px; border: none; background: var(--fc-cyan-grad);
+  cursor: pointer; padding: 0;
+}
+.fc-ev-toggle .knob {
+  position: absolute; top: 3px; right: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(14, 27, 40, 0.25);
+  transition: left 0.15s ease, right 0.15s ease;
+}
+.fc-ev-toggle.off { background: var(--fc-hair-strong); }
+.fc-ev-toggle.off .knob { right: auto; left: 3px; }
+.fc-ev-toggle:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+
+/* compact mono choices (type, repeat) */
+.fc-ev-choice { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.fc-ev-pick {
+  font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
+  letter-spacing: 0.12em; text-transform: uppercase;
+  padding: 5px 9px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--fc-hair); background: var(--fc-b); color: var(--fc-ink-2);
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.fc-ev-pick:hover { border-color: var(--fc-cyan); color: var(--fc-cyan); }
+.fc-ev-pick.on {
+  border-color: rgba(14, 165, 233, 0.4); background: rgba(14, 165, 233, 0.1);
+  color: #0b7fb5;
+}
+.fc-ev-pick:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+
+/* colour swatches */
+.fc-ev-swatch {
+  width: 26px; height: 26px; flex: none; border-radius: 8px;
+  border: 1px solid var(--fc-hair-strong); cursor: pointer; padding: 0;
   transition: box-shadow 0.14s ease, transform 0.14s ease;
 }
-.fc-swatch:hover { transform: translateY(-1px); }
-.fc-swatch.checked { box-shadow: 0 0 0 2px var(--frost-ice-deep); }
-.fc-swatch:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
-.fc-color-input {
-  max-width: 118px; min-height: 34px; padding: 5px 9px;
-  border: 1px solid var(--frost-hair-strong); border-radius: 8px;
-  background: var(--frost-panel-flat); color: var(--frost-ink); font: inherit;
-  font-family: var(--frost-mono); font-size: 12px;
-}
-.fc-color-input:focus {
-  outline: none; border-color: rgba(14, 165, 233, 0.7);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
-}
-.fc-legend {
-  font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.14em;
-  text-transform: uppercase; color: var(--frost-ink-3); margin-bottom: 7px; padding: 0;
-}
-.fc-checkline { display: flex; align-items: center; gap: 8px; min-height: 42px; }
-.fc-checkline input { width: 17px; height: 17px; accent-color: var(--frost-ice); }
+.fc-ev-swatch:hover { transform: translateY(-1px); }
+.fc-ev-swatch.on { box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #0369a1; }
+.fc-ev-swatch:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+.fc-ev-input.hex { width: 112px; flex: none; }
 
-/* ---------- phones: chips collapse to dots ---------- */
-@media (max-width: 520px) {
-  .fc-day { min-height: 74px; padding: 6px; gap: 5px; }
-  .fc-cells.is-week .fc-day { min-height: 124px; }
-  .fc-weekdays, .fc-cells { gap: 6px; }
-  .fc-day-chips { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+/* notes — wide, at the bottom of the dial */
+.fc-ev-notes { margin: 2px 0 12px; }
+.fc-ev-notes textarea {
+  width: 100%; resize: vertical; min-height: 72px;
+  font-family: inherit; font-size: 13px; line-height: 1.5; color: var(--fc-ink-2);
+  background: #ffffff; border: 1px solid var(--fc-hair); border-radius: 12px;
+  padding: 11px 12px; outline: none;
+}
+.fc-ev-notes textarea:focus {
+  border-color: var(--fc-cyan); box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.fc-ev-error {
+  margin: 0 0 10px; font-family: var(--frost-mono); font-size: 10px;
+  letter-spacing: 0.08em; text-transform: uppercase; color: #b91c1c;
+  border: 1px solid rgba(229, 72, 77, 0.32); background: rgba(229, 72, 77, 0.07);
+  border-radius: 8px; padding: 7px 10px;
+}
+
+/* footer: red-lift delete · cyan-outlined cancel · cyan-gradient save */
+.fc-ev-foot {
+  display: flex; align-items: center; gap: 9px;
+  padding: 13px 18px 15px; border-top: 1px solid var(--fc-hair);
+  background: rgba(247, 250, 253, 0.7); position: relative; z-index: 1;
+}
+.fc-ev-btn {
+  font-family: var(--frost-mono); font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0.18em; text-transform: uppercase;
+  border-radius: 999px; padding: 10px 19px; cursor: pointer;
+  white-space: nowrap; border: none; background: transparent;
+  transition: box-shadow 0.15s ease, transform 0.15s ease, background 0.15s ease,
+              border-color 0.15s ease, color 0.15s ease;
+}
+.fc-ev-btn:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+.fc-ev-btn:disabled { opacity: 0.55; cursor: default; }
+.fc-ev-btn-del { border: 1px solid var(--fc-hair-strong); color: var(--fc-ink-3); }
+.fc-ev-btn-del:hover {
+  background: rgba(229, 72, 77, 0.07); border-color: var(--fc-red); color: var(--fc-red);
+  box-shadow: 0 6px 16px -10px rgba(229, 72, 77, 0.8);
+}
+.fc-ev-btn-cancel { background: #ffffff; border: 1px solid var(--fc-cyan); color: var(--fc-cyan); }
+.fc-ev-btn-cancel:hover { background: rgba(14, 165, 233, 0.07); box-shadow: 0 6px 16px -12px rgba(14, 165, 233, 0.9); }
+.fc-ev-btn-save { background: var(--fc-cyan-grad); color: #ffffff; box-shadow: 0 8px 20px -12px rgba(14, 165, 233, 0.95); }
+.fc-ev-btn-save:hover {
+  box-shadow: 0 10px 26px -12px rgba(14, 165, 233, 0.95); transform: translateY(-1px);
+}
+
+/* ---------- phones ---------- */
+@media (max-width: 700px) {
+  .fc-page { padding: 16px 12px; gap: 16px; }
+  .fc-head { gap: 10px; }
+  .fc-head-main { width: 100%; align-items: center; gap: 10px; }
+  .fc-stepper { margin-left: auto; padding-bottom: 0; }
+  .fc-readout { font-size: 9.5px; padding: 5px 8px; letter-spacing: 0.12em; }
+  .fc-page .fc-title { font-size: 16px; }
+  .fc-panel-bd { padding: 9px; }
+  .fc-dow, .fc-month-grid { gap: 4px; }
+  .fc-dow span { font-size: 8px; letter-spacing: 0.12em; }
+  .fc-day { min-height: 64px; padding: 5px 5px 6px; gap: 4px; border-radius: 8px; }
+  .fc-week-cols .fc-day { min-height: 160px; }
+  .fc-week-head, .fc-week-body { gap: 4px; grid-template-columns: 30px repeat(7, minmax(0, 1fr)); }
+  .fc-week-body { grid-template-columns: 30px minmax(0, 1fr); }
+  .fc-axis { font-size: 7.5px; padding: 5px 0 8px; }
+  .fc-week-head .fc-gh { font-size: 7.5px; letter-spacing: 0.06em; }
+  .fc-day-num { font-size: 9.5px; }
+  .fc-day-chips { flex-direction: row; flex-wrap: wrap; gap: 3px; }
   .fc-chip {
-    width: 8px; height: 8px; min-width: 8px; padding: 0;
-    border: none; border-radius: 50%; background: var(--chip-rail, var(--frost-steel));
+    width: 7px; height: 7px; min-width: 7px; padding: 0;
+    border: none; border-radius: 50%;
+    background: var(--chip-rail, var(--fc-cyan));
   }
   .fc-chip-time, .fc-chip-title { display: none; }
-  .fc-more { align-self: center; font-size: 8.5px; padding: 0 3px; }
+  .fc-remind-chip { padding: 0; border: none; background: transparent; width: auto; }
+  .fc-remind-dot { width: 7px; height: 7px; font-size: 0; }
+  .fc-remind-chip-time, .fc-remind-chip-title, .fc-remind-kind { display: none; }
+  .fc-more {
+    align-self: center; font-size: 8px; font-weight: 600; padding: 0 2px;
+    color: var(--fc-ink-2); letter-spacing: 0;
+  }
+  .fc-more-word { display: none; }
   .fc-day-count { display: none; }
+  .fc-dp-num { font-size: 38px; }
+  .fc-dp-dial { padding: 12px 12px 10px; }
+  .fc-dp-date { font-size: 10px; }
+  .fc-dp-strip { padding: 0 12px 10px; }
+  .fc-ds .fc-ds-w { font-size: 6px; }
+  .fc-dp-list { padding: 0 12px 4px; }
+  .fc-dp-row { grid-template-columns: 44px minmax(0, 1fr); }
+  .fc-dp-gutter { font-size: 9px; padding-right: 9px; }
+  .fc-dp-foot { padding: 10px 12px 12px; flex-wrap: wrap; }
+  .fc-dp-chip { display: none; }
+  .fc-head-actions { width: 100%; }
+  .fc-segmented { flex: 1 1 auto; }
+  .fc-segmented button { flex: 1; padding: 6px 8px; font-size: 9px; letter-spacing: 0.08em; }
+  .fc-btn-add, .fc-btn-ghost { font-size: 9.5px; padding: 8px 12px; letter-spacing: 0.1em; }
+
+  /* event dial on a phone: rail hugs left, side card becomes a strip */
+  .fc-ev-root { padding: 8px; align-items: flex-start; }
+  .fc-ev-modal { border-radius: 14px; max-height: calc(100vh - 16px); }
+  .fc-ev-head { padding: 12px 13px 10px; }
+  .fc-ev-caps { font-size: 9px; letter-spacing: 0.18em; }
+  .fc-ev-body { padding: 13px 13px 6px; }
+  .fc-ev-title { font-size: 20px; }
+  .fc-ev-coord { display: none; }
+  .fc-ev-sidebar { display: flex; }
+  .fc-ev-side { display: none; }
+  .fc-ev-station.pas { margin-right: 0; }
+  .fc-ev-dial { padding-left: 22px; margin-top: 12px; }
+  .fc-ev-rail { left: 7px; }
+  .fc-ev-station { padding: 9px 10px; border-radius: 11px; }
+  .fc-ev-station::before { left: -19px; top: 14px; width: 11px; height: 11px; }
+  .fc-ev-input.time { width: 100px; }
+  .fc-ev-foot { flex-wrap: wrap; gap: 7px; padding: 11px 13px 13px; }
+  .fc-ev-btn { padding: 9px 14px; font-size: 9.5px; letter-spacing: 0.12em; }
+  .fc-ev-btn-del { margin-right: auto; }
+  .fc-ev-foot .fc-ev-spacer { display: none; }
 }
 `; // eslint-disable-line no-extra-semi
 
@@ -633,7 +1114,7 @@ function dayHeading(key: string): string {
 
 /* ------------------------------------------------------------------
    Task reminders (kanban cards with remind_at) merged read-only into the
-   calendar: a cyan bolt dot + mono title + a tiny TASK chip. These are NOT
+   calendar: a cyan dot + mono title + a tiny TASK chip. These are NOT
    calendar events — no event rows are created or editable from here.
    ------------------------------------------------------------------ */
 
@@ -647,7 +1128,7 @@ type TaskRemind = {
 };
 
 /* ------------------------------------------------------------------ */
-/* day cell                                                            */
+/* day cell — the whole cell is the select target                      */
 /* ------------------------------------------------------------------ */
 
 interface DayCellProps {
@@ -679,20 +1160,26 @@ function DayCell({
   const moreReminds = reminds.length - shownReminds.length;
   const label = `${dayHeading(dayKey)}, ${occurrences.length} ${occurrences.length === 1 ? "item" : "items"}${reminds.length ? `, ${reminds.length} task reminder${reminds.length === 1 ? "" : "s"}` : ""}`;
 
+  const pick = () => onSelect(dayKey);
+
   return (
     <div
       className={`fc-day${today ? " is-today" : ""}${selected ? " is-selected" : ""}${out ? " is-out" : ""}`}
+      role="button"
+      tabIndex={0}
+      aria-label={`${label} — show day agenda`}
+      aria-pressed={selected}
+      aria-current={today ? "date" : undefined}
+      onClick={pick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+          e.preventDefault();
+          pick();
+        }
+      }}
     >
       <div className="fc-day-head">
-        <button
-          type="button"
-          className="fc-day-num"
-          onClick={() => onSelect(dayKey)}
-          aria-label={label}
-          aria-pressed={selected}
-        >
-          {String(dayNumber).padStart(2, "0")}
-        </button>
+        <span className="fc-day-num">{String(dayNumber).padStart(2, "0")}</span>
         {occurrences.length > 0 && (
           <span className="fc-day-count">{occurrences.length}</span>
         )}
@@ -712,6 +1199,7 @@ function DayCell({
                 e.stopPropagation();
                 onOpenEvent(ev, dayKey);
               }}
+              onKeyDown={(e) => e.stopPropagation()}
             >
               <span className="fc-chip-time">
                 {ev.allDay ? "ALL DAY" : timeLabel(ev.startsAt)}
@@ -724,10 +1212,15 @@ function DayCell({
           <button
             type="button"
             className="fc-more"
-            onClick={() => onSelect(dayKey)}
+            onClick={(e) => {
+              e.stopPropagation();
+              pick();
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
             aria-label={`${more} more items on ${dayKey}`}
           >
-            +{more} more
+            +{more}
+            <span className="fc-more-word"> more</span>
           </button>
         )}
         {shownReminds.map((remind) => (
@@ -736,9 +1229,7 @@ function DayCell({
             className="fc-remind-chip"
             title={`Task reminder · ${remind.title} — ${timeLabel(remind.remindAt)}`}
           >
-            <span className="fc-remind-dot" aria-hidden="true">
-              &#967;
-            </span>
+            <span className="fc-remind-dot" aria-hidden="true">&#967;</span>
             <span className="fc-remind-chip-time">{timeLabel(remind.remindAt)}</span>
             <span className="fc-remind-chip-title">{remind.title}</span>
             <span className="fc-remind-kind">TASK</span>
@@ -748,12 +1239,401 @@ function DayCell({
           <button
             type="button"
             className="fc-more"
-            onClick={() => onSelect(dayKey)}
+            onClick={(e) => {
+              e.stopPropagation();
+              pick();
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
             aria-label={`${moreReminds} more task reminders on ${dayKey}`}
           >
-            +{moreReminds} more tasks
+            +{moreReminds}
+            <span className="fc-more-word"> more tasks</span>
           </button>
         )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* event dial — centre pop-up                                          */
+/* ------------------------------------------------------------------ */
+
+interface EventDialogProps {
+  draft: EventDraft;
+  onDraft: (d: EventDraft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onDelete: (() => void) | null;
+  saving: boolean;
+  formError: string | null;
+  firstFieldRef: RefObject<HTMLInputElement>;
+}
+
+function EventDialog({
+  draft,
+  onDraft,
+  onSave,
+  onCancel,
+  onDelete,
+  saving,
+  formError,
+  firstFieldRef,
+}: EventDialogProps) {
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  /* the mount effect must never re-run on a keystroke, or focus jumps back to
+     the title. Keep the latest cancel handler behind a ref instead. */
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  const set = <K extends keyof EventDraft>(key: K, value: EventDraft[K]) =>
+    onDraft({ ...draft, [key]: value });
+
+  const isEdit = draft.id !== null;
+  const hasColor = Boolean(normalizeHex(draft.color));
+
+  /* Esc closes, Tab cycles inside the dialog, focus returns on close. */
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    firstFieldRef.current?.focus();
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const node = modalRef.current;
+      if (!node) return;
+      const focusable = Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.body.style.overflow = prevOverflow;
+      opener?.focus?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="fc-ev-root">
+      <div className="fc-ev-dim" aria-hidden="true" onClick={onCancel} />
+      <div
+        className="fc-ev-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="fc-ev-dialog-title"
+        ref={modalRef}
+      >
+        <div className="fc-ev-head">
+          <span className="fc-ev-caps" id="fc-ev-dialog-title">
+            <b>{isEdit ? "Edit event" : "New event"}</b> · Event dial
+          </span>
+          <button
+            type="button"
+            className="fc-ev-close"
+            onClick={onCancel}
+            aria-label="Close event dialog"
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+              <path d="M1 1l10 10M11 1L1 11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+            </svg>
+          </button>
+        </div>
+
+        <form
+          className="fc-ev-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSave();
+          }}
+        >
+          <div className="fc-ev-body">
+            <div className="fc-ev-title-row">
+              <div className="fc-ev-title-wrap">
+                <label className="fc-ev-label" htmlFor="fc-ev-title-input">
+                  Event designation
+                </label>
+                <input
+                  id="fc-ev-title-input"
+                  ref={firstFieldRef}
+                  className="fc-ev-title"
+                  value={draft.title}
+                  onChange={(e) => set("title", e.target.value)}
+                  placeholder="Untitled block"
+                  aria-label="Event title"
+                  autoComplete="off"
+                />
+              </div>
+              <span className="fc-ev-coord">
+                {draft.date.slice(5).replace("-", "·")} / {draft.allDay ? "ALLDAY" : draft.time || "TBD"}
+              </span>
+            </div>
+
+            <div className="fc-ev-sidebar">
+              <span className="fc-ev-side-big">{countdownLabel(draft.date)}</span>
+              <span className="fc-ev-side-sub">{windowLabel(draft)}</span>
+            </div>
+
+            <div className="fc-ev-dial">
+              <span className="fc-ev-rail" aria-hidden="true" />
+
+              {/* DAT — date + time range + all-day */}
+              <div className="fc-ev-station">
+                <div className="fc-ev-row">
+                  <span className="fc-ev-tag">DAT</span>
+                  <span className="fc-ev-label">Date</span>
+                  <span className="fc-ev-spacer" />
+                  <span className="fc-ev-val mono">{longDateLabel(draft.date)}</span>
+                </div>
+                <div className="fc-ev-row">
+                  <input
+                    type="date"
+                    className="fc-ev-input grow"
+                    value={draft.date}
+                    aria-label="Event date"
+                    onChange={(e) => set("date", e.target.value)}
+                  />
+                </div>
+                <div className="fc-ev-row">
+                  <span className="fc-ev-label">Time</span>
+                  <input
+                    type="time"
+                    className="fc-ev-input time"
+                    value={draft.time}
+                    disabled={draft.allDay}
+                    aria-label="Start time"
+                    onChange={(e) => set("time", e.target.value)}
+                  />
+                  <span className="fc-ev-dash" aria-hidden="true">–</span>
+                  <input
+                    type="time"
+                    className="fc-ev-input time"
+                    value={draft.endTime}
+                    disabled={draft.allDay}
+                    aria-label="End time"
+                    onChange={(e) => set("endTime", e.target.value)}
+                  />
+                  <span className="fc-ev-spacer" />
+                  <span className="fc-ev-val mono dim">
+                    {draft.allDay ? "timed off" : windowLabel(draft)}
+                  </span>
+                </div>
+                <div className="fc-ev-row">
+                  <span className="fc-ev-label" aria-hidden="true">All-day block</span>
+                  <span className="fc-ev-spacer" />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={draft.allDay}
+                    aria-label="All day"
+                    className={`fc-ev-toggle${draft.allDay ? "" : " off"}`}
+                    onClick={() => set("allDay", !draft.allDay)}
+                  >
+                    <span className="knob" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {/* ALERT — entry type, with the parked countdown side card */}
+              <div className={`fc-ev-station pas${draft.kind === "reminder" ? "" : " is-off"}`}>
+                <div className="fc-ev-side" aria-hidden="true">
+                  <div className="fc-ev-side-big">{countdownLabel(draft.date)}</div>
+                  <div className="fc-ev-side-sub">{windowLabel(draft)}</div>
+                </div>
+                <div className="fc-ev-row">
+                  <span className="fc-ev-tag">ALERT</span>
+                  <span className="fc-ev-label">Type</span>
+                  <span className="fc-ev-spacer" />
+                  <div className="fc-ev-choice" role="radiogroup" aria-label="Entry type">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={draft.kind === "event"}
+                      className={`fc-ev-pick${draft.kind === "event" ? " on" : ""}`}
+                      onClick={() => set("kind", "event")}
+                    >
+                      Event
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={draft.kind === "reminder"}
+                      className={`fc-ev-pick${draft.kind === "reminder" ? " on" : ""}`}
+                      onClick={() => set("kind", "reminder")}
+                    >
+                      Reminder
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* CYC — repeat rule */}
+              <div className={`fc-ev-station${draft.repeat === "none" ? " is-off" : ""}`}>
+                <div className="fc-ev-row">
+                  <span className={`fc-ev-tag${draft.repeat === "none" ? " off" : ""}`}>CYC</span>
+                  <span className="fc-ev-label">Repeat</span>
+                  <span className="fc-ev-spacer" />
+                  <span className={`fc-ev-val mono${draft.repeat === "none" ? " dim" : ""}`}>
+                    {draft.repeat === "none" ? "OFF" : REPEAT_SHORT[draft.repeat].toUpperCase()}
+                  </span>
+                </div>
+                <div className="fc-ev-row">
+                  {REPEAT_RULES.map((r) => (
+                    <button
+                      key={r.value}
+                      type="button"
+                      className={`fc-ev-pick${draft.repeat === r.value ? " on" : ""}`}
+                      aria-pressed={draft.repeat === r.value}
+                      title={r.label}
+                      onClick={() => set("repeat", r.value)}
+                    >
+                      {REPEAT_SHORT[r.value]}
+                    </button>
+                  ))}
+                </div>
+                {draft.repeat === "monthly-weekday" && (
+                  <div className="fc-ev-row">
+                    <span className="fc-ev-label">Weekday</span>
+                    <select
+                      className="fc-ev-input"
+                      value={draft.repeatWeekday}
+                      aria-label="Repeat weekday"
+                      onChange={(e) => set("repeatWeekday", Number(e.target.value))}
+                    >
+                      {WEEKDAY_NAMES.map((name, i) => (
+                        <option key={name} value={i}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="fc-ev-label">Occurrence</span>
+                    <select
+                      className="fc-ev-input"
+                      value={draft.repeatOccurrence}
+                      aria-label="Repeat occurrence"
+                      onChange={(e) => set("repeatOccurrence", Number(e.target.value))}
+                    >
+                      <option value="1">1st</option>
+                      <option value="2">2nd</option>
+                      <option value="3">3rd</option>
+                      <option value="4">4th</option>
+                      <option value="5">5th</option>
+                      <option value="-1">Last</option>
+                    </select>
+                  </div>
+                )}
+                {draft.repeat !== "none" && (
+                  <div className="fc-ev-row">
+                    <span className="fc-ev-label">Until</span>
+                    <input
+                      type="date"
+                      className="fc-ev-input grow"
+                      value={draft.repeatUntil}
+                      aria-label="Repeat until"
+                      onChange={(e) => set("repeatUntil", e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* COL — colour rail */}
+              <div className={`fc-ev-station${hasColor ? "" : " is-off"}`}>
+                <div className="fc-ev-row">
+                  <span className={`fc-ev-tag${hasColor ? "" : " off"}`}>COL</span>
+                  <span className="fc-ev-label">Colour</span>
+                  <span className="fc-ev-spacer" />
+                  <span className={`fc-ev-val mono${hasColor ? "" : " dim"}`}>
+                    {hasColor ? draft.color.trim().toLowerCase() : "AUTO"}
+                  </span>
+                </div>
+                <div className="fc-ev-row">
+                  {SWATCHES.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`fc-ev-swatch${draft.color.trim().toLowerCase() === c ? " on" : ""}`}
+                      style={{ background: c }}
+                      aria-label={`Use colour ${c}`}
+                      aria-pressed={draft.color.trim().toLowerCase() === c}
+                      onClick={() => set("color", draft.color.trim().toLowerCase() === c ? "" : c)}
+                    />
+                  ))}
+                  <input
+                    type="text"
+                    className="fc-ev-input hex"
+                    value={draft.color}
+                    placeholder="#0f766e"
+                    aria-label="Custom colour hex"
+                    onChange={(e) => set("color", e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="fc-ev-notes">
+              <label className="fc-ev-label" htmlFor="fc-ev-notes">
+                Notes
+              </label>
+              <textarea
+                id="fc-ev-notes"
+                value={draft.notes}
+                onChange={(e) => set("notes", e.target.value)}
+                rows={3}
+                placeholder="Walk-down notes, context, links…"
+              />
+            </div>
+
+            {formError && (
+              <p className="fc-ev-error" role="alert">
+                {formError}
+              </p>
+            )}
+          </div>
+
+          <div className="fc-ev-foot">
+            {onDelete && (
+              <button
+                type="button"
+                className="fc-ev-btn fc-ev-btn-del"
+                onClick={onDelete}
+                disabled={saving}
+              >
+                Delete
+              </button>
+            )}
+            <span className="fc-ev-spacer" />
+            <button
+              type="button"
+              className="fc-ev-btn fc-ev-btn-cancel"
+              onClick={onCancel}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="fc-ev-btn fc-ev-btn-save" disabled={saving}>
+              {saving ? "Saving…" : "Save"}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );
@@ -772,9 +1652,11 @@ export function CalendarPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string>(() => dateKey(new Date()));
   const [draft, setDraft] = useState<EventDraft | null>(null);
+  const [draftCtx, setDraftCtx] = useState<DraftContext | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const inflight = useRef(false);
+  const firstFieldRef = useRef<HTMLInputElement>(null);
 
   const { year, month } = useMemo(
     () => ({ year: viewDate.getFullYear(), month: viewDate.getMonth() }),
@@ -829,14 +1711,15 @@ export function CalendarPage() {
 
   const todayKey = dateKey(new Date());
 
-  /** Whole visible grid: leading blanks, days, then trailing blank fill. */
-  const cells = useMemo<{ day: number | null }[]>(() => {
-    const list: { day: number | null }[] = [];
-    for (let i = 0; i < lead; i++) list.push({ day: null });
-    for (let d = 1; d <= days; d++) list.push({ day: d });
-    while (list.length % 7 !== 0) list.push({ day: null });
-    return list;
-  }, [lead, days]);
+  /** Whole visible grid: always full weeks, out-of-month days kept quiet. */
+  const cells = useMemo<{ key: string; day: number; out: boolean }[]>(() => {
+    const total = Math.ceil((lead + days) / 7) * 7;
+    const start = new Date(year, month, 1 - lead);
+    return Array.from({ length: total }, (_, i) => {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      return { key: dateKey(d), day: d.getDate(), out: d.getMonth() !== month };
+    });
+  }, [year, month, lead, days]);
 
   /** The seven days of the week that holds the selected day. */
   const weekDays = useMemo(() => {
@@ -894,11 +1777,20 @@ export function CalendarPage() {
     return n;
   }, [weekOccurrences]);
 
+  /**
+   * The day panel follows the selected day even when that day sits in the
+   * neighbouring month (a quiet cell in the month grid / week strip).
+   */
   const selectedOccurrences = useMemo(() => {
     if (!selectedDay) return [];
+    const d = parseDateKey(selectedDay);
+    if (!d) return [];
+    if (d.getFullYear() === year && d.getMonth() === month) {
+      return byDay.get(selectedDay) ?? [];
+    }
     if (view === "week") return weekOccurrences.get(selectedDay) ?? [];
-    return byDay.get(selectedDay) ?? [];
-  }, [selectedDay, view, byDay, weekOccurrences]);
+    return expandEventsByDay(events, d.getFullYear(), d.getMonth()).get(selectedDay) ?? [];
+  }, [selectedDay, view, byDay, weekOccurrences, events, year, month]);
 
   /** Task reminders of the selected day — kanban cards, not calendar events. */
   const selectedReminds = useMemo(
@@ -908,20 +1800,51 @@ export function CalendarPage() {
 
   const selectedDate = useMemo(() => parseDateKey(selectedDay), [selectedDay]);
 
+  const allDayOccurrences = useMemo(
+    () =>
+      selectedOccurrences
+        .filter((occ) => Boolean((occ.event as CalendarEvent).allDay))
+        .sort((a, b) => String(a.event.title).localeCompare(String(b.event.title))),
+    [selectedOccurrences],
+  );
+
+  const timedOccurrences = useMemo(
+    () =>
+      selectedOccurrences
+        .filter((occ) => !(occ.event as CalendarEvent).allDay)
+        .sort((a, b) => (a.event.startsAt < b.event.startsAt ? -1 : 1)),
+    [selectedOccurrences],
+  );
+
+  /**
+   * The day panel timeline: timed events and task reminders share one
+   * chronological list so a 10:00 task never lands under a 15:30 meeting.
+   */
+  const timedEntries = useMemo(() => {
+    type Entry =
+      | { kind: "event"; at: number; occ: ExpandedOccurrence }
+      | { kind: "task"; at: number; remind: TaskRemind };
+    const items: Entry[] = [
+      ...timedOccurrences.map((occ) => ({
+        kind: "event" as const,
+        at: new Date((occ.event as CalendarEvent).startsAt).getTime(),
+        occ,
+      })),
+      ...selectedReminds.map((remind) => ({
+        kind: "task" as const,
+        at: new Date(remind.remindAt).getTime(),
+        remind,
+      })),
+    ];
+    return items.sort((a, b) => a.at - b.at);
+  }, [timedOccurrences, selectedReminds]);
+
   const readout = useMemo(() => {
     if (view === "week" && weekDays.length === 7) {
       return `${weekDays[0].key} → ${weekDays[6].key}`;
     }
     return `${year}-${String(month + 1).padStart(2, "0")}`;
   }, [view, weekDays, year, month]);
-
-  const formRef = useRef<HTMLDivElement | null>(null);
-  const firstFieldRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!draft) return;
-    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    firstFieldRef.current?.focus();
-  }, [draft, firstFieldRef]);
 
   /* ---------- navigation ---------- */
 
@@ -942,6 +1865,15 @@ export function CalendarPage() {
     setViewDate(firstOfMonth(next));
   };
 
+  /** Switching to the week view frames the selected day's week. */
+  const changeView = (next: CalView) => {
+    setView(next);
+    if (next === "week") {
+      const d = parseDateKey(selectedDay);
+      if (d) setViewDate(firstOfMonth(d));
+    }
+  };
+
   const goToday = () => {
     const now = new Date();
     setViewDate(firstOfMonth(now));
@@ -952,21 +1884,25 @@ export function CalendarPage() {
 
   const openDraftForDay = (day: string) => {
     setFormError(null);
+    setDraftCtx({ event: null, day });
     setDraft(draftForDay(day));
   };
 
-  const openDraftForEvent = (event: CalendarEvent) => {
+  const openDraftForEvent = (event: CalendarEvent, day: string) => {
     setFormError(null);
+    setDraftCtx({ event, day });
     setDraft(draftFromEvent(event));
   };
 
+  /** A chip or an agenda row: show that day, then open the editor. */
   const openEventFromCell = (event: CalendarEvent, day: string) => {
     setSelectedDay(day);
-    openDraftForEvent(event);
+    openDraftForEvent(event, day);
   };
 
   const closeDraft = () => {
     setDraft(null);
+    setDraftCtx(null);
     setFormError(null);
   };
 
@@ -1047,6 +1983,14 @@ export function CalendarPage() {
     }
   };
 
+  /** The dialog's DELETE ghost: same semantics, keyed on the opened row. */
+  const deleteFromDraft = async () => {
+    const ctx = draftCtx;
+    if (!ctx?.event) return;
+    closeDraft();
+    await deleteEntry(ctx.event, ctx.day);
+  };
+
   /* ---------- rendering ---------- */
 
   const panelTitle =
@@ -1056,32 +2000,50 @@ export function CalendarPage() {
       ? `${readout} · ${weekEventCount} EVENTS`
       : `${readout} · ${days} DAYS · ${monthEventCount} EVENTS`;
 
+  const monthLabel = `${MONTH_NAMES[month]} ${year}`;
+  const dayEntryCount = selectedOccurrences.length + selectedReminds.length;
+  const dateLine = selectedDate
+    ? `${WEEKDAYS[selectedDate.getDay()].toUpperCase()} · ${MONTH_NAMES[selectedDate.getMonth()].slice(0, 3).toUpperCase()} ${selectedDate.getDate()} ${selectedDate.getFullYear()}`
+    : selectedDay;
+  const subLine = selectedDate
+    ? `Week ${weekNumber(selectedDate)} · Day ${dayOfYear(selectedDate)} · ${selectedOccurrences.length} ${selectedOccurrences.length === 1 ? "event" : "events"}${selectedReminds.length ? ` · ${selectedReminds.length} task${selectedReminds.length === 1 ? "" : "s"}` : ""}`
+    : "—";
+
   return (
     <div className="fc-page">
       <style>{PAGE_CSS}</style>
 
       <header className="fc-head">
         <div className="fc-head-main">
-          <h1 className="fc-title">Calendar</h1>
-          <button
-            type="button"
-            className="fc-nav-btn"
-            onClick={() => (view === "week" ? shiftWeek(-1) : shiftMonth(-1))}
-            aria-label={view === "week" ? "Previous week" : "Previous month"}
-          >
-            &#8249;
-          </button>
-          <span className="fc-readout" aria-live="polite">
-            {readout}
-          </span>
-          <button
-            type="button"
-            className="fc-nav-btn"
-            onClick={() => (view === "week" ? shiftWeek(1) : shiftMonth(1))}
-            aria-label={view === "week" ? "Next week" : "Next month"}
-          >
-            &#8250;
-          </button>
+          <div className="fc-titleblock">
+            <span className="fc-caps">Mission calendar</span>
+            <h1 className="fc-title">{monthLabel}</h1>
+          </div>
+          <div className="fc-stepper">
+            <button
+              type="button"
+              className="fc-step-btn"
+              onClick={() => (view === "week" ? shiftWeek(-1) : shiftMonth(-1))}
+              aria-label={view === "week" ? "Previous week" : "Previous month"}
+            >
+              <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden="true" focusable="false">
+                <path d="M6.5 1L1.5 6l5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+              </svg>
+            </button>
+            <span className="fc-readout" aria-live="polite">
+              {readout}
+            </span>
+            <button
+              type="button"
+              className="fc-step-btn"
+              onClick={() => (view === "week" ? shiftWeek(1) : shiftMonth(1))}
+              aria-label={view === "week" ? "Next week" : "Next month"}
+            >
+              <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden="true" focusable="false">
+                <path d="M1.5 1l5 5-5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div className="fc-head-actions">
@@ -1093,7 +2055,7 @@ export function CalendarPage() {
                 role="radio"
                 aria-checked={view === option}
                 tabIndex={view === option ? 0 : -1}
-                onClick={() => setView(option)}
+                onClick={() => changeView(option)}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
                     e.preventDefault();
@@ -1103,7 +2065,7 @@ export function CalendarPage() {
                       e.key === "ArrowRight"
                         ? (at + 1) % order.length
                         : (at - 1 + order.length) % order.length;
-                    setView(order[nextAt]);
+                    changeView(order[nextAt]);
                   }
                 }}
               >
@@ -1113,12 +2075,15 @@ export function CalendarPage() {
           </div>
           <button
             type="button"
-            className="btn btn-primary"
+            className="fc-btn-add"
             onClick={() => openDraftForDay(selectedDay)}
           >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
+              <path d="M5 1v8M1 5h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+            </svg>
             New event
           </button>
-          <button type="button" className="btn btn-ghost" onClick={goToday}>
+          <button type="button" className="fc-btn-ghost" onClick={goToday}>
             Today
           </button>
         </div>
@@ -1172,7 +2137,6 @@ export function CalendarPage() {
                           </button>
                           {occs.map((occ, idx) => {
                             const ev = occ.event as CalendarEvent;
-                            const hex = normalizeHex(ev.color);
                             return (
                               <button
                                 key={`${ev.id}-${key}-${idx}`}
@@ -1181,16 +2145,9 @@ export function CalendarPage() {
                                 onClick={() => openEventFromCell(ev, key)}
                               >
                                 <span
-                                  className="fc-color-dot"
-                                  style={
-                                    {
-                                      "--dot-color":
-                                        hex ??
-                                        (ev.kind === "reminder"
-                                          ? "var(--frost-teal)"
-                                          : "var(--frost-steel)"),
-                                    } as CSSProperties
-                                  }
+                                  className="fc-agenda-bar"
+                                  style={{ background: railColor(ev) }}
+                                  aria-hidden="true"
                                 />
                                 <span className="fc-agenda-title">{ev.title}</span>
                                 <span
@@ -1208,401 +2165,238 @@ export function CalendarPage() {
                       );
                     })
                   )
-                ) : (
-                  <>
-                    <div className="fc-weekdays" aria-hidden="true">
+                ) : view === "month" ? (
+                  <div className="fc-month">
+                    <div className="fc-dow" aria-hidden="true">
                       {WEEKDAYS.map((w) => (
                         <span key={w}>{w}</span>
                       ))}
                     </div>
-                    <div className={`fc-cells${view === "week" ? " is-week" : ""}`}>
-                      {view === "month"
-                        ? cells.map((cell, i) => {
-                            if (cell.day === null) {
-                              return <div key={`pad-${i}`} className="fc-day is-pad" />;
-                            }
-                            const key = dateKey(new Date(year, month, cell.day));
-                            return (
-                              <DayCell
-                                key={key}
-                                dayKey={key}
-                                dayNumber={cell.day}
-                                out={false}
-                                today={key === todayKey}
-                                selected={key === selectedDay}
-                                occurrences={byDay.get(key) ?? []}
-                                reminds={remindsByDay.get(key) ?? []}
-                                onSelect={setSelectedDay}
-                                onOpenEvent={openEventFromCell}
-                              />
-                            );
-                          })
-                        : weekDays.map((d) => (
-                            <DayCell
-                              key={d.key}
-                              dayKey={d.key}
-                              dayNumber={d.date.getDate()}
-                              out={d.date.getMonth() !== month}
-                              today={d.key === todayKey}
-                              selected={d.key === selectedDay}
-                              occurrences={weekOccurrences.get(d.key) ?? []}
-                              reminds={remindsByDay.get(d.key) ?? []}
-                              onSelect={setSelectedDay}
-                              onOpenEvent={openEventFromCell}
-                            />
-                          ))}
+                    <div className="fc-month-grid">
+                      {cells.map((cell) => (
+                        <DayCell
+                          key={cell.key}
+                          dayKey={cell.key}
+                          dayNumber={cell.day}
+                          out={cell.out}
+                          today={cell.key === todayKey}
+                          selected={cell.key === selectedDay}
+                          occurrences={byDay.get(cell.key) ?? []}
+                          reminds={remindsByDay.get(cell.key) ?? []}
+                          onSelect={setSelectedDay}
+                          onOpenEvent={openEventFromCell}
+                        />
+                      ))}
                     </div>
-                  </>
+                  </div>
+                ) : (
+                  <div className="fc-week">
+                    <div className="fc-week-head" aria-hidden="true">
+                      <span className="fc-gh" />
+                      {weekDays.map((d) => (
+                        <span key={`gh-${d.key}`} className="fc-gh">
+                          {WEEKDAYS[d.date.getDay()]}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="fc-week-body">
+                      <div className="fc-axis" aria-hidden="true">
+                        {TICK_HOURS.map((t) => (
+                          <span key={t}>{t}</span>
+                        ))}
+                      </div>
+                      <div className="fc-week-cols">
+                        {weekDays.map((d) => (
+                          <DayCell
+                            key={d.key}
+                            dayKey={d.key}
+                            dayNumber={d.date.getDate()}
+                            out={d.date.getMonth() !== month}
+                            today={d.key === todayKey}
+                            selected={d.key === selectedDay}
+                            occurrences={weekOccurrences.get(d.key) ?? []}
+                            reminds={remindsByDay.get(d.key) ?? []}
+                            onSelect={setSelectedDay}
+                            onOpenEvent={openEventFromCell}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
             </section>
 
-            <aside className="fc-panel" aria-label={`Day agenda for ${selectedDay}`}>
-              <div className="fc-panel-head">
-                <span className="fc-panel-title">Day agenda</span>
-                <button
-                  type="button"
-                  className="fc-mini"
-                  onClick={() => openDraftForDay(selectedDay)}
-                >
-                  + Add
-                </button>
+            <aside className="fc-panel fc-daypanel" aria-label={`Day agenda for ${selectedDay}`}>
+              <div className="fc-dp-head">
+                <span className="fc-caps">Day agenda</span>
+                <span className="fc-dp-head-meta">
+                  {selectedDay === todayKey ? "Today" : "Selected"}
+                </span>
               </div>
 
-              <div className="fc-day-big">
-                <span className="fc-day-big-num">
+              <div className="fc-dp-dial">
+                <span className="fc-dp-num">
                   {selectedDate ? String(selectedDate.getDate()).padStart(2, "0") : "--"}
                 </span>
-                <span className="fc-day-big-meta">
-                  {selectedDate
-                    ? `${MONTH_NAMES[selectedDate.getMonth()]} · ${selectedDate.toLocaleDateString(undefined, { weekday: "long" })}`
-                    : selectedDay}
-                </span>
-                <span className="fc-day-big-count">
-                  {selectedOccurrences.length}{" "}
-                  {selectedOccurrences.length === 1 ? "event" : "events"}
-                </span>
+                <div className="fc-dp-side">
+                  <div className="fc-dp-date">{dateLine}</div>
+                  <div className="fc-dp-sub">{subLine}</div>
+                </div>
               </div>
 
-              {selectedOccurrences.length === 0 && selectedReminds.length === 0 ? (
-                <p className="muted" style={{ padding: "14px 16px 18px" }}>
-                  Nothing scheduled for this day.
-                </p>
-              ) : (
-                <>
-                <div className="fc-day-rows">
-                  {selectedOccurrences.map((occ, idx) => {
-                    const ev = occ.event as CalendarEvent;
-                    const hex = normalizeHex(ev.color);
-                    return (
-                      <div
-                        key={`${ev.id}-${occ.dateKey}-${idx}`}
-                        className="fc-day-row"
-                        style={
-                          {
-                            "--dot-color":
-                              hex ??
-                              (ev.kind === "reminder"
-                                ? "var(--frost-teal)"
-                                : "var(--frost-ice)"),
-                          } as CSSProperties
-                        }
+              <div className="fc-dp-strip" role="group" aria-label="Days of the selected week">
+                {weekDays.map((d) => {
+                  const on = d.key === selectedDay;
+                  return (
+                    <button
+                      key={`ds-${d.key}`}
+                      type="button"
+                      className={`fc-ds${on ? " on" : ""}${d.date.getMonth() !== month ? " pas" : ""}`}
+                      aria-pressed={on}
+                      aria-label={`Show ${dayHeading(d.key)}`}
+                      onClick={() => setSelectedDay(d.key)}
+                    >
+                      <span className="fc-ds-n">{d.date.getDate()}</span>
+                      <span className="fc-ds-w">{WEEKDAYS[d.date.getDay()]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="fc-dp-list">
+                {allDayOccurrences.map((occ, idx) => {
+                  const ev = occ.event as CalendarEvent;
+                  const sub =
+                    ev.repeat && ev.repeat !== "none"
+                      ? (REPEAT_RULES.find((r) => r.value === ev.repeat)?.label ?? ev.repeat)
+                      : ev.notes
+                        ? ev.notes
+                        : "All day";
+                  return (
+                    <div className="fc-dp-row" key={`allday-${ev.id}-${occ.dateKey}-${idx}`}>
+                      <span className="fc-dp-gutter is-allday">All-day</span>
+                      <button
+                        type="button"
+                        className="fc-dp-ev is-allday"
+                        onClick={() => openEventFromCell(ev, occ.dateKey)}
+                        aria-label={`Edit ${ev.title}`}
                       >
-                        <div className="fc-day-row-top">
-                          <span className="fc-day-row-title">{ev.title}</span>
-                          <span className="fc-day-row-time">
-                            {ev.allDay
-                              ? "All day"
-                              : `${timeLabel(ev.startsAt)}${ev.endsAt ? ` – ${timeLabel(ev.endsAt)}` : ""}`}
+                        <span className="fc-dp-bar" style={{ background: railColor(ev) }} aria-hidden="true" />
+                        <span className="fc-dp-body">
+                          <span className="fc-dp-name">{ev.title}</span>
+                          <span className="fc-dp-evsub">{sub}</span>
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {timedEntries.map((entry, idx) => {
+                  if (entry.kind === "task") {
+                    const remind = entry.remind;
+                    return (
+                      <div className="fc-dp-row" key={`remind-${remind.id}`}>
+                        <span className="fc-dp-gutter">{timeLabel(remind.remindAt)}</span>
+                        <div
+                          className="fc-dp-ev is-task"
+                          title={`Task reminder · ${remind.title}`}
+                        >
+                          <span className="fc-dp-bar" style={{ background: "#0ea5e9" }} aria-hidden="true" />
+                          <span className="fc-dp-body">
+                            <span className="fc-dp-name">{remind.title}</span>
+                            <span className="fc-dp-evsub">
+                              Task board{remind.column ? ` · ${remind.column}` : ""} · read-only
+                            </span>
                           </span>
-                        </div>
-                        {(ev.notes || (ev.repeat && ev.repeat !== "none")) && (
-                          <div className="fc-day-row-meta">
-                            {ev.repeat && ev.repeat !== "none"
-                              ? REPEAT_RULES.find((r) => r.value === ev.repeat)?.label ?? ev.repeat
-                              : ""}
-                            {ev.notes
-                              ? (ev.repeat && ev.repeat !== "none" ? ` · ${ev.notes}` : ev.notes)
-                              : ""}
-                          </div>
-                        )}
-                        <div className="fc-day-row-actions">
-                          <button
-                            type="button"
-                            className="fc-mini"
-                            onClick={() => openDraftForEvent(ev)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            className="fc-mini is-danger"
-                            onClick={() => void deleteEntry(ev, occ.dateKey)}
-                          >
-                            Delete
-                          </button>
+                          <span className="fc-dp-chip is-task">TASK</span>
                         </div>
                       </div>
                     );
-                  })}
-                </div>
-                {selectedReminds.length > 0 && (
-                  <div className="fc-day-rows fc-day-reminds">
-                    <h2 className="fc-remind-heading">Task reminders</h2>
-                    {selectedReminds.map((remind) => (
-                      <div
-                        key={`remind-${remind.id}`}
-                        className="fc-day-row"
-                        style={{ ["--dot-color" as string]: "var(--frost-ice)" }}
+                  }
+                  const occ = entry.occ;
+                  const ev = occ.event as CalendarEvent;
+                  const timeRange = ev.endsAt
+                    ? `${timeLabel(ev.startsAt)} – ${timeLabel(ev.endsAt)}`
+                    : timeLabel(ev.startsAt);
+                  const meta = [
+                    timeRange,
+                    ev.repeat && ev.repeat !== "none"
+                      ? REPEAT_RULES.find((r) => r.value === ev.repeat)?.label ?? ev.repeat
+                      : "",
+                    ev.notes ?? "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <div className="fc-dp-row" key={`${ev.id}-${occ.dateKey}-${idx}`}>
+                      <span className="fc-dp-gutter">{timeLabel(ev.startsAt)}</span>
+                      <button
+                        type="button"
+                        className="fc-dp-ev"
+                        onClick={() => openEventFromCell(ev, occ.dateKey)}
+                        aria-label={`Edit ${ev.title}`}
                       >
-                        <div className="fc-day-row-top">
-                          <span className="fc-day-row-title fc-remind-chip-title">
-                            {remind.title}
-                          </span>
-                          <span className="fc-day-row-time">{timeLabel(remind.remindAt)}</span>
-                        </div>
-                        <div className="fc-day-row-meta">
-                          <span className="fc-remind-kind">TASK</span> · task-board reminder —
-                          edit it on the Task board
-                        </div>
-                      </div>
-                    ))}
+                        <span className="fc-dp-bar" style={{ background: railColor(ev) }} aria-hidden="true" />
+                        <span className="fc-dp-body">
+                          <span className="fc-dp-name">{ev.title}</span>
+                          <span className="fc-dp-evsub">{meta}</span>
+                        </span>
+                        <span className={`fc-dp-chip${ev.kind === "reminder" ? " is-rem" : ""}`}>
+                          {ev.kind === "reminder" ? "REM" : "EVENT"}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {dayEntryCount === 0 && (
+                  <div className="fc-dp-row">
+                    <span className="fc-dp-gutter is-quiet">—</span>
+                    <div className="fc-dp-empty">
+                      <span>Open block — nothing scheduled</span>
+                      <span className="fc-arrow" aria-hidden="true">
+                        <svg width="20" height="10" viewBox="0 0 20 10" focusable="false">
+                          <path d="M1 5h16M13 1l4 4-4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                        </svg>
+                      </span>
+                    </div>
                   </div>
                 )}
-                </>
-              )}
+              </div>
+
+              <div className="fc-dp-foot">
+                <span className="fc-dp-foot-meta">
+                  {dayEntryCount} {dayEntryCount === 1 ? "entry" : "entries"}
+                </span>
+                <button
+                  type="button"
+                  className="fc-btn-add"
+                  onClick={() => openDraftForDay(selectedDay)}
+                >
+                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
+                    <path d="M5 1v8M1 5h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" />
+                  </svg>
+                  New event
+                </button>
+              </div>
             </aside>
           </div>
         </div>
       )}
 
       {draft && (
-        <div ref={formRef}>
-          <DraftForm
-            draft={draft}
-            onDraft={setDraft}
-            onSave={() => void submitDraft()}
-            onCancel={closeDraft}
-            saving={saving}
-            formError={formError}
-            firstFieldRef={firstFieldRef}
-          />
-        </div>
+        <EventDialog
+          draft={draft}
+          onDraft={setDraft}
+          onSave={() => void submitDraft()}
+          onCancel={closeDraft}
+          onDelete={draftCtx?.event ? () => void deleteFromDraft() : null}
+          saving={saving}
+          formError={formError}
+          firstFieldRef={firstFieldRef}
+        />
       )}
     </div>
-  );
-}
-
-/* ---------------- Draft form ---------------- */
-
-interface DraftFormProps {
-  draft: EventDraft;
-  onDraft: (d: EventDraft) => void;
-  onSave: () => void;
-  onCancel: () => void;
-  saving: boolean;
-  formError: string | null;
-  firstFieldRef: RefObject<HTMLInputElement>;
-}
-
-function DraftForm({
-  draft,
-  onDraft,
-  onSave,
-  onCancel,
-  saving,
-  formError,
-  firstFieldRef,
-}: DraftFormProps) {
-  const set = <K extends keyof EventDraft>(key: K, value: EventDraft[K]) =>
-    onDraft({ ...draft, [key]: value });
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-
-  return (
-    <section className="fc-panel fc-form-panel" aria-labelledby="cal-form-title">
-      <div className="fc-panel-head">
-        <span className="fc-panel-title" id="cal-form-title">
-          {draft.id ? "Edit event" : "New event"}
-        </span>
-        <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>
-          Close
-        </button>
-      </div>
-      <div className="fc-panel-bd">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSave();
-          }}
-        >
-          <div className="fc-form-grid">
-            <label className="field span2">
-              <span>Title</span>
-              <input
-                ref={firstFieldRef}
-                value={draft.title}
-                onChange={(e) => set("title", e.target.value)}
-                placeholder="Event title"
-              />
-            </label>
-            <label className="field">
-              <span>Type</span>
-              <select value={draft.kind} onChange={(e) => set("kind", e.target.value as EventKind)}>
-                <option value="event">Event</option>
-                <option value="reminder">Reminder</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>Date</span>
-              <input
-                type="date"
-                value={draft.date}
-                onChange={(e) => set("date", e.target.value)}
-              />
-            </label>
-            <div className="field-row" style={{ gridColumn: "span 2" }}>
-              <label className="field">
-                <span>Start time</span>
-                <input
-                  type="time"
-                  value={draft.time}
-                  disabled={draft.allDay}
-                  onChange={(e) => set("time", e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>End time</span>
-                <input
-                  type="time"
-                  value={draft.endTime}
-                  disabled={draft.allDay}
-                  onChange={(e) => set("endTime", e.target.value)}
-                />
-              </label>
-            </div>
-            <label className="fc-checkline">
-              <input
-                type="checkbox"
-                checked={draft.allDay}
-                onChange={(e) => set("allDay", e.target.checked)}
-                aria-label="All day"
-              />
-              <span className="fc-legend" style={{ margin: 0 }}>
-                All day
-              </span>
-            </label>
-            <label className="field">
-              <span>Repeat</span>
-              <select
-                value={draft.repeat}
-                onChange={(e) => set("repeat", e.target.value as RepeatRule)}
-              >
-                {REPEAT_RULES.map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {draft.repeat === "monthly-weekday" && (
-              <>
-                <label className="field">
-                  <span>Weekday</span>
-                  <select
-                    value={draft.repeatWeekday}
-                    onChange={(e) => set("repeatWeekday", Number(e.target.value))}
-                  >
-                    {WEEKDAY_NAMES.map((name, i) => (
-                      <option key={name} value={i}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>Occurrence</span>
-                  <select
-                    value={draft.repeatOccurrence}
-                    onChange={(e) => set("repeatOccurrence", Number(e.target.value))}
-                  >
-                    <option value="1">1st</option>
-                    <option value="2">2nd</option>
-                    <option value="3">3rd</option>
-                    <option value="4">4th</option>
-                    <option value="5">5th</option>
-                    <option value="-1">Last</option>
-                  </select>
-                </label>
-              </>
-            )}
-            {draft.repeat !== "none" && (
-              <label className="field">
-                <span>Repeat until</span>
-                <input
-                  type="date"
-                  value={draft.repeatUntil}
-                  onChange={(e) => set("repeatUntil", e.target.value)}
-                />
-              </label>
-            )}
-            <fieldset className="field span2" style={{ border: "none", padding: 0, margin: 0 }}>
-              <legend className="fc-legend">Color</legend>
-              <div className="fc-colors">
-                {SWATCHES.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    className={`fc-swatch${draft.color.trim().toLowerCase() === c ? " checked" : ""}`}
-                    style={{ background: c }}
-                    aria-label={`Use color ${c}`}
-                    aria-pressed={draft.color.trim().toLowerCase() === c}
-                    onClick={() =>
-                      set("color", draft.color.trim().toLowerCase() === c ? "" : c)
-                    }
-                  />
-                ))}
-                <input
-                  type="text"
-                  className="fc-color-input"
-                  value={draft.color}
-                  placeholder="#0f766e"
-                  aria-label="Custom color hex"
-                  onChange={(e) => set("color", e.target.value)}
-                />
-              </div>
-            </fieldset>
-            <label className="field span2">
-              <span>Notes</span>
-              <textarea
-                value={draft.notes}
-                onChange={(e) => set("notes", e.target.value)}
-                rows={2}
-                placeholder="Notes"
-              />
-            </label>
-          </div>
-          {formError && (
-            <p className="error-text" role="alert" style={{ marginTop: 12 }}>
-              {formError}
-            </p>
-          )}
-          <div className="fc-form-actions">
-            <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel}>
-              Cancel
-            </button>
-            <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
-              {saving ? "Saving..." : "Save"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </section>
   );
 }
