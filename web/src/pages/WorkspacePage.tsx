@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   buildTree,
@@ -7,9 +8,10 @@ import {
   useTree,
   type PageBlock,
   type PageNode,
+  type TaskLink,
   type TreeEntry,
 } from "../components/PageTree";
-import type { ColumnAtomic } from "../types";
+import type { LaneAtomic } from "../types";
 
 /* ------------------------------------------------------------------ styles
    Frost Console workspace. Everything is namespaced `fc-ws-*` and resolves
@@ -331,6 +333,8 @@ const PAGE_CSS = `
   justify-content: center;
 }
 .fc-ws-caret:hover { color: var(--frost-ice-deep); }
+.fc-ws-caret.is-empty { opacity: 0.24; }
+.fc-ws-caret.is-empty:hover { opacity: 0.6; }
 .fc-ws-caret-ph { flex: none; width: 18px; }
 
 .fc-ws-label {
@@ -354,12 +358,27 @@ const PAGE_CSS = `
 .fc-ws-row-icon { flex: none; font-size: 13px; line-height: 1; }
 .fc-ws-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fc-ws-row-count {
-  margin-left: auto;
-  flex: none;
+  margin-left: 8px;
   font-family: var(--frost-mono);
   font-size: 9.5px;
+  color: var(--frost-steel);
   letter-spacing: 0.08em;
+  opacity: 0.8;
+}
+/* inline subpage add affordance — only surfaces on row hover */
+.fc-ws-row-addbtn {
+  opacity: 0;
   color: var(--frost-ink-3);
+  font-weight: 400;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.fc-ws-row:hover .fc-ws-row-addbtn,
+.fc-ws-row:focus-within .fc-ws-row-addbtn {
+  opacity: 1;
+}
+.fc-ws-row-addbtn:hover { color: var(--frost-ice-deep); }
+@media (max-width: 760px) {
+  .fc-ws-row-addbtn { opacity: 1; }
 }
 
 .fc-ws-label-input {
@@ -600,6 +619,247 @@ const PAGE_CSS = `
   color: var(--frost-ice-deep);
   border-color: rgba(14, 165, 233, 0.38);
   background: var(--frost-ice-wash);
+}
+
+/* ---------- unified block row (W2): dots control + menu + selection ---------- */
+
+.fc-ws-brow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  border-radius: 10px;
+  padding: 2px 0;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+.fc-ws-brow:hover {
+  background: rgba(255, 255, 255, 0.55);
+}
+.fc-ws-brow.is-sel {
+  background: var(--frost-ice-wash);
+  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.35);
+}
+.fc-ws-brow.is-drag { opacity: 0.45; }
+
+.fc-ws-brow-side {
+  flex: none;
+  width: 22px;
+  align-self: stretch;
+  padding-top: 6px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+}
+.fc-ws-brow-body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+/* the multiple-dots control: drag handle + menu trigger */
+.fc-ws-dots {
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--frost-hair-strong);
+  font-family: var(--frost-mono);
+  font-size: 13.5px;
+  line-height: 0.95;
+  letter-spacing: -1.6px;
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+.fc-ws-brow:hover .fc-ws-dots,
+.fc-ws-dots:focus-visible,
+.fc-ws-brow.is-open .fc-ws-dots { opacity: 1; }
+.fc-ws-dots:hover {
+  color: var(--frost-ice-deep);
+  background: var(--frost-ice-wash);
+}
+.fc-ws-brow.is-open { background: rgba(255, 255, 255, 0.72); }
+
+/* selection marker — visible inside selection mode */
+.fc-ws-selbox {
+  width: 14px;
+  height: 14px;
+  margin: 3px 0 0;
+  accent-color: var(--frost-ice);
+  cursor: pointer;
+  opacity: 0;
+  flex: none;
+  transition: opacity 0.12s ease;
+}
+.fc-ws-brow:hover .fc-ws-selbox,
+.fc-ws-brow.is-sel .fc-ws-selbox { opacity: 1; }
+
+/* the floating menu sheet, anchored under the dots */
+.fc-ws-rowmenu {
+  position: absolute;
+  left: 22px;
+  top: 26px;
+  z-index: 60;
+  min-width: 178px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  background: rgba(251, 253, 255, 0.96);
+  box-shadow: var(--frost-shadow-lift);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+}
+.fc-ws-rowmenu-head {
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  padding: 4px 10px 5px;
+}
+/* type flyout anchored to its trigger */
+.fc-ws-rowmenu-trigger { position: relative; display: flex; }
+.fc-ws-rowmenu-trigger > .fc-ws-menu-item { flex: 1; }
+.fc-ws-rowmenu-arrow {
+  flex: none;
+  align-self: center;
+  padding-right: 9px;
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  color: var(--frost-ink-3);
+}
+.fc-ws-rowmenu-sub {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: -7px;
+  z-index: 61;
+  min-width: 168px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  background: rgba(251, 253, 255, 0.97);
+  box-shadow: var(--frost-shadow-lift);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+  scrollbar-width: thin;
+}
+
+/* selection action bar */
+.fc-ws-selbar {
+  position: sticky;
+  top: 8px;
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  background: rgba(251, 253, 255, 0.96);
+  box-shadow: var(--frost-shadow-lift);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+}
+.fc-ws-selbar-fly {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 12px;
+  z-index: 60;
+  min-width: 178px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 12px;
+  background: rgba(251, 253, 255, 0.97);
+  box-shadow: var(--frost-shadow-lift);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+}
+.fc-ws-selbar-n {
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--frost-ice-deep);
+  margin-right: 4px;
+}
+
+/* task link chip under a block (W2) */
+.fc-ws-taskchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 5px 0 2px 2px;
+  padding: 2px 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-taskchip:hover {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.38);
+  background: var(--frost-ice-wash);
+}
+.fc-ws-taskchip-x {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 0 1px;
+}
+.fc-ws-taskchip-x:hover { color: #b91c1c; }
+
+/* heading outline levels (W2 conversion) */
+.fc-ws-brow.is-h1 .fc-ws-text { font-size: 21px; font-weight: 600; letter-spacing: -0.012em; margin-top: 6px; }
+.fc-ws-brow.is-h2 .fc-ws-text { font-size: 17px; font-weight: 600; letter-spacing: -0.008em; margin-top: 3px; }
+.fc-ws-brow.is-h3 .fc-ws-text { font-size: 14.5px; font-weight: 600; letter-spacing: -0.002em; }
+.fc-ws-brow.is-heading .fc-ws-text { font-size: 19px; font-weight: 600; letter-spacing: -0.01em; margin-top: 4px; }
+
+/* inline subpage-name row (W1) */
+.fc-ws-row-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+}
+
+/* mobile: always-visible controls (no hover on touch) */
+@media (max-width: 760px) {
+  .fc-ws-brow .fc-ws-dots,
+  .fc-ws-brow:hover .fc-ws-dots,
+  .fc-ws-brow .fc-ws-selbox,
+  .fc-ws-brow.is-sel .fc-ws-selbox,
+  .fc-ws-shortcut.is-ticked .fc-ws-dots { opacity: 1; }
+  .fc-ws-rowmenu { left: 8px; right: 8px; min-width: 0; }
+  .fc-ws-rowmenu-sub { left: 8px; right: 8px; position: static; margin-top: 4px; }
 }
 
 /* ---------- empty states ---------- */
@@ -932,6 +1192,31 @@ const PAGE_CSS = `
   font-size: 11px;
   color: var(--frost-steel);
 }
+/* W6: finished shortcut — pill only */
+.fc-ws-shortcut.is-ticked { padding: 5px 40px 5px 10px; }
+.fc-ws-sc-tick {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--frost-ink-2);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-sc-tick:hover {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.38);
+  background: var(--frost-ice-wash);
+}
 .fc-ws-block-x {
   position: absolute;
   right: 8px;
@@ -1060,6 +1345,32 @@ const PAGE_CSS = `
 }
 .fc-ws-col-add:hover { color: var(--frost-ice-deep); border-color: rgba(14, 165, 233, 0.38); background: var(--frost-ice-wash); }
 .fc-ws-col-add:disabled { opacity: 0.35; cursor: default; }
+
+/* W4: lane rows accept any block type; the +block affordance sits at the
+   lane foot and the same slash /type menu converts in place */
+.fc-ws-lane-addbtn {
+  appearance: none;
+  margin-top: 4px;
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px dashed var(--frost-hair-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--frost-ink-3);
+  cursor: pointer;
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-lane-addbtn:hover {
+  color: var(--frost-ice-deep);
+  border-color: var(--frost-ice);
+  background: var(--frost-ice-wash);
+}
+.fc-ws-lane .fc-ws-table-outer { margin-top: 0; }
+.fc-ws-lane-x.is-strong { color: var(--frost-steel); }
 
 /* ---------- configure modal (database binding) ---------- */
 
@@ -1303,6 +1614,9 @@ const PAGE_CSS = `
   /* sliced lanes stack vertically on phones */
   .fc-ws-columns { flex-direction: column; padding: 6px 46px 6px 6px; align-items: stretch; }
   .fc-ws-lane + .fc-ws-lane { border-left: 0; border-top: 1px solid var(--frost-hair-strong); }
+  /* shortcut config wraps instead of overflowing on narrow lanes */
+  .fc-ws-shortcut { flex-wrap: wrap; border-radius: 22px; }
+  .fc-ws-sc-kind { order: 3; }
   .fc-ws-db-row { flex-wrap: wrap; }
   .fc-ws-rail {
     position: static;
@@ -1341,9 +1655,24 @@ const isListType = (t: PageBlock["type"]) => t === "bullet" || t === "todo";
 const isTextType = (t: PageBlock["type"]): t is "paragraph" | "heading" | "todo" | "bullet" =>
   t === "paragraph" || t === "heading" || t === "todo" || t === "bullet";
 
+/* W2 type flyout — the full family the row menu can convert into */
+const TYPE_FLYOUT: Array<{ label: string; type: PageBlock["type"]; level?: 1 | 2 | 3; tag: string }> = [
+  { label: "Text", type: "paragraph", tag: "TXT" },
+  { label: "Heading 1", type: "heading", level: 1, tag: "H1" },
+  { label: "Heading 2", type: "heading", level: 2, tag: "H2" },
+  { label: "Heading 3", type: "heading", level: 3, tag: "H3" },
+  { label: "Checklist", type: "todo", tag: "TODO" },
+  { label: "Bullet", type: "bullet", tag: "BUL" },
+  { label: "Divider", type: "divider", tag: "HR" },
+  { label: "Table", type: "table", tag: "TBL" },
+  { label: "Database link", type: "database", tag: "DB" },
+  { label: "Shortcut", type: "shortcut", tag: "LINK" },
+  { label: "Slice", type: "columns", tag: "SL" },
+];
+
 /* fresh empty block factory — shape depends on the type (no flat {text} for
    structured blocks) */
-function buildBlock(type: PageBlock["type"]): PageBlock {
+function buildBlock(type: PageBlock["type"], level?: 1 | 2 | 3): PageBlock {
   if (type === "divider") return { type: "divider" };
   if (type === "columns")
     return { type: "columns", lanes: [[{ type: "paragraph", text: "" }], [{ type: "paragraph", text: "" }]] };
@@ -1352,16 +1681,18 @@ function buildBlock(type: PageBlock["type"]): PageBlock {
     return { type: "table", rows: [["", "", ""], ["", "", ""], ["", "", ""]] };
   if (type === "database") return { type: "database", databaseId: null, label: "" };
   if (type === "shortcut") return { type: "shortcut", label: "", href: "" };
+  if (type === "heading") return { type: "heading", text: "", level: level ?? 1 };
   return { type, text: "" };
 }
 
 /* slash-menu entries — data + one-line description */
-type SlashItem = { label: string; type: PageBlock["type"]; tag: string; hint: string };
+type SlashItem = { label: string; type: PageBlock["type"]; tag: string; hint: string; level?: 1 | 2 | 3 };
 
 const SLASH_ITEMS: SlashItem[] = [
   { label: "Text", type: "paragraph", tag: "TXT", hint: "Plain paragraph" },
-  { label: "Heading 1", type: "heading", tag: "H1", hint: "Section heading" },
-  { label: "Heading 2", type: "heading", tag: "H2", hint: "Sub-heading" },
+  { label: "Heading 1", type: "heading", level: 1, tag: "H1", hint: "Section heading" },
+  { label: "Heading 2", type: "heading", level: 2, tag: "H2", hint: "Sub-heading" },
+  { label: "Heading 3", type: "heading", level: 3, tag: "H3", hint: "Minor heading" },
   { label: "Checklist", type: "todo", tag: "TODO", hint: "Track tasks with checkboxes" },
   { label: "Bullet list", type: "bullet", tag: "BUL", hint: "Simple bullets" },
   { label: "Divider", type: "divider", tag: "HR", hint: "Full-width rule" },
@@ -1401,17 +1732,51 @@ function caretBottomLeft(el: HTMLElement): { x: number; y: number } | null {
   return { x, y };
 }
 
-/* coerce stored lanes back into atomic text blocks; anything foreign is tossed */
-function guardAtomic(b: Record<string, unknown>): ColumnAtomic | null {
-  if (!b || typeof b.type !== "string" || typeof b.text !== "string") return null;
-  if (b.type === "todo") return { type: "todo", text: b.text, checked: b.checked === true };
+/* W4 lane guard: ANY block type is allowed in a slice lane, except another
+   "columns" block (which would nest infinitely). Anything we can't interpret
+   is tossed. Legacy text-subset entries drop through unchanged. */
+function laneGuard(b: Record<string, unknown>): LaneAtomic | null {
+  if (!b || typeof b.type !== "string") return null;
+  if (b.type === "columns") return null; // never nested
+  if (b.type === "todo") {
+    return typeof b.text === "string"
+      ? { type: "todo", text: b.text, checked: b.checked === true }
+      : null;
+  }
   if (b.type === "paragraph" || b.type === "heading" || b.type === "bullet") {
-    return { type: b.type, text: b.text };
+    // heading outline level rides along when it is well-formed
+    const level = b.level === 1 || b.level === 2 || b.level === 3 ? (b.level as 1 | 2 | 3) : undefined;
+    return typeof b.text === "string"
+      ? { type: b.type, text: b.text, ...(level ? { level } : {}) }
+      : null;
+  }
+  if (b.type === "divider") return { type: "divider" };
+  if (b.type === "table" && Array.isArray(b.rows)) {
+    const rows = (b.rows as unknown[])
+      .filter((r) => Array.isArray(r))
+      .map((r) => (r as unknown[]).map((c) => (typeof c === "string" ? c : "")));
+    if (rows.length) return { type: "table", rows };
+    return null;
+  }
+  if (b.type === "database") {
+    return {
+      type: "database",
+      databaseId: typeof b.databaseId === "string" ? b.databaseId : null,
+      label: typeof b.label === "string" ? b.label : "",
+    };
+  }
+  if (b.type === "shortcut") {
+    return {
+      type: "shortcut",
+      label: typeof b.label === "string" ? b.label : "",
+      href: typeof b.href === "string" ? b.href : "",
+      ...(b.ticked === true ? { ticked: true as const } : {}),
+    };
   }
   return null;
 }
 
-function emptyLane(): ColumnAtomic[] {
+function emptyLane(): LaneAtomic[] {
   return [{ type: "paragraph", text: "" }];
 }
 
@@ -1421,46 +1786,145 @@ function normalizeContent(raw: unknown): PageBlock[] {
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const b = item as Record<string, unknown>;
-    if (b.type === "divider") blocks.push({ type: "divider" });
-    else if (
+    // W2: task links ride along on any block shape
+    const taskLink =
+      b.taskLink && typeof b.taskLink === "object"
+        ? ((b.taskLink as Record<string, unknown>).boardId &&
+          (b.taskLink as Record<string, unknown>).cardId
+          ? {
+              boardId: String((b.taskLink as Record<string, unknown>).boardId),
+              cardId: String((b.taskLink as Record<string, unknown>).cardId),
+              cardTitle:
+                typeof (b.taskLink as Record<string, unknown>).cardTitle === "string"
+                  ? (b.taskLink as { cardTitle: string }).cardTitle
+                  : "",
+            }
+          : undefined)
+        : undefined;
+    const withLink = (blk: PageBlock): PageBlock => (taskLink ? { ...blk, taskLink } : blk);
+    if (b.type === "divider") {
+      blocks.push(withLink({ type: "divider" }));
+    } else if (
       b.type === "paragraph" || b.type === "heading" || b.type === "todo" || b.type === "bullet"
     ) {
       const text = typeof b.text === "string" ? b.text : "";
       blocks.push(
-        b.type === "todo"
-          ? { type: "todo", text, checked: b.checked === true }
-          : { type: b.type, text },
+        withLink(
+          b.type === "todo"
+            ? { type: "todo", text, checked: b.checked === true }
+            : b.type === "heading" && (b.level === 2 || b.level === 3)
+              ? { type: "heading", text, level: b.level }
+              : { type: b.type, text },
+        ),
       );
     } else if (b.type === "table" && Array.isArray(b.rows)) {
       // any rows x cols of strings; guard malformed cells
-      const rows = b.rows
+      const rows = (b.rows as unknown[])
         .filter((r) => Array.isArray(r))
-        .map((r) => r.map((c) => (typeof c === "string" ? c : "")));
-      if (rows.length) blocks.push({ type: "table", rows });
+        .map((r) => (r as unknown[]).map((c) => (typeof c === "string" ? c : "")));
+      if (rows.length) blocks.push(withLink({ type: "table", rows }));
     } else if (b.type === "columns" && Array.isArray(b.lanes)) {
-      // guard: 1..5 lanes, each lane only atomic text blocks, never nested columns
-      const lanes = b.lanes
+      // guard: 1..5 lanes, each lane = any block family except nested columns
+      const lanes = (b.lanes as unknown[])
         .filter((lane) => Array.isArray(lane))
-        .map((lane) => (lane as Array<Record<string, unknown>>).map(guardAtomic))
-        .map((lane) => lane.filter((blk): blk is ColumnAtomic => blk !== null))
+        .map((lane) =>
+          (lane as Array<Record<string, unknown>>)
+            .map(laneGuard)
+            .filter((blk): blk is LaneAtomic => blk !== null),
+        )
         .filter((lane) => lane.length > 0)
         .slice(0, 5);
-      blocks.push({ type: "columns", lanes: lanes.length ? lanes : [[{ type: "paragraph", text: "" }]] });
+      blocks.push({ type: "columns", lanes: lanes.length ? lanes : [emptyLane()] });
     } else if (b.type === "database") {
-      blocks.push({
+      blocks.push(withLink({
         type: "database",
         databaseId: typeof b.databaseId === "string" ? b.databaseId : null,
         label: typeof b.label === "string" ? b.label : "",
-      });
+      }));
     } else if (b.type === "shortcut") {
-      blocks.push({
+      blocks.push(withLink({
         type: "shortcut",
         label: typeof b.label === "string" ? b.label : "",
         href: typeof b.href === "string" ? b.href : "",
-      });
+        ticked: b.ticked === true,
+      }));
     }
   }
   return blocks.length ? blocks : [{ type: "paragraph", text: "" }];
+}
+
+/* W2 conversion: build the replacement blocks for a type change. Text rides
+   along between text-family members; non-text sources degrade gracefully
+   (text -> divider keeps the text in a trailing paragraph, etc.). */
+function textOfBlock(b: PageBlock): string {
+  if ("text" in b) return typeof b.text === "string" ? b.text : "";
+  if (b.type === "shortcut" || b.type === "database") return b.label;
+  if (b.type === "table") return b.rows.flat().filter(Boolean).join(" ");
+  return "";
+}
+
+function convertOne(
+  src: PageBlock,
+  target: PageBlock["type"],
+  level?: 1 | 2 | 3,
+): PageBlock[] {
+  if (target === "divider") {
+    const out: PageBlock[] = [{ type: "divider" }];
+    if ("text" in src && src.text.trim()) out.push({ type: "paragraph", text: src.text });
+    return out;
+  }
+  /* graceful degradation: flat-pack a slice's lanes when converting it into a
+     non-slice block so its content survives */
+  if (src.type === "columns") {
+    const first = buildBlock(target, level);
+    const rest: PageBlock[] = [];
+    for (const lane of src.lanes) {
+      for (const atom of lane) {
+        const conv = convertOne(atom as PageBlock, target, level);
+        // keep structured atoms as themselves instead of a hollow shell
+        if (atom.type === "table" || atom.type === "database" || atom.type === "shortcut") {
+          rest.push(atom as PageBlock);
+        } else {
+          rest.push(...conv);
+        }
+      }
+    }
+    return [{ ...first, ...("text" in first ? { text: "" } : {}) }, ...rest];
+  }
+  if (target === "columns") {
+    // unreachable for a columns source (handled above); wrap any other block
+    const keep: LaneAtomic = src as PageBlock as LaneAtomic;
+    return [{ type: "columns", lanes: [[keep], [{ type: "paragraph", text: "" }]] }];
+  }
+  if (target === "paragraph") {
+    return [{ type: "paragraph", text: textOfBlock(src) }];
+  }
+  if (target === "heading") {
+    return [{ type: "heading", text: textOfBlock(src), level: level ?? 1 }];
+  }
+  if (target === "todo") {
+    return [{ type: "todo", text: textOfBlock(src), checked: src.type === "todo" ? src.checked : false }];
+  }
+  if (target === "bullet") {
+    return [{ type: "bullet", text: textOfBlock(src) }];
+  }
+  if (target === "table") {
+    const seed = textOfBlock(src).trim();
+    return [{ type: "table", rows: [[seed, "", ""], ["", "", ""], ["", "", ""]] }];
+  }
+  if (target === "database") {
+    return [{ type: "database", databaseId: src.type === "database" ? src.databaseId : null, label: src.type === "database" ? src.label : textOfBlock(src) }];
+  }
+  if (target === "shortcut") {
+    return [
+      {
+        type: "shortcut",
+        label: src.type === "shortcut" ? src.label : textOfBlock(src),
+        href: src.type === "shortcut" ? src.href : "",
+      },
+    ];
+  }
+  return [src];
 }
 
 function setText(block: PageBlock, text: string): PageBlock {
@@ -1496,6 +1960,16 @@ export function WorkspacePage() {
   const [deleteTarget, setDeleteTarget] = useState<TreeEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [focusAt, setFocusAt] = useState({ seq: 0, index: -1 });
+  // W1 inline subpage add
+  const [addDraft, setAddDraft] = useState<string | null>(null);
+  const [addName, setAddName] = useState("");
+  // W5 multi-select (state only, nothing persisted)
+  const [selMode, setSelMode] = useState(false);
+  const [selIds, setSelIds] = useState<Set<number>>(new Set());
+  // W2 pickers: move-to-page + link-to-task
+  const [moveSel, setMoveSel] = useState<number[] | null>(null);
+  const [taskSel, setTaskSel] = useState<number[] | null>(null);
+  const [barFly, setBarFly] = useState(false);
 
   // pending autosave, held in refs so switching pages / unmount can flush it
   const saveTimerRef = useRef<number | null>(null);
@@ -1591,6 +2065,21 @@ export function WorkspacePage() {
     };
   }, [menuOpen]);
 
+  /* ---------- W5 selection clears on Escape / page switch ---------- */
+  useEffect(() => {
+    if (!selMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") endSel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [selMode]);
+
+  useEffect(() => {
+    setSelMode(false);
+    setSelIds(new Set());
+  }, [selectedId]);
+
   /* ---------- helpers ---------- */
   const patchContent = async (id: string, blocks: PageBlock[]) => {
     setSaveState("saving");
@@ -1668,7 +2157,7 @@ export function WorkspacePage() {
   };
 
   /* ---------- create: POST /api/user/pages ---------- */
-  const addPage = async (parentId?: string) => {
+  const addPage = async (parentId?: string, name?: string) => {
     if (busy) return;
     setBusy(true);
     try {
@@ -1678,7 +2167,7 @@ export function WorkspacePage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ parentId, title: "Untitled", position }),
+        body: JSON.stringify({ parentId, title: name ?? "Untitled", position }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = (await res.json()) as { page?: PageNode };
@@ -1691,6 +2180,8 @@ export function WorkspacePage() {
       if (parentId) setOpen((prev) => new Set(prev).add(parentId));
       setSelectedId(page.id);
       setDrawerOpen(false);
+      setAddDraft(null);
+      setAddName("");
     } catch {
       setLoadError("Could not create the page. Try again.");
       window.setTimeout(() => setLoadError(null), 4000);
@@ -1826,12 +2317,16 @@ export function WorkspacePage() {
     });
   };
 
-  const setBlockType = (index: number, type: PageBlock["type"]) => {
+  const setBlockType = (index: number, type: PageBlock["type"], level?: 1 | 2 | 3) => {
     setContentDraft((prev) => {
       if (!prev) return prev;
       const blocks = prev.slice();
-      blocks[index] = buildBlock(type);
-      setFocusAt((prevF) => ({ seq: prevF.seq + 1, index }));
+      const next = convertOne(blocks[index], type, level);
+      // a text -> divider conversion demotes the text into a trailing paragraph
+      blocks.splice(index, 1, ...next);
+      if (isTextType(next[0].type)) {
+        setFocusAt((prevF) => ({ seq: prevF.seq + 1, index }));
+      }
       scheduleSave(blocks);
       return blocks;
     });
@@ -1850,6 +2345,112 @@ export function WorkspacePage() {
       return next;
     });
   };
+
+  /* ---------- W2/W5 bulk operations ---------- */
+
+  const applyBlocks = (fn: (blocks: PageBlock[]) => PageBlock[]) => {
+    setContentDraft((prev) => {
+      if (!prev) return prev;
+      const blocks = fn(prev.slice());
+      scheduleSave(blocks);
+      return blocks;
+    });
+  };
+
+  const reorderBlocks = (from: number, to: number) => {
+    applyBlocks((blocks) => {
+      if (from === to || from < 0 || from >= blocks.length) return blocks;
+      const next = blocks.slice();
+      const toIdx = Math.max(0, Math.min(next.length, to));
+      const [moved] = next.splice(from, 1);
+      next.splice(from < to ? toIdx - 1 : toIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const convertIndices = (indices: number[], type: PageBlock["type"], level?: 1 | 2 | 3) => {
+    const sorted = [...indices].sort((a, b) => b - a);
+    applyBlocks((blocks) => {
+      let next = blocks.slice();
+      for (const index of sorted) {
+        if (!next[index]) continue;
+        const replacement = convertOne(next[index], type, level);
+        next.splice(index, 1, ...replacement);
+      }
+      return next;
+    });
+    setSelIds(new Set());
+    setSelMode(false);
+  };
+
+  const removeIndices = (indices: number[]) => {
+    const sorted = [...indices].sort((a, b) => b - a);
+    if (!sorted.length) return;
+    setContentDraft((prev) => {
+      if (!prev) return prev;
+      let blocks = prev.slice();
+      for (const index of sorted) blocks.splice(index, 1);
+      if (!blocks.length) blocks = [{ type: "paragraph", text: "" } as PageBlock];
+      setSelIds(new Set());
+      setSelMode(false);
+      scheduleSave(blocks);
+      return blocks;
+    });
+  };
+
+  /** W2: move block(s) to another existing page (whole-array write on both). */
+  const moveBlocksTo = async (indices: number[], targetId: string) => {
+    if (!selected) return;
+    const own = contentDraft;
+    if (!own) return;
+    const sorted = [...indices].sort((a, b) => b - a);
+    const moving = indices.map((i) => own[i]).filter(Boolean);
+    if (!moving.length || targetId === selected.id) return;
+    let blocks = own.slice();
+    for (const index of sorted) blocks.splice(index, 1);
+    if (!blocks.length) blocks = [{ type: "paragraph", text: "" } as PageBlock];
+    setContentDraft(blocks);
+    setMoveSel(null);
+    setSelIds(new Set());
+    setSelMode(false);
+    try {
+      await patchContent(selected.id, blocks);
+      const target = pages.find((p) => p.id === targetId);
+      if (!target) throw new Error("target missing");
+      const merged = [...normalizeContent(target.content), ...moving];
+      const res = await fetch(`/api/user/pages/${targetId}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: merged }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setPages((prev) =>
+        prev.map((p) => (p.id === targetId ? { ...p, content: merged } : p)),
+      );
+      setLoadError(null);
+    } catch {
+      setLoadError("Could not move the block to the other page. Try again.");
+      window.setTimeout(() => setLoadError(null), 4000);
+    }
+  };
+
+  const toggleSel = (index: number) => {
+    setSelMode(true);
+    setSelIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      if (!next.size) setSelMode(false);
+      return next;
+    });
+  };
+
+  const endSel = () => {
+    setSelMode(false);
+    setSelIds(new Set());
+  };
+
 
   const addBlockOfType = (type: PageBlock["type"]) => {
     setContentDraft((prev) => {
@@ -2012,7 +2613,11 @@ export function WorkspacePage() {
                   disabled={!selected}
                   onClick={() => {
                     setMenuOpen(false);
-                    if (selected) void addPage(selected.id);
+                    if (selected) {
+                      setAddDraft(selected.id);
+                      setAddName("");
+                      setOpen((prev) => new Set(prev).add(selected.id));
+                    }
                   }}
                 >
                   Add sub-page
@@ -2077,12 +2682,24 @@ export function WorkspacePage() {
                   selectedId={selectedId}
                   open={open}
                   renaming={renaming}
+                  addDraft={addDraft}
+                  addName={addName}
+                  onAddName={setAddName}
                   onToggle={(id) => toggleNode(id, setOpen)}
                   onSelect={(id) => {
                     setSelectedId(id);
                     setDrawerOpen(false);
                   }}
-                  onAddChild={(pid) => void addPage(pid)}
+                  onInlineAdd={(pid) => {
+                    setAddDraft(pid);
+                    setAddName("");
+                    setOpen((prev) => new Set(prev).add(pid));
+                  }}
+                  onInlineCommit={(pid, name) => void addPage(pid, name)}
+                  onInlineCancel={() => {
+                    setAddDraft(null);
+                    setAddName("");
+                  }}
                   onStartRename={setRenaming}
                   onRenameCommit={(page, draft) => void commitRename(page, draft)}
                   onAskDelete={setDeleteTarget}
@@ -2137,6 +2754,41 @@ export function WorkspacePage() {
               />
               {contentDraft && (
                 <div className="fc-ws-blocks">
+                  {selMode && (
+                    <div className="fc-ws-selbar" role="toolbar" aria-label="Selection actions">
+                      <span className="fc-ws-selbar-n">{selIds.size} selected</span>
+                      <button type="button" className="fc-ws-mtool" onClick={() => setBarFly((v) => !v)}>
+                        Change type
+                      </button>
+                      <button type="button" className="fc-ws-mtool" onClick={() => setMoveSel(Array.from(selIds))}>
+                        Move to page
+                      </button>
+                      <button type="button" className="fc-ws-mtool is-danger" onClick={() => { removeIndices(Array.from(selIds)); }}>
+                        Delete
+                      </button>
+                      <button type="button" className="fc-ws-mtool" onClick={endSel}>
+                        Cancel
+                      </button>
+                      {barFly && (
+                        <div className="fc-ws-selbar-fly" role="menu">
+                          {TYPE_FLYOUT.map((item) => (
+                            <button
+                              key={`${item.type}-${item.label}`}
+                              type="button"
+                              role="menuitem"
+                              className="fc-ws-menu-item"
+                              onClick={() => {
+                                convertIndices(Array.from(selIds), item.type, item.level);
+                                setBarFly(false);
+                              }}
+                            >
+                              <span className="fc-ws-slash-tag">{item.tag}</span> {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {contentDraft.map((block, index) => (
                     <BlockRow
                       key={index}
@@ -2147,7 +2799,7 @@ export function WorkspacePage() {
                       onChange={changeBlock}
                       onEnter={enterBlock}
                       onBackEmpty={backOnEmpty}
-                      onToggleType={setBlockType}
+                      onConvert={setBlockType}
                       onRemove={removeBlock}
                       onAddAfter={addParagraphAfter}
                       onSetCell={setCell}
@@ -2157,6 +2809,12 @@ export function WorkspacePage() {
                       onDelCol={delCol}
                       pages={pages}
                       onOpenPage={openPage}
+                      selMode={selMode}
+                      isSel={selIds.has(index)}
+                      onToggleSel={toggleSel}
+                      onMove={(i) => setMoveSel([i])}
+                      onDragReorder={reorderBlocks}
+                      onLinkTask={(i) => setTaskSel([i])}
                     />
                   ))}
                   <div className="fc-ws-inserts">
@@ -2178,6 +2836,35 @@ export function WorkspacePage() {
           )}
         </main>
       </div>
+
+      {moveSel && (
+        <PagePickerModal
+          title="Move blocks to page"
+          pages={pages.map((p) => ({ id: p.id, title: p.title, icon: p.icon }))}
+          excludeId={selected?.id ?? null}
+          onClose={() => setMoveSel(null)}
+          onPick={(pageId) => void moveBlocksTo(moveSel, pageId)}
+        />
+      )}
+      {taskSel && contentDraft && (
+        <LinkTaskModal
+          onPick={(link) => {
+            for (const i of taskSel) {
+              const blk = contentDraft[i];
+              if (blk) changeBlock(i, { ...blk, taskLink: link });
+            }
+            setTaskSel(null);
+          }}
+          onUnlink={() => {
+            for (const i of taskSel) {
+              const blk = contentDraft[i];
+              if (blk?.taskLink) changeBlock(i, stripLink(blk));
+            }
+            setTaskSel(null);
+          }}
+          linked={taskSel.some((i) => contentDraft[i]?.taskLink)}
+        />
+      )}
 
       {deleteTarget && (
         <ConfirmDialog
@@ -2214,24 +2901,36 @@ function TreeNode(props: {
   selectedId: string | null;
   open: Set<string>;
   renaming: string | null;
+  addDraft: string | null;
+  addName: string;
+  onAddName: (name: string) => void;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
-  onAddChild: (parentId: string) => void;
+  onInlineAdd: (parentId: string) => void;
+  onInlineCommit: (parentId: string, name: string) => void;
+  onInlineCancel: () => void;
   onStartRename: (id: string) => void;
   onRenameCommit: (page: PageNode, draft: string) => void;
   onAskDelete: (entry: TreeEntry) => void;
   setOpen?: React.Dispatch<React.SetStateAction<Set<string>>>;
 }) {
-  const { entry, depth, selectedId, open, renaming } = props;
+  const { entry, depth, selectedId, open, renaming, addDraft, addName } = props;
   const { page, children } = entry;
   const hasKids = children.length > 0;
   const expanded = open.has(page.id);
   const editing = renaming === page.id;
+  const adding = addDraft === page.id;
   const [draft, setDraft] = useState(page.title);
 
   useEffect(() => {
     if (editing) setDraft(page.title);
   }, [editing, page.title]);
+
+  const commitInline = () => {
+    const name = addName.trim();
+    if (name) props.onInlineCommit(page.id, name);
+    else props.onInlineCancel();
+  };
 
   return (
     <>
@@ -2242,20 +2941,21 @@ function TreeNode(props: {
         aria-selected={selectedId === page.id || undefined}
         aria-expanded={hasKids ? expanded : undefined}
       >
-        {hasKids ? (
-          <button
-            type="button"
-            className="fc-ws-caret"
-            aria-label={expanded ? `Collapse ${page.title}` : `Expand ${page.title}`}
-            onClick={() => props.onToggle(page.id)}
-          >
-            <span style={{ display: "inline-block", transform: expanded ? "rotate(90deg)" : "none" }}>
-              {"\u25B8"}
-            </span>
-          </button>
-        ) : (
-          <span className="fc-ws-caret-ph" />
-        )}
+        {/* W1: Notion-style triangle — always present, subtle when there are no
+            children to reveal, toggles the children list */}
+        <button
+          type="button"
+          className={`fc-ws-caret${hasKids ? "" : " is-empty"}`}
+          aria-label={hasKids ? (expanded ? `Collapse ${page.title}` : `Expand ${page.title}`) : `${page.title} has no sub-pages`}
+          aria-disabled={!hasKids}
+          onClick={() => {
+            if (hasKids) props.onToggle(page.id);
+          }}
+        >
+          <span style={{ display: "inline-block", transform: expanded ? "rotate(90deg)" : "none" }}>
+            {"\u25B8"}
+          </span>
+        </button>
         {editing ? (
           <input
             className="fc-ws-label-input"
@@ -2288,37 +2988,60 @@ function TreeNode(props: {
           </button>
         )}
         {!editing && (
-          <>
-            <button
-              type="button"
-              className="fc-ws-row-btn"
-              title={`Add sub-page under ${page.title || "Untitled"}`}
-              onClick={() => {
-                if (hasKids && !expanded) props.onToggle(page.id);
-                props.onAddChild(page.id);
-              }}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              className="fc-ws-row-btn"
-              title={`Rename ${page.title || "Untitled"}`}
-              onClick={() => props.onStartRename(page.id)}
-            >
-              {"\u270E"}
-            </button>
-            <button
-              type="button"
-              className="fc-ws-row-btn is-danger"
-              title={`Delete ${page.title || "Untitled"}`}
-              onClick={() => props.onAskDelete(entry)}
-            >
-              {"\u00D7"}
-            </button>
-          </>
+          <button
+            type="button"
+            className="fc-ws-row-btn fc-ws-row-addbtn"
+            title={`Add a sub-page inside ${page.title || "Untitled"}`}
+            aria-label={`Add a sub-page inside ${page.title || "Untitled"}`}
+            onClick={() => props.onInlineAdd(page.id)}
+          >
+            +
+          </button>
+        )}
+        {!editing && (
+          <button
+            type="button"
+            className="fc-ws-row-btn"
+            title={`Rename ${page.title || "Untitled"}`}
+            onClick={() => props.onStartRename(page.id)}
+          >
+            {"\u270E"}
+          </button>
+        )}
+        {!editing && (
+          <button
+            type="button"
+            className="fc-ws-row-btn is-danger"
+            title={`Delete ${page.title || "Untitled"}`}
+            onClick={() => props.onAskDelete(entry)}
+          >
+            {"\u00D7"}
+          </button>
         )}
       </div>
+      {/* W1: the inline new-subpage row — name is typed in flow, Notion-style */}
+      {adding && (
+        <div className="fc-ws-row-inline" style={{ paddingLeft: 10 + (depth + 1) * 15 }}>
+          <span className="fc-ws-caret-ph" />
+          <input
+            className="fc-ws-label-input"
+            value={addName}
+            autoFocus
+            placeholder="Name the page, press Enter"
+            aria-label="New sub-page name"
+            onChange={(e) => props.onAddName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitInline();
+              }
+              if (e.key === "Escape") props.onInlineCancel();
+              e.stopPropagation();
+            }}
+            onBlur={() => commitInline()}
+          />
+        </div>
+      )}
       {expanded &&
         hasKids &&
         children.map((child) => (
@@ -2371,108 +3094,281 @@ function TableCell(props: {
 
 const MAX_LANES = 5;
 
-/* A "slice": one row split into 2+ lanes. Each lane reuses the same atomic
-   text-block editing feel as top-level blocks (textarea, Enter adds in-lane,
-   Backspace on empty merges / removes in-lane). Autosaves via changeBlock. */
+/* W4: a lane holds ANY block family except a nested "columns" block; the same
+   views the paper uses top-level are reused here, and the slash menu converts
+   in place. Legacy text-subset lanes render unchanged via laneGuard. */
+type LaneItemHandlers = {
+  onChange: (li: number, bi: number, next: LaneAtomic) => void;
+  onDelete: (li: number, bi: number) => void;
+  onSpawn: (li: number, bi: number, type: ("paragraph" | "todo" | "bullet" | "heading"), level?: 1 | 2 | 3) => void;
+  pages: PageNode[];
+  onOpenPage: (pageId: string) => void;
+};
+
+function LaneItem(props: {
+  blk: LaneAtomic;
+  li: number;
+  bi: number;
+  laneLen: number;
+  handlers: LaneItemHandlers;
+}) {
+  const { blk, li, bi, laneLen, handlers } = props;
+  const [slash, setSlash] = useState<null | { q: string; hi: number }>(null);
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // slash items available inside a lane — no nested slices
+  const laneSlash = SLASH_ITEMS.filter((it) => it.type !== "columns");
+  const slashFiltered = useMemo(() => {
+    const q = (slash?.q ?? "").trim().toLowerCase();
+    return laneSlash.filter((it) => !q || it.label.toLowerCase().includes(q) || it.type.includes(q));
+  }, [slash?.q]);
+
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    area.style.height = "auto";
+    area.style.height = `${area.scrollHeight}px`;
+  });
+
+  const insertSlash = (item: SlashItem | undefined) => {
+    if (!item) return;
+    setSlash(null);
+    const replacement = convertOne(blk as PageBlock, item.type, item.level);
+    const trimmed = replacement.map((r) => laneGuard(r as unknown as Record<string, unknown>))
+      .filter((r): r is LaneAtomic => r !== null);
+    if (trimmed.length) handlers.onChange(li, bi, trimmed[0]);
+  };
+
+  return (
+    <div className="fc-ws-slashwrap fc-ws-lane-item">
+      {blk.type === "table" ? (
+        <TableBlockView
+          block={blk}
+          index={bi}
+          onSetCell={(_idx, r, c, v) => {
+            const rows = blk.rows.map((r2) => r2.slice());
+            if (!rows[r]) return;
+            rows[r][c] = v;
+            handlers.onChange(li, bi, { type: "table", rows });
+          }}
+          onAddRow={(_idx, after) => {
+            const width = blk.rows[0]?.length ?? 1;
+            const rows = blk.rows.map((r2) => r2.slice());
+            rows.splice(after + 1, 0, Array.from({ length: width }, () => ""));
+            handlers.onChange(li, bi, { type: "table", rows });
+          }}
+          onAddCol={(_idx) => {
+            handlers.onChange(li, bi, { type: "table", rows: blk.rows.map((r2) => [...r2, ""]) });
+          }}
+          onDelRow={(_idx, at) => {
+            if (blk.rows.length <= 1) return;
+            handlers.onChange(li, bi, { type: "table", rows: blk.rows.filter((_, i) => i !== at) });
+          }}
+          onDelCol={(_idx, at) => {
+            if (blk.rows.length && blk.rows.every((r2) => r2.length > 1)) {
+              handlers.onChange(li, bi, { type: "table", rows: blk.rows.map((r2) => r2.filter((_, j) => j !== at)) });
+            }
+          }}
+          onRemove={() => handlers.onDelete(li, bi)}
+        />
+      ) : blk.type === "database" ? (
+        <DatabaseBlockView
+          block={blk}
+          index={bi}
+          onChange={(_idx, next) => handlers.onChange(li, bi, laneGuard(next as unknown as Record<string, unknown>) as LaneAtomic)}
+          onRemove={() => handlers.onDelete(li, bi)}
+        />
+      ) : blk.type === "shortcut" ? (
+        <ShortcutBlockView
+          block={blk}
+          index={bi}
+          onChange={(_idx, next) => handlers.onChange(li, bi, laneGuard(next as unknown as Record<string, unknown>) as LaneAtomic)}
+          onRemove={() => handlers.onDelete(li, bi)}
+          pages={handlers.pages}
+          onOpenPage={handlers.onOpenPage}
+        />
+      ) : blk.type === "divider" ? (
+        <div className="fc-ws-lane-row">
+          <hr className="fc-ws-divider" style={{ margin: "6px 0", flex: 1 }} />
+          <button
+            type="button"
+            className="fc-ws-lane-x is-strong fc-ws-block-x fc-ws-divider-x"
+            style={{ position: "static", top: "auto" }}
+            title="Remove divider"
+            onClick={() => handlers.onDelete(li, bi)}
+          >
+            {"\u00D7"}
+          </button>
+        </div>
+      ) : (
+        /* text family: paragraph / heading / todo / bullet */
+        <div className="fc-ws-lane-row">
+          {blk.type === "todo" ? (
+            <input
+              type="checkbox"
+              className="fc-ws-lane-gutter fc-ws-lane-check"
+              checked={blk.checked}
+              aria-label="Mark lane item done"
+              onChange={(e) => handlers.onChange(li, bi, { type: "todo", text: blk.text, checked: e.target.checked })}
+            />
+          ) : (
+            <span className="fc-ws-lane-gutter" aria-hidden="true">
+              {blk.type === "bullet" ? "\u2022" : ""}
+            </span>
+          )}
+          <textarea
+            ref={(el) => {
+              areaRef.current = el;
+            }}
+            className={`fc-ws-lane-text${blk.type === "heading" ? " is-heading" : ""}${blk.type === "todo" && blk.checked ? " is-done" : ""}`}
+            rows={1}
+            spellCheck={false}
+            value={"text" in blk ? blk.text : ""}
+            placeholder={laneLen === 1 && bi === 0 && ("text" in blk ? blk.text === "" : true) ? "Type here" : undefined}
+            onChange={(e) =>
+              handlers.onChange(
+                li,
+                bi,
+                blk.type === "todo"
+                  ? { type: "todo", text: e.target.value, checked: blk.checked }
+                  : { type: blk.type, text: e.target.value },
+              )
+            }
+            onKeyDown={(e) => {
+              if (slash) {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  insertSlash(laneSlash[slash.hi] as SlashItem | undefined);
+                  return;
+                }
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSlash((prev) => prev ? { ...prev, hi: Math.max(0, Math.min(slashFiltered.length - 1, prev.hi + (e.key === "ArrowDown" ? 1 : -1))) } : prev);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  setSlash(null);
+                  return;
+                }
+                if (e.key === "Backspace" && slash.q === "") {
+                  setSlash(null);
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                handlers.onSpawn(li, bi, blk.type === "todo" ? "todo" : blk.type === "bullet" ? "bullet" : "paragraph");
+              } else if (e.key === "Backspace") {
+                const el = e.currentTarget;
+                if (el.selectionStart === 0 && el.selectionEnd === 0 && blk.text === "") {
+                  e.preventDefault();
+                  handlers.onDelete(li, bi);
+                }
+              }
+            }}
+            onBlur={() => {
+              window.setTimeout(() => setSlash(null), 120);
+            }}
+            aria-label={`Lane ${li + 1} block`}
+          />
+          {slash && (
+            <div
+              className="fc-ws-slash"
+              role="menu"
+              style={{ left: "12px", display: slashFiltered.length ? undefined : "none" }}
+            >
+              <span className="fc-ws-slash-cap">Blocks</span>
+              {slashFiltered.map((item, i) => (
+                <button
+                  key={`${item.type}-${item.label}`}
+                  type="button"
+                  role="menuitem"
+                  className={`fc-ws-slash-item${i === slash.hi ? " is-hi" : ""}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertSlash(item);
+                  }}
+                >
+                  <span className="fc-ws-slash-tag">{item.tag}</span>
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* A "slice": one row split into 2+ lanes; each lane renders ANY block type via
+   the shared top-level views. Autosaves through changeBlock. */
 function ColumnsBlockView(props: {
   block: Extract<PageBlock, { type: "columns" }>;
   index: number;
   onChange: OnChange;
   onRemove: (index: number) => void;
+  pages: PageNode[];
+  onOpenPage: (pageId: string) => void;
 }) {
-  const { block, index } = props;
-  const [focusKey, setFocusKey] = useState<{ key: string; seq: number; at?: number } | null>(null);
-  const refMap = useRef<Map<string, HTMLTextAreaElement>>(new Map());
-  const seqRef = useRef(0);
-
-  useEffect(() => {
-    if (!focusKey) return;
-    const el = refMap.current.get(focusKey.key);
-    if (el) {
-      el.focus();
-      const len = focusKey.at ?? el.value.length;
-      el.setSelectionRange(len, len);
-    }
-  }, [focusKey]);
-
-  // auto-grow every lane textarea to its content on each render
-  useEffect(() => {
-    for (const el of refMap.current.values()) {
-      el.style.height = "auto";
-      el.style.height = `${el.scrollHeight}px`;
-    }
-  });
-
+  const { block, index, pages, onOpenPage } = props;
   const lanes = block.lanes.length ? block.lanes : [emptyLane()];
 
-  const setLanes = (next: ColumnAtomic[][]) => props.onChange(index, { type: "columns", lanes: next });
+  const setLanes = (next: LaneAtomic[][]) => props.onChange(index, { type: "columns", lanes: next });
 
-  const laneKey = (li: number, bi: number) => `${index}:${li}:${bi}`;
-
-  const setText = (li: number, bi: number, blk: ColumnAtomic, text: string) => {
-    const next = lanes.map((l) => l.slice());
-    next[li][bi] =
-      blk.type === "todo" ? { type: "todo", text, checked: blk.checked } : { type: blk.type, text };
-    setLanes(next);
-  };
-
-  const enterIn = (li: number, bi: number, blk: ColumnAtomic) => {
-    const next = lanes.map((l) => l.slice());
-    const spawn: ColumnAtomic =
-      blk.type === "todo" ? { type: "todo", text: "", checked: false } : blk.type === "bullet" ? { type: "bullet", text: "" } : { type: "paragraph", text: "" };
-    next[li].splice(bi + 1, 0, spawn);
-    seqRef.current += 1;
-    setFocusKey({ key: laneKey(li, bi + 1), seq: seqRef.current, at: 0 });
-    setLanes(next);
-  };
-
-  const backIn = (li: number, bi: number, blk: ColumnAtomic, el: HTMLTextAreaElement) => {
-    if (!el || el.selectionStart !== 0 || el.selectionEnd !== 0 || blk.text !== "") return;
-    const cur = lanes[li]?.[bi];
-    if (bi > 0) {
-      const prev = lanes[li][bi - 1];
-      const merged: ColumnAtomic =
-        prev.type === "todo"
-          ? { type: "todo", text: prev.text + cur.text, checked: prev.checked }
-          : prev.type === "bullet"
-            ? { type: "bullet", text: prev.text + cur.text }
-            : { type: prev.type, text: prev.text + cur.text };
-      const next = lanes.map((l) => l.slice());
-      next[li].splice(bi - 1, 2, merged);
-      seqRef.current += 1;
-      setFocusKey({ key: laneKey(li, bi - 1), seq: seqRef.current, at: prev.text.length });
-      setLanes(next);
-    } else if (lanes[li].length > 1) {
-      const next = lanes.map((l) => l.slice());
-      const moving = cur.text === "" ? [] : next[li].splice(bi, 1).length ? [cur] : [cur];
-      if (next.length > 1 && next[li].length === 0 && moving.length) {
-        next.splice(li, 1, moving); // keep content, unhomed lane collapses away
-      } else if (next.length > 1 && next[li].length === 0) {
-        next.splice(li, 1);
-      }
-      seqRef.current += 1;
-      setFocusKey({
-        key: laneKey(Math.min(li, next.length - 1), Math.max(0, (next[Math.min(li, next.length - 1)]?.length ?? 1) - 1)),
-        seq: seqRef.current,
-      });
-      setLanes(next);
+  const setLaneBlock = (li: number, bi: number, next: LaneAtomic) => {
+    const draft = lanes.map((l) => l.slice());
+    if (draft[li]) {
+      draft[li][bi] = next;
+      setLanes(draft);
     }
+  };
+
+  const deleteLaneBlock = (li: number, bi: number) => {
+    const draft = lanes.map((l) => l.slice());
+    if (!draft[li]) return;
+    draft[li].splice(bi, 1);
+    if (!draft[li].length) {
+      if (lanes.length > 1) draft.splice(li, 1);
+      else draft[li] = emptyLane();
+    }
+    setLanes(draft);
+  };
+
+  const spawnLaneBlock = (
+    li: number,
+    bi: number,
+    type: "paragraph" | "todo" | "bullet" | "heading",
+    level?: 1 | 2 | 3,
+  ) => {
+    const draft = lanes.map((l) => l.slice());
+    if (!draft[li]) return;
+    draft[li].splice(bi + 1, 0, buildBlock(type, level) as LaneAtomic);
+    setLanes(draft);
+  };
+
+  const addLaneBlock = (li: number) => {
+    const draft = lanes.map((l) => l.slice());
+    if (!draft[li]) return;
+    draft[li].push({ type: "paragraph", text: "" });
+    setLanes(draft);
+  };
+
+  const delLane = (li: number) => {
+    if (lanes.length <= 1) return;
+    setLanes(lanes.filter((_, i) => i !== li));
   };
 
   const addLane = () => {
     if (lanes.length >= MAX_LANES) return;
     setLanes([...lanes.map((l) => l.slice()), emptyLane()]);
-    seqRef.current += 1;
-    setFocusKey({ key: laneKey(lanes.length, 0), seq: seqRef.current, at: 0 });
   };
 
-  const delLane = (li: number) => {
-    if (lanes.length <= 1) return;
-    const next = lanes.map((l) => l.slice()).filter((_, i) => i !== li);
-    setLanes(next);
-    seqRef.current += 1;
-    const target = Math.min(li, next.length - 1);
-    setFocusKey({ key: laneKey(target, next[target]?.length - 1 >= 0 ? next[target].length - 1 : 0), seq: seqRef.current });
+  const handlers: LaneItemHandlers = {
+    onChange: setLaneBlock,
+    onDelete: deleteLaneBlock,
+    onSpawn: spawnLaneBlock,
+    pages,
+    onOpenPage,
   };
 
   return (
@@ -2492,50 +3388,25 @@ function ColumnsBlockView(props: {
               ×
             </button>
           </div>
-          {lane.map((blk, bi) => {
-            return (
-              <div className="fc-ws-lane-row" key={bi}>
-                {blk.type === "todo" ? (
-                  <input
-                    type="checkbox"
-                    className="fc-ws-lane-gutter fc-ws-lane-check"
-                    checked={blk.checked}
-                    aria-label="Mark lane item done"
-                    onChange={(e) => {
-                      const next = lanes.map((l) => l.slice());
-                      next[li][bi] = { type: "todo", text: blk.text, checked: e.target.checked };
-                      setLanes(next);
-                    }}
-                  />
-                ) : (
-                  <span className="fc-ws-lane-gutter" aria-hidden="true">
-                    {blk.type === "bullet" ? "•" : ""}
-                  </span>
-                )}
-                <textarea
-                  ref={(el) => {
-                    if (el) refMap.current.set(laneKey(li, bi), el);
-                    else refMap.current.delete(laneKey(li, bi));
-                  }}
-                  className={`fc-ws-lane-text${blk.type === "heading" ? " is-heading" : ""}`}
-                  rows={1}
-                  spellCheck={false}
-                  value={blk.text}
-                  placeholder={lane.length === 1 && blk.text === "" ? "Type here" : undefined}
-                  onChange={(e) => setText(li, bi, blk, e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      enterIn(li, bi, blk);
-                    } else if (e.key === "Backspace") {
-                      backIn(li, bi, blk, e.currentTarget);
-                    }
-                  }}
-                  aria-label={`Lane ${li + 1} text block`}
-                />
-              </div>
-            );
-          })}
+          {lane.map((blk, bi) => (
+            <LaneItem
+              key={bi}
+              blk={blk}
+              li={li}
+              bi={bi}
+              laneLen={lane.length}
+              handlers={handlers}
+            />
+          ))}
+          <button
+            type="button"
+            className="fc-ws-lane-addbtn"
+            title="Add block to this lane"
+            aria-label={`Add block to lane ${li + 1}`}
+            onClick={() => addLaneBlock(li)}
+          >
+            + block
+          </button>
         </div>
       ))}
       <button
@@ -2852,6 +3723,209 @@ function DatabaseConfigureModal(props: {
   );
 }
 
+/* strip a task link without carrying the key across conversions */
+function stripLink(b: PageBlock): PageBlock {
+  const copy = { ...b } as Record<string, unknown>;
+  delete copy.taskLink;
+  return copy as PageBlock;
+}
+
+/** W2: pick the target page for moving block(s). */
+function PagePickerModal(props: {
+  title: string;
+  pages: Array<{ id: string; title: string; icon?: string | null }>;
+  excludeId: string | null;
+  onClose: () => void;
+  onPick: (pageId: string) => void;
+}) {
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") props.onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props]);
+  const filtered = props.pages.filter(
+    (p) => p.id !== props.excludeId && (!q.trim() || p.title.toLowerCase().includes(q.trim().toLowerCase())),
+  );
+  return (
+    <div
+      className="fc-ws-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) props.onClose();
+      }}
+    >
+      <div className="fc-ws-modal-back" aria-hidden="true" />
+      <div className="fc-ws-modal-card" role="dialog" aria-modal="true">
+        <h3 className="fc-ws-modal-title">{props.title}</h3>
+        <button type="button" className="fc-ws-modal-close" aria-label="Close" onClick={props.onClose}>
+          ×
+        </button>
+        <input
+          className="fc-ws-modal-search"
+          value={q}
+          placeholder="Search pages"
+          aria-label="Search pages"
+          onChange={(e) => setQ(e.target.value)}
+        />
+        <div className="fc-ws-modal-list">
+          {filtered.length ? (
+            filtered.map((p) => (
+              <button
+                type="button"
+                key={p.id}
+                className="fc-ws-db-opt"
+                onClick={() => props.onPick(p.id)}
+              >
+                <span className="fc-ws-db-opt-dot" aria-hidden="true" />
+                <span>{p.title || "Untitled"}</span>
+                <span className="fc-ws-db-opt-id">MOVE</span>
+              </button>
+            ))
+          ) : (
+            <span className="fc-ws-modal-none">No other page found.</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type BoardRow = { id: string; name: string; cardCount?: number };
+
+/** W2: pick a Kanban task (board, then card) to attach to the block(s). */
+function LinkTaskModal(props: {
+  onPick: (link: TaskLink) => void;
+  onUnlink: () => void;
+  linked: boolean;
+}) {
+  const [stage, setStage] = useState<"board" | "card">("board");
+  const [boards, setBoards] = useState<BoardRow[] | null>(null);
+  const [boardId, setBoardId] = useState<string | null>(null);
+  const [cards, setCards] = useState<Array<{ id: string; title: string }> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (stage === "card") setStage("board");
+        else props.onUnlink();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props, stage]);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/user/boards", { credentials: "include" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json()) as { boards?: BoardRow[] };
+        if (alive) setBoards(Array.isArray(body.boards) ? body.boards : []);
+      } catch {
+        if (alive) setError("Could not load boards.");
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const openCards = async (id: string) => {
+    setBoardId(id);
+    setStage("card");
+    setCards(null);
+    try {
+      const res = await fetch(`/api/user/boards/${id}`, { credentials: "include" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = (await res.json()) as { cards?: Array<{ id: string; title: string }> };
+      setCards(Array.isArray(body.cards) ? body.cards : []);
+    } catch {
+      setError("Could not load cards.");
+    }
+  };
+
+  const list: Array<BoardRow | { id: string; title: string }> =
+    stage === "board" ? (boards ?? []) : (cards ?? []);
+  return (
+    <div
+      className="fc-ws-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) props.onUnlink(); // outside click closes
+      }}
+    >
+      <div className="fc-ws-modal-back" aria-hidden="true" />
+      <div className="fc-ws-modal-card" role="dialog" aria-modal="true">
+        <h3 className="fc-ws-modal-title">{stage === "board" ? "Link to a task — board" : "Link to a task — card"}</h3>
+        <button
+          type="button"
+          className="fc-ws-modal-close"
+          aria-label="Close"
+          onClick={props.onUnlink}
+        >
+          ×
+        </button>
+        {stage === "card" ? (
+          <span className="fc-ws-db-note">Cards in this board · pick one to attach</span>
+        ) : (
+          <span className="fc-ws-db-note">Boards loaded from the Kanban section.</span>
+        )}
+        <div className="fc-ws-modal-list">
+          {error ? (
+            <span className="fc-ws-modal-none">{error}</span>
+          ) : list === null ? (
+            <span className="fc-ws-modal-min">LOADING…</span>
+          ) : list.length ? (
+            stage === "board"
+              ? list.map((row) => (
+                  <button
+                    type="button"
+                    key={row.id}
+                    className="fc-ws-db-opt"
+                    onClick={() => void openCards(row.id)}
+                  >
+                    <span className="fc-ws-db-opt-dot" aria-hidden="true" />
+                    <span>{"name" in row ? row.name : ""}</span>
+                    <span className="fc-ws-db-opt-id">BOARD</span>
+                  </button>
+                ))
+              : list.map((row) => (
+                  <button
+                    type="button"
+                    key={row.id}
+                    className="fc-ws-db-opt"
+                    onClick={() =>
+                      props.onPick({
+                        boardId: boardId ?? "",
+                        cardId: row.id,
+                        cardTitle: "title" in row ? row.title : "",
+                      })
+                    }
+                  >
+                    <span className="fc-ws-db-opt-dot" aria-hidden="true" />
+                    <span>{"title" in row ? row.title || "Untitled card" : ""}</span>
+                    <span className="fc-ws-db-opt-id">TASK</span>
+                  </button>
+                ))
+          ) : (
+            <span className="fc-ws-modal-none">Nothing found.</span>
+          )}
+        </div>
+        {props.linked && (
+          <div className="fc-ws-modal-foot">
+            <button type="button" className="fc-ws-mtool" onClick={props.onUnlink}>
+              Remove task link
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ShortcutBlockView(props: {
   block: Extract<PageBlock, { type: "shortcut" }>;
   index: number;
@@ -2889,8 +3963,29 @@ function ShortcutBlockView(props: {
     (p) => !q.trim() || p.title.toLowerCase().includes(q.trim().toLowerCase()),
   );
 
+  const ticked = block.ticked === true;
+
+  /* W6 re-entry: the row menu's "Edit block" fires this scoped event here too
+     (lane shortcuts nest under a rows' columns block, so the row-level ref
+     doesn't see them) */
+  const editRef = useRef<{ block: typeof block; index: number; onChange: OnChange }>({ block, index, onChange: props.onChange });
+  editRef.current = { block, index, onChange: props.onChange };
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onEdit = () => {
+      const cur = editRef.current;
+      if (cur.block.ticked) cur.onChange(cur.index, { ...cur.block, ticked: undefined });
+    };
+    root.addEventListener("fc-ws-sc-edit", onEdit);
+    return () => root.removeEventListener("fc-ws-sc-edit", onEdit);
+  }, [rootRef]);
+
+  /* W6: the tick collapses everything but the rendered pill; the row menu's
+     "Edit block" clears `ticked` and reopens the configuration fields. */
   return (
-    <div className="fc-ws-shortcut">
+    <div ref={rootRef} className={`fc-ws-shortcut${ticked ? " is-ticked" : ""}`}>
       {linked ? (
         isInternal ? (
           <button
@@ -2909,39 +4004,61 @@ function ShortcutBlockView(props: {
       ) : (
         <span className="fc-ws-sc-ghost">Add destination</span>
       )}
-      <input
-        className="fc-ws-sc-input"
-        value={block.label}
-        placeholder="Button label"
-        onChange={(e) => props.onChange(index, { ...block, label: e.target.value })}
-      />
-      <span className="fc-ws-sc-kind" role="tablist" aria-label="Shortcut target">
-        <button
-          type="button"
-          className={mode === "external" ? "is-on" : ""}
-          onClick={() => setKind("external")}
-        >
-          URL
-        </button>
-        <button
-          type="button"
-          className={mode === "internal" ? "is-on" : ""}
-          onClick={() => setKind("internal")}
-        >
-          Page
-        </button>
-      </span>
-      {mode === "external" ? (
-        <input
-          className="fc-ws-sc-input fc-ws-sc-url"
-          value={isInternal ? "" : block.href}
-          placeholder="https://..."
-          onChange={(e) => props.onChange(index, { ...block, href: e.target.value })}
-        />
-      ) : (
+      {ticked ? (
         <span className="fc-ws-sc-url fc-ws-sc-input" aria-hidden="true">
-          {pick ? "choose a page" : internalPage ? `page:${internalPage.title}` : "missing page"}
+          {isInternal
+            ? internalPage
+              ? `page:${internalPage.title}`
+              : "missing page"
+            : block.href}
         </span>
+      ) : (
+        <>
+          <input
+            className="fc-ws-sc-input"
+            value={block.label}
+            placeholder="Button label"
+            onChange={(e) => props.onChange(index, { ...block, ticked: undefined, label: e.target.value })}
+          />
+          <span className="fc-ws-sc-kind" role="tablist" aria-label="Shortcut target">
+            <button
+              type="button"
+              className={mode === "external" ? "is-on" : ""}
+              onClick={() => setKind("external")}
+            >
+              URL
+            </button>
+            <button
+              type="button"
+              className={mode === "internal" ? "is-on" : ""}
+              onClick={() => setKind("internal")}
+            >
+              Page
+            </button>
+          </span>
+          {mode === "external" ? (
+            <input
+              className="fc-ws-sc-input fc-ws-sc-url"
+              value={isInternal ? "" : block.href}
+              placeholder="https://..."
+              onChange={(e) => props.onChange(index, { ...block, ticked: undefined, href: e.target.value })}
+            />
+          ) : (
+            <span className="fc-ws-sc-url fc-ws-sc-input" aria-hidden="true">
+              {pick ? "choose a page" : internalPage ? `page:${internalPage.title}` : "missing page"}
+            </span>
+          )}
+          {/* W6 finish tick: monospace ✓, collapses to the pill only */}
+          <button
+            type="button"
+            className="fc-ws-sc-tick"
+            aria-label="Finish"
+            title="Finish — collapse to the button"
+            onClick={() => props.onChange(index, { ...block, ticked: true })}
+          >
+            {"\u2713"}
+          </button>
+        </>
       )}
       <button type="button" className="fc-ws-block-x" title="Remove shortcut" onClick={() => props.onRemove(index)}>
         ×
@@ -3002,7 +4119,7 @@ function BlockRow(props: {
   onChange: OnChange;
   onEnter: OnEnter;
   onBackEmpty: OnBack;
-  onToggleType: (index: number, type: PageBlock["type"]) => void;
+  onConvert: (index: number, type: PageBlock["type"], level?: 1 | 2 | 3) => void;
   onRemove: (index: number) => void;
   onAddAfter: (index: number) => void;
   onSetCell: (index: number, r: number, c: number, v: string) => void;
@@ -3012,10 +4129,23 @@ function BlockRow(props: {
   onDelCol: (index: number, at: number) => void;
   pages: PageNode[];
   onOpenPage: (pageId: string) => void;
+  selMode: boolean;
+  isSel: boolean;
+  onToggleSel: (index: number) => void;
+  onMove: (index: number) => void;
+  onDragReorder: (from: number, to: number) => void;
+  onLinkTask: (index: number) => void;
 }) {
   const { block, index, count, focusAt } = props;
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const dotsRef = useRef<HTMLButtonElement | null>(null);
+  const dragArmed = useRef(false);
   const [slash, setSlash] = useState<null | { q: string; hi: number; left: string; top: string }>(null);
+  const [menu, setMenu] = useState<null | { left: number; top: number }>(null);
+  const [flyout, setFlyout] = useState(false);
+  const navigate = useNavigate();
+
   const slashFiltered = useMemo(() => {
     const q = (slash?.q ?? "").trim().toLowerCase();
     return SLASH_ITEMS.filter((it) => !q || it.label.toLowerCase().includes(q) || it.type.includes(q));
@@ -3041,8 +4171,209 @@ function BlockRow(props: {
     }
   }, [focusAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // menu sheet: Escape closes, outside pointer press closes
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenu(null);
+        setFlyout(false);
+      }
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (dotsRef.current && dotsRef.current.contains(t)) return;
+      if (t && t.closest(".fc-ws-rowmenu, .fc-ws-rowmenu-sub, .fc-ws-modal")) return;
+      setMenu(null);
+      setFlyout(false);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [menu]);
+
+  const openMenu = () => {
+    const btn = dotsRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - 236));
+    const top = Math.min(r.bottom + 6, window.innerHeight - 300);
+    setFlyout(false);
+    setMenu({ left, top });
+  };
+
+  /* Edit block: focus + select ALL content so typing replaces it; structured
+     blocks reopen their configuration surface (tick clears for shortcuts). */
+  const editBlock = () => {
+    setMenu(null);
+    setFlyout(false);
+    const row = rowRef.current;
+    if (!row) return;
+    // ticked shortcuts (also nested in lanes) reopen via their scoped listener
+    row.querySelectorAll<HTMLElement>(".fc-ws-shortcut.is-ticked").forEach((sc) => {
+      sc.dispatchEvent(new CustomEvent("fc-ws-sc-edit", { bubbles: false }));
+    });
+    if (block.type === "shortcut" && block.ticked) {
+      props.onChange(index, { ...block, ticked: undefined });
+      return;
+    }
+    if (block.type !== "shortcut") {
+      const target = row.querySelector<HTMLTextAreaElement | HTMLInputElement>("textarea, input[type='text']") ??
+        row.querySelector<HTMLInputElement>("input");
+      if (target) {
+        target.focus();
+        if (typeof target.select === "function") target.select();
+        else target.setSelectionRange(0, target.value.length);
+      }
+    }
+  };
+
+  const armDrag = () => {
+    dragArmed.current = true;
+  };
+  const disarmDrag = () => {
+    dragArmed.current = false;
+  };
+  const onDragStart = (e: React.DragEvent) => {
+    if (!dragArmed.current) {
+      e.preventDefault();
+      return;
+    }
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(index));
+  };
+  const onDragOver = (e: React.DragEvent) => {
+    if (!dragArmed.current) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  };
+  const onDrop = (e: React.DragEvent) => {
+    if (!dragArmed.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const flat = e.dataTransfer.getData("text/plain");
+    const from = Number(flat);
+    if (!Number.isFinite(from)) return;
+    const rect = rowRef.current?.getBoundingClientRect();
+    const after = rect ? e.clientY > rect.top + rect.height / 2 : false;
+    props.onDragReorder(from, index + (after ? 1 : 0));
+    disarmDrag();
+  };
+
+  const taskChip = block.taskLink ? (
+    <button
+      type="button"
+      className="fc-ws-taskchip"
+      title={`Open task: ${block.taskLink.cardTitle}`}
+      onClick={() => {
+        navigate("/kanban");
+      }}
+    >
+      <span className="fc-ws-taskchip-tag">TASK</span>
+      {block.taskLink.cardTitle}
+    </button>
+  ) : null;
+
+  const menuSheet = menu ? (
+    <div className="fc-ws-rowmenu" role="menu" style={{ position: "fixed", left: menu.left, top: menu.top }}>
+      {flyout ? (
+        <>
+          <button
+            type="button"
+            className="fc-ws-menu-item"
+            onClick={() => {
+              setFlyout(false);
+            }}
+          >
+            ‹ Back
+          </button>
+          {TYPE_FLYOUT.map((item) => (
+            <button
+              key={`${item.type}-${item.label}`}
+              type="button"
+              role="menuitem"
+              className={`fc-ws-menu-item${block.type === item.type && (item.level ?? 0) === (("level" in block ? block.level : undefined) ?? 0) ? " is-on" : ""}`}
+              onClick={() => {
+                props.onConvert(index, item.type, item.level);
+                setMenu(null);
+                setFlyout(false);
+              }}
+            >
+              <span className="fc-ws-slash-tag">{item.tag}</span> {item.label}
+            </button>
+          ))}
+        </>
+      ) : (
+        <>
+          <button type="button" role="menuitem" className="fc-ws-menu-item" onClick={editBlock}>
+            Edit block
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="fc-ws-menu-item"
+            onClick={() => {
+              setFlyout((v) => !v);
+            }}
+          >
+            Change block type <span className="fc-ws-menu-caret">›</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="fc-ws-menu-item"
+            onClick={() => {
+              props.onToggleSel(index);
+              setMenu(null);
+            }}
+          >
+            {props.isSel ? "Deselect" : "Select"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="fc-ws-menu-item"
+            onClick={() => {
+              props.onMove(index);
+              setMenu(null);
+            }}
+          >
+            Move to page
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="fc-ws-menu-item"
+            onClick={() => {
+              props.onLinkTask(index);
+              setMenu(null);
+            }}
+          >
+            Link to a task
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="fc-ws-menu-item is-danger"
+            onClick={() => {
+              props.onRemove(index);
+              setMenu(null);
+            }}
+          >
+            Delete block
+          </button>
+        </>
+      )}
+    </div>
+  ) : null;
+
+  /* ------- structured renderers (their own delete stays; row shell wraps) ------- */
+  let core: React.ReactNode = null;
   if (block.type === "table") {
-    return (
+    core = (
       <TableBlockView
         block={block}
         index={index}
@@ -3054,12 +4385,10 @@ function BlockRow(props: {
         onRemove={props.onRemove}
       />
     );
-  }
-  if (block.type === "database") {
-    return <DatabaseBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
-  }
-  if (block.type === "shortcut") {
-    return (
+  } else if (block.type === "database") {
+    core = <DatabaseBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
+  } else if (block.type === "shortcut") {
+    core = (
       <ShortcutBlockView
         block={block}
         index={index}
@@ -3069,9 +4398,8 @@ function BlockRow(props: {
         onOpenPage={props.onOpenPage}
       />
     );
-  }
-  if (block.type === "divider") {
-    return (
+  } else if (block.type === "divider") {
+    core = (
       <div className="fc-ws-divider-row">
         <hr className="fc-ws-divider" />
         <button
@@ -3084,156 +4412,199 @@ function BlockRow(props: {
         </button>
       </div>
     );
-  }
-  if (block.type === "columns") {
-    return <ColumnsBlockView block={block} index={index} onChange={props.onChange} onRemove={props.onRemove} />;
-  }
-
-  const insertSlash = (item: SlashItem | undefined) => {
-    if (!item) return;
-    setSlash(null);
-    props.onToggleType(index, item.type);
-  };
-
-  return (
-    <div className="fc-ws-slashwrap">
-      <div
-        className={`fc-ws-block${block.type === "heading" ? " is-heading" : ""}${
-          block.type === "todo" && block.checked ? " is-done" : ""
-        }`}
-      >
-        <span className="fc-ws-handle" aria-hidden="true">
-          ⢿
-        </span>
-
-        {block.type === "todo" ? (
-          <span className="fc-ws-gutter">
-            <input
-              type="checkbox"
-              className="fc-ws-check"
-              checked={block.checked}
-              aria-label={`Mark Checklist item done`}
-              onChange={(e) => props.onChange(index, { ...block, checked: e.target.checked })}
-            />
+  } else if (block.type === "columns") {
+    core = (
+      <ColumnsBlockView
+        block={block}
+        index={index}
+        onChange={props.onChange}
+        onRemove={props.onRemove}
+        pages={props.pages}
+        onOpenPage={props.onOpenPage}
+      />
+    );
+  } else {
+    /* text family: paragraph / heading / todo / bullet */
+    core = (
+      <>
+        <div
+          className={`fc-ws-block${block.type === "heading" ? " is-heading" : ""}${
+            block.type === "todo" && block.checked ? " is-done" : ""
+          }`}
+        >
+          <span className="fc-ws-handle" aria-hidden="true">
+            {"\u2C58"}
           </span>
-        ) : isListType(block.type) ? (
-          <span className="fc-ws-gutter" aria-hidden="true">
-            •
-          </span>
-        ) : (
-          <span className="fc-ws-gutter">
-            <button
-              type="button"
-              className="fc-ws-plus"
-              title="Add paragraph below"
-              aria-label="Add paragraph below"
-              tabIndex={-1}
-              onClick={() => props.onAddAfter(index)}
-            >
-              +
-            </button>
-          </span>
-        )}
-
-        <textarea
-          ref={areaRef}
-          className="fc-ws-text"
-          rows={1}
-          spellCheck={false}
-          value={block.text}
-          placeholder={count === 1 && index === 0 && block.text === "" ? "Type anything. Enter adds a new block. Shift+Enter makes a line break." : undefined}
-          onChange={(e) => {
-            const val = e.target.value;
-            props.onChange(index, setText(block, val));
-            if (val.startsWith("/") && val.length <= 44 && isTextType(block.type)) {
-              const q = val.slice(1);
-              setSlash((prev) => {
-                if (prev) return { ...prev, q };
-                let left = "0px";
-                let top = "calc(100% + 4px)";
-                const pos = caretBottomLeft(e.currentTarget);
-                const wrap = e.currentTarget.closest(".fc-ws-slashwrap");
-                if (pos && wrap) {
-                  const wr = wrap.getBoundingClientRect();
-                  const er = e.currentTarget.getBoundingClientRect();
-                  left = `${Math.max(0, pos.x - (er.left - wr.left))}px`;
-                  top = `${Math.max(0, pos.y - (er.top - wr.top))}px`;
-                }
-                return { q, hi: 0, left, top };
-              });
-            } else if (slash) {
-              setSlash(null);
+          {block.type === "todo" ? (
+            <span className="fc-ws-gutter">
+              <input
+                type="checkbox"
+                className="fc-ws-check"
+                checked={block.checked}
+                aria-label={`Mark Checklist item done`}
+                onChange={(e) => props.onChange(index, { ...block, checked: e.target.checked })}
+              />
+            </span>
+          ) : isListType(block.type) ? (
+            <span className="fc-ws-gutter" aria-hidden="true">
+              {"\u2022"}
+            </span>
+          ) : (
+            <span className="fc-ws-gutter" aria-hidden="true" />
+          )}
+          <textarea
+            ref={areaRef}
+            className="fc-ws-text"
+            rows={1}
+            spellCheck={false}
+            value={block.text}
+            placeholder={
+              count === 1 && index === 0 && block.text === ""
+                ? "Type anything. Enter adds a new block. Shift+Enter makes a line break."
+                : undefined
             }
-          }}
-          onKeyDown={(e) => {
-            if (slash) {
+            onChange={(e) => {
+              const val = e.target.value;
+              props.onChange(index, setText(block, val));
+              if (val.startsWith("/") && val.length <= 44 && isTextType(block.type)) {
+                const q = val.slice(1);
+                setSlash((prev) => {
+                  if (prev) return { ...prev, q };
+                  let left = "0px";
+                  let top = "calc(100% + 4px)";
+                  const pos = caretBottomLeft(e.currentTarget);
+                  const wrap = e.currentTarget.closest(".fc-ws-slashwrap");
+                  if (pos && wrap) {
+                    const wr = wrap.getBoundingClientRect();
+                    const er = e.currentTarget.getBoundingClientRect();
+                    left = `${Math.max(0, pos.x - (er.left - wr.left))}px`;
+                    top = `${Math.max(0, pos.y - (er.top - wr.top))}px`;
+                  }
+                  return { q, hi: 0, left, top };
+                });
+              } else if (slash) {
+                setSlash(null);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (slash) {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  insertSlashRow(slashFiltered[slash.hi]);
+                  return;
+                }
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSlash((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          hi: Math.max(
+                            0,
+                            Math.min(slashFiltered.length - 1, prev.hi + (e.key === "ArrowDown" ? 1 : -1)),
+                          ),
+                        }
+                      : prev,
+                  );
+                  return;
+                }
+                if (e.key === "Escape") {
+                  setSlash(null);
+                  return;
+                }
+                if (e.key === "Backspace" && slash.q === "") {
+                  // cancel the menu; the character removal is native
+                  setSlash(null);
+                }
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                insertSlash(slashFiltered[slash.hi]);
-                return;
+                props.onEnter(index, e.currentTarget);
+              } else if (e.key === "Backspace") {
+                props.onBackEmpty(index, e.currentTarget);
               }
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                setSlash((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        hi: Math.max(
-                          0,
-                          Math.min(slashFiltered.length - 1, prev.hi + (e.key === "ArrowDown" ? 1 : -1)),
-                        ),
-                      }
-                    : prev,
-                );
-                return;
-              }
-              if (e.key === "Escape") {
-                setSlash(null);
-                return;
-              }
-              if (e.key === "Backspace" && slash.q === "") {
-                // cancel the menu; the character removal is native
-                setSlash(null);
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              props.onEnter(index, e.currentTarget);
-            } else if (e.key === "Backspace") {
-              props.onBackEmpty(index, e.currentTarget);
-            }
-          }}
-          onBlur={() => {
-            window.setTimeout(() => setSlash(null), 120);
-          }}
-          aria-label={`${BLOCK_LABELS[block.type]} block`}
-        />
-      </div>
-
-      {slash && (
-        <div
-          className="fc-ws-slash"
-          role="menu"
-          style={{ left: slash.left, top: slash.top, display: slashFiltered.length ? undefined : "none" }}
-        >
-          <span className="fc-ws-slash-cap">Blocks</span>
-          {slashFiltered.map((item, i) => (
-            <button
-              key={`${item.type}-${item.label}`}
-              type="button"
-              role="menuitem"
-              className={`fc-ws-slash-item${i === slash.hi ? " is-hi" : ""}`}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                insertSlash(item);
-              }}
-            >
-              <span className="fc-ws-slash-tag">{item.tag}</span>
-              <span>{item.label}</span>
-            </button>
-          ))}
+            }}
+            onBlur={() => {
+              window.setTimeout(() => setSlash(null), 120);
+            }}
+            aria-label={`${BLOCK_LABELS[block.type]} block`}
+          />
         </div>
-      )}
+        {slash && (
+          <div
+            className="fc-ws-slash"
+            role="menu"
+            style={{ left: slash.left, top: slash.top, display: slashFiltered.length ? undefined : "none" }}
+          >
+            <span className="fc-ws-slash-cap">Blocks</span>
+            {slashFiltered.map((item, i) => (
+              <button
+                key={`${item.type}-${item.label}`}
+                type="button"
+                role="menuitem"
+                className={`fc-ws-slash-item${i === slash.hi ? " is-hi" : ""}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertSlashRow(item);
+                }}
+              >
+                <span className="fc-ws-slash-tag">{item.tag}</span>
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  function insertSlashRow(item: SlashItem | undefined) {
+    if (!item) return;
+    setSlash(null);
+    props.onConvert(index, item.type, item.level);
+  }
+
+  return (
+    <div
+      ref={rowRef}
+      className={`fc-ws-brow${props.isSel ? " is-sel" : ""}`}
+      draggable={true}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={disarmDrag}
+      onMouseUp={disarmDrag}
+    >
+      <div className="fc-ws-brow-side">
+        {props.selMode ? (
+          <input
+            type="checkbox"
+            className="fc-ws-selbox"
+            checked={props.isSel}
+            aria-label={`Select block ${index + 1}`}
+            onChange={() => props.onToggleSel(index)}
+          />
+        ) : (
+          <button
+            ref={dotsRef}
+            type="button"
+            className="fc-ws-dots"
+            title="Block menu — edit, convert, select, move, drag"
+            aria-label={`Block menu for block ${index + 1}`}
+            aria-haspopup="menu"
+            aria-expanded={menu ? true : undefined}
+            onMouseDown={armDrag}
+            onClick={openMenu}
+          >
+            {"\u22F1"}
+          </button>
+        )}
+      </div>
+      <div className="fc-ws-brow-body">
+        {core}
+        {taskChip}
+      </div>
+      {menuSheet}
     </div>
   );
 }

@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import { ActivityLogPeek } from "../components/ActivityLogPeek";
 import { ActivityHeatmap } from "../components/ActivityHeatmap";
-import { CommandBar, type CommandBarActivityRow } from "../pages/CommandBar";
-import type { ActivityData, ActivityEvent, CockpitData } from "../types";
+import { CardPeek } from "../components/CardPeek";
+import { MessagesInbox } from "../components/MessagesInbox";
+import { CommandBar } from "../pages/CommandBar";
+import type { CockpitData } from "../types";
 import { CARD_COLUMNS } from "../types";
 
 /* ---------------------------------------------------------------------------
@@ -20,9 +24,6 @@ import { CARD_COLUMNS } from "../types";
    ------------------------------------------------------------------------- */
 
 const REFRESH_MS = 30_000;
-
-/* One day-bucket of activity from the aggregate endpoint (per actor, per day). */
-type ActivityEntry = { label: string; dayKey: string; count: number };
 
 type Memo = {
   id: string;
@@ -417,21 +418,27 @@ const COCKPIT_CSS = `
 /* ---------- task board widget: filter popover ---------- */
 .ck-tb-panel {
   position: relative;
+  cursor: pointer;
 }
 .ck-filter-btn {
   appearance: none;
-  border: none;
-  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   cursor: pointer;
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
   color: var(--ck-ice-deep);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .ck-filter-btn:hover {
   color: var(--ck-ice);
-  text-decoration: underline;
+  background: var(--frost-ice-wash);
+  border-color: var(--ck-line);
 }
 .ck-filter-btn:focus-visible,
 .ck-tb-pop:focus-visible {
@@ -1222,67 +1229,6 @@ function groupByDay(
   return grouped;
 }
 
-/** "today" / "3d ago" for a UTC day key such as "2026-10-20". */
-function relativeDay(dayKey: string, now: Date): string {
-  const then = new Date(`${dayKey}T00:00:00Z`).getTime();
-  if (Number.isNaN(then)) return "—";
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const days = Math.round((today - then) / 86_400_000);
-  if (days <= 0) return "today";
-  if (days === 1) return "1d ago";
-  return `${days}d ago`;
-}
-
-/** Compact age label for an ISO timestamp: 45s · 4m · 3h · 2d · then a date. */
-function relativeTime(iso: string, now: Date): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "—";
-  const secs = Math.max(0, Math.round((now.getTime() - then) / 1000));
-  if (secs < 60) return secs <= 5 ? "now" : `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(then).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-}
-
-/** Raw activity_log action → readable text; a non-equal verb keeps its value. */
-const EVENT_VERBS: Record<string, string> = {
-  create: "Created",
-  update: "Updated",
-  delete: "Deleted",
-  move: "Moved",
-  login: "Signed in",
-  logout: "Signed out",
-  revoke: "Revoked",
-  scope_change: "Changed scope",
-  api_call: "API call",
-};
-
-/** One-feed-row WHAT text: "Created card \"Fix nav\"" style — verb + the
- *  detail's object label (the detail already names the object kind). */
-function eventWhat(event: ActivityEvent): string {
-  const verb = EVENT_VERBS[event.action] ?? event.action;
-  const detail = (event.detail ?? "").trim();
-  return detail ? `${verb} ${detail}` : verb;
-}
-
-/** Which age group a UTC day key belongs to (activity history pop-up). */
-function historyGroup(dayKey: string, now: Date): "Today" | "Yesterday" | "This week" | "Earlier" {
-  const then = new Date(`${dayKey}T00:00:00Z`).getTime();
-  if (Number.isNaN(then)) return "Earlier";
-  const startOfToday = new Date(now);
-  startOfToday.setUTCHours(0, 0, 0, 0);
-  const yesterday = startOfToday.getTime() - 86_400_000;
-  const week = startOfToday.getTime() - 7 * 86_400_000;
-  if (then >= startOfToday.getTime()) return "Today";
-  if (then >= yesterday) return "Yesterday";
-  if (then >= week) return "This week";
-  return "Earlier";
-}
-
 /**
  * Centre-seeking spiral placement for a fresh memo. Tries the exact centre
  * first; when a live memo's bounding box overlaps, walks 8 directions per ring
@@ -1313,14 +1259,6 @@ function findFreeSpot(existing: { x: number; y: number }[]): { x: number; y: num
   }
   return { x: 10 + Math.random() * 80, y: 10 + Math.random() * 80 };
 }
-
-const RANGES: { label: string; days: number }[] = [
-  { label: "Today", days: 1 },
-  { label: "7 days", days: 7 },
-  { label: "30 days", days: 30 },
-  { label: "90 days", days: 90 },
-  { label: "All", days: 90 },
-];
 
 /* --- task board widget: client-side filter + sort ---------------------------
    Rules are AND-combined and applied to the already-fetched cockpit kanban
@@ -1460,14 +1398,13 @@ export function CockpitPage() {
   const [data, setData] = useState<CockpitData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  /* Right-slice feed rows for the CommandBar's stats segment (see loadStrip). */
-  const [strip, setStrip] = useState<CommandBarActivityRow[]>([]);
-  const [stripError, setStripError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
-  const [actOpen, setActOpen] = useState(false);
-  const [actDays, setActDays] = useState(90);
-  const [histData, setHistData] = useState<ActivityData | null>(null);
-  const [histError, setHistError] = useState<string | null>(null);
+  // POP-UPS: messages inbox (CommandBar right slice) and the raw-log peek
+  // (heat widget). inboxNonce bumps when the composer sends so the slice
+  // refreshes its unread count immediately.
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [inboxNonce, setInboxNonce] = useState(0);
   const [memoOpen, setMemoOpen] = useState(false);
   const [memos, setMemos] = useState<Memo[] | null>(null);
   const [focusMemoId, setFocusMemoId] = useState<string | null>(null);
@@ -1479,11 +1416,15 @@ export function CockpitPage() {
   const [draft, setDraft] = useState("");
   const [dragPos, setDragPos] = useState<{ id: string; x: number; y: number } | null>(null);
   const [tbOpen, setTbOpen] = useState(false);
+  // fixed-portal anchor for the task-board filter popover (top/left of document)
+  const [tbPopPos, setTbPopPos] = useState<{ top: number; left: number } | null>(null);
+  const tbFilterRef = useRef<HTMLButtonElement | null>(null);
+  // Notion-style centre peek for a task row (shared CardPeek component)
+  const [peekTaskId, setPeekTaskId] = useState<string | null>(null);
   // persisted client-side filter/sort for the task board widget
   const [tbFilter, setTbFilter] = useState<TaskFilterState>(() => loadTaskFilter());
   const [tbDraft, setTbDraft] = useState<TaskFilterState>(() => loadTaskFilter());
   const inflight = useRef(false);
-  const stripInflight = useRef(false);
   const boardRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
@@ -1500,48 +1441,6 @@ export function CockpitPage() {
     } finally {
       inflight.current = false;
       setLoading(false);
-    }
-  }, []);
-
-  const loadStrip = useCallback(async () => {
-    if (stripInflight.current) return;
-    stripInflight.current = true;
-    try {
-      const res = await api<ActivityData>("/api/user/activity?days=3");
-      const seen = new Date();
-      /* Primary rows: raw activity_log events from the server (newest first),
-       * one-to-one: WHO + WHAT (verb + quoted object) + relative age. */
-      let rows: CommandBarActivityRow[] = res.events.map((event) => ({
-        id: event.id,
-        actor: event.actor,
-        what: eventWhat(event),
-        at: relativeTime(event.at, seen),
-      }));
-      /* Fallback: events absent but aggregates show activity → per-actor rows
-       * reading "<actor> · n action(s) · <last active day>" (no per-event text
-       * exists at aggregate-only levels). Both empty → Pending-tasks panel. */
-      if (rows.length === 0) {
-        rows = res.actors
-          .filter((actor) => actor.total > 0)
-          .map((actor) => {
-            const last = Object.entries(actor.per_day)
-              .filter(([, count]) => (count ?? 0) > 0)
-              .sort((a, b) => (a[0] < b[0] ? 1 : -1))[0]?.[0];
-            return {
-              id: `${actor.id}-${last ?? "quiet"}`,
-              actor: actor.label,
-              what: `${actor.total} action${actor.total === 1 ? "" : "s"}`,
-              at: last ? relativeDay(last, seen) : "quiet",
-            };
-          });
-      }
-      setStrip(rows.slice(0, 6));
-      setStripError(null);
-    } catch (err) {
-      setStripError(err instanceof Error ? err.message : "Failed to load activity.");
-      setStrip([]);
-    } finally {
-      stripInflight.current = false;
     }
   }, []);
 
@@ -1571,62 +1470,30 @@ export function CockpitPage() {
     };
   }, [load]);
 
-  useEffect(() => {
-    void loadStrip();
-    const interval = setInterval(() => void loadStrip(), REFRESH_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void loadStrip();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [loadStrip]);
-
   // the deck clock ticks once a second
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // The full-history trigger: the CommandBar's right stats segment belongs to
-  // the untouched original widget, so a delegated document-level listener
-  // opens the activity pop-up when it is clicked.
+  // The messages-inbox trigger: the CommandBar wires its own slice onClick; a
+  // delegated document-level listener keeps working for clicks that land on
+  // the stats segment outside the slice (same pattern as before).
   useEffect(() => {
     const onTrigger = (event: Event) => {
       // Clicks inside an open modal belong to it; the overlay closes itself.
       const target = event.target as Element | null;
       if (target?.closest(".ck-overlay, .ck-modal")) return;
       if (target?.closest(".cmdbar .stats-right")) {
-        setActOpen(true);
+        setInboxOpen(true);
       }
     };
     document.addEventListener("click", onTrigger);
     return () => document.removeEventListener("click", onTrigger);
   }, []);
 
-  // activity pop-up data whenever it opens or the range changes
   useEffect(() => {
-    if (!actOpen) return;
-    let cancelled = false;
-    api<ActivityData>(`/api/user/activity?days=${actDays}`)
-      .then((res) => {
-        if (!cancelled) {
-          setHistData(res);
-          setHistError(null);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setHistError(err instanceof Error ? err.message : "Failed to load activity.");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [actOpen, actDays]);
-
-  useEffect(() => {
-    if (!actOpen && !memoOpen && !tbOpen) return;
+    if (!memoOpen && !tbOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (selectMode) {
@@ -1634,14 +1501,13 @@ export function CockpitPage() {
         setSelIds([]);
         return;
       }
-      setActOpen(false);
       setMemoOpen(false);
       setEditingId(null);
       setTbOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actOpen, memoOpen, tbOpen, selectMode]);
+  }, [memoOpen, tbOpen, selectMode]);
 
   useEffect(() => {
     void loadMemos();
@@ -1737,28 +1603,27 @@ export function CockpitPage() {
 
   function openFilterPopover() {
     setTbDraft(tbFilter);
+    const rect = tbFilterRef.current?.getBoundingClientRect();
+    if (rect) {
+      // Viewport coordinates for the fixed portal. Keep the panel on screen;
+      // if there is not enough room below the icon, lift it above the fold.
+      const width = Math.min(300, Math.max(0, window.innerWidth - 20));
+      const left = Math.max(
+        10,
+        Math.min(rect.right - width, window.innerWidth - width - 10)
+      );
+      const top = Math.max(
+        10,
+        Math.min(rect.bottom + 8, window.innerHeight - 420)
+      );
+      setTbPopPos({ top, left });
+    }
     setTbOpen(true);
   }
 
   function applyFilterDraft() {
     applyTaskFilter(tbDraft);
     setTbOpen(false);
-  }
-
-  /* full-history list: day buckets grouped by relative age */
-  const histEntries: ActivityEntry[] = [];
-  for (const actor of histData?.actors ?? []) {
-    for (const [dayKey, count] of Object.entries(actor.per_day)) {
-      if ((count ?? 0) > 0) histEntries.push({ label: actor.label, dayKey, count });
-    }
-  }
-  histEntries.sort((a, b) => (a.dayKey < b.dayKey ? 1 : a.dayKey > b.dayKey ? -1 : b.count - a.count));
-  const groupedHist: { label: string; entries: ActivityEntry[] }[] = [];
-  for (const entry of histEntries) {
-    const group = historyGroup(entry.dayKey, now);
-    const last = groupedHist[groupedHist.length - 1];
-    if (last && last.label === group) last.entries.push(entry);
-    else groupedHist.push({ label: group, entries: [entry] });
   }
 
   /* memo pop-up helpers */
@@ -1893,15 +1758,11 @@ export function CockpitPage() {
               nextEvent={
                 upcoming[0] ? { title: upcoming[0].title, startsAt: upcoming[0].starts_at } : null
               }
-              // compact activity feed inside the widget's right slice; when the
-              // strip failed or is empty the widget falls back to its own
-              // original pending-tasks summary
-              activity={
-                stripError || strip.length === 0
-                  ? undefined
-                  : // raw rows from /api/user/activity, mapped one-to-one
-                    strip
-              }
+              // the right slice is now the live MESSAGES inbox strip; the
+              // CommandBar fetches/polls it itself, and non-row clicks bubble
+              // to the delegated listener which also opens the inbox
+              onOpenInbox={() => setInboxOpen(true)}
+              inboxNonce={inboxNonce}
             />
 
             <section className="ck-instruments" aria-label="Instrument deck">
@@ -1995,7 +1856,21 @@ export function CockpitPage() {
                 </div>
               </article>
 
-              <article className="fc-panel ck-panel ck-heat" aria-label="Activity heatmap">
+              <article
+                className="fc-panel ck-panel ck-heat"
+                aria-label="Activity heatmap — click for raw logs"
+                role="button"
+                tabIndex={0}
+                title="Open the raw activity logs"
+                style={{ cursor: "pointer" }}
+                onClick={() => setLogsOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setLogsOpen(true);
+                  }
+                }}
+              >
                 <ActivityHeatmap />
               </article>
             </section>
@@ -2005,6 +1880,7 @@ export function CockpitPage() {
                 <section
                   className="fc-panel ck-panel ck-tb-panel"
                   aria-labelledby="taskboard-title"
+                  onClick={() => navigate("/kanban")}
                 >
                   <div className="ck-panel-head">
                     <span className="ck-filter-chip-head">
@@ -2021,25 +1897,47 @@ export function CockpitPage() {
                     <span style={{ display: "inline-flex", gap: 12, flex: "none" }}>
                       <button
                         type="button"
+                        ref={tbFilterRef}
                         className="ck-filter-btn"
-                        onClick={openFilterPopover}
+                        aria-label="Filter"
+                        title="Filter and sort task cards"
+                        style={{ color: "var(--frost-ice-deep)" }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openFilterPopover();
+                        }}
                       >
-                        Filter
-                      </button>
-                      <button
-                        type="button"
-                        className="ck-link"
-                        onClick={() => navigate("/kanban")}
-                      >
-                        Open full board →
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
                       </button>
                     </span>
                   </div>
-                  {tbOpen && (
+                  {tbOpen && tbPopPos && createPortal(
                     <div
                       className="ck-tb-pop"
                       role="dialog"
                       aria-label="Filter and sort task cards"
+                      style={{
+                        position: "fixed",
+                        top: tbPopPos.top,
+                        left: tbPopPos.left,
+                        right: "auto",
+                        width: "min(300px, calc(100vw - 20px))",
+                      }}
+                      onClick={(e) => e.stopPropagation()}
                     >
                       <p className="ck-tb-pop-title">Rules · AND</p>
                       {tbDraft.rules.map((rule, i) => (
@@ -2213,7 +2111,8 @@ export function CockpitPage() {
                           Apply
                         </button>
                       </div>
-                    </div>
+                    </div>,
+                    document.body
                   )}
                   <div className="ck-panel-body ck-rows">
                     {boardItems.length === 0 && items.length === 0 ? (
@@ -2231,8 +2130,17 @@ export function CockpitPage() {
                             className="ck-row"
                             role="button"
                             tabIndex={0}
-                            onClick={() => navigate("/kanban")}
-                            onKeyDown={(e) => onRowKey(e, "/kanban")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPeekTaskId(item.id);
+                            }}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setPeekTaskId(item.id);
+                              }
+                            }}
                           >
                             <span
                               className={`ck-prio ${priorityClass(item.priority)}`}
@@ -2303,68 +2211,22 @@ export function CockpitPage() {
         )}
       </div>
 
-      {actOpen && (
-        <div
-          className="ck-overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setActOpen(false);
-          }}
-        >
-          <div className="ck-modal acti" role="dialog" aria-label="Activity full history">
-            <div className="ck-modal-head">
-              <h2>Activity · full history</h2>
-              <button
-                type="button"
-                className="ck-modal-close"
-                aria-label="Close"
-                onClick={() => setActOpen(false)}
-              >
-                ×
-              </button>
-            </div>
-            <div className="ck-modal-body">
-              <div className="ck-ranges">
-                {RANGES.map((range) => (
-                  <button
-                    key={range.label}
-                    type="button"
-                    className={`ck-range-btn${actDays === range.days ? " on" : ""}`}
-                    onClick={() => setActDays(range.days)}
-                  >
-                    {range.label}
-                  </button>
-                ))}
-              </div>
-              {histError ? (
-                <div className="error-text" role="alert">
-                  {histError}
-                </div>
-              ) : groupedHist.length === 0 ? (
-                <p className="ck-empty">No activity in this range.</p>
-              ) : (
-                groupedHist.map((group) => (
-                  <div key={group.label}>
-                    <div className="ck-group-sep">{group.label}</div>
-                    {group.entries.map((entry) => (
-                      <div
-                        key={`${entry.label}-${entry.dayKey}`}
-                        className="ck-hist-row"
-                      >
-                        <span className="ck-hist-dot" aria-hidden="true" />
-                        <span className="ck-hist-name">{entry.label}</span>
-                        <span className="ck-hist-text">
-                          {entry.count} action{entry.count === 1 ? "" : "s"}
-                        </span>
-                        <span className="ck-hist-when">{relativeDay(entry.dayKey, now)}</span>
-                      </div>
-                    ))}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
+      {peekTaskId && (
+        <CardPeek
+          cardId={peekTaskId}
+          onClose={() => setPeekTaskId(null)}
+          onChanged={() => void load()}
+        />
       )}
+
+      {inboxOpen && (
+        <MessagesInbox
+          onClose={() => setInboxOpen(false)}
+          onMutated={() => setInboxNonce((n) => n + 1)}
+        />
+      )}
+
+      {logsOpen && <ActivityLogPeek onClose={() => setLogsOpen(false)} />}
 
       {memoOpen && (
         <div

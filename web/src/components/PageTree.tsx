@@ -1,15 +1,26 @@
 import { useMemo } from "react";
 import type { ColumnsBlock, DatabaseBlock, ShortcutBlock, TableBlock } from "../types";
 
+/** W2: a block may be associated with a Kanban task (chip under the block). */
+export type TaskLink = { boardId: string; cardId: string; cardTitle: string };
+
 export type PageBlock =
-  | { type: "paragraph" | "heading"; text: string }
-  | { type: "todo"; text: string; checked: boolean }
-  | { type: "bullet"; text: string }
-  | { type: "divider" }
-  | TableBlock
-  | DatabaseBlock
-  | ColumnsBlock
-  | ShortcutBlock;
+  & { taskLink?: TaskLink }
+  & (
+    | {
+        type: "paragraph" | "heading";
+        text: string;
+        /** Heading outline depth (1..3); 1 is the default heading look. */
+        level?: 1 | 2 | 3;
+      }
+    | { type: "todo"; text: string; checked: boolean }
+    | { type: "bullet"; text: string }
+    | { type: "divider" }
+    | TableBlock
+    | DatabaseBlock
+    | ColumnsBlock
+    | ShortcutBlock
+  );
 
 export type PageNode = {
   id: string;

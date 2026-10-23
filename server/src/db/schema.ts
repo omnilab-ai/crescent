@@ -206,6 +206,8 @@ export const boardViews = pgTable("board_views", {
     .references(() => boards.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   viewType: text("view_type").$type<"kanban" | "table">().default("kanban").notNull(),
+  /** Presentation of the view: lanes ("board") or the editable table. */
+  kind: text("kind").$type<"board" | "table">().default("table").notNull(),
   config: jsonb("config")
     .$type<{
       column?: string;
@@ -346,18 +348,55 @@ export const vaultItems = pgTable(
 );
 
 export type User = typeof users.$inferSelect;
-export type Agent = typeof agents.$inferSelect;
-export type Scope = typeof scopes.$inferSelect;
-export type Board = typeof boards.$inferSelect;
-export type Card = typeof cards.$inferSelect;
-export type FieldDef = typeof fieldDefs.$inferSelect;
-export type CardFieldValue = typeof cardFieldValues.$inferSelect;
-export type BoardView = typeof boardViews.$inferSelect;
-export type CalendarEvent = typeof events.$inferSelect;
-export type Event = typeof events.$inferSelect;
-export type ActivityRow = typeof activityLog.$inferSelect;
-export type Page = typeof pages.$inferSelect;
-export type UserPrefsRow = typeof userPrefs.$inferSelect;
+
+/**
+ * Threaded comments on a kanban card. author_type is "user" (a session user)
+ * or "agent" (an automation posting through the API); parent_id links a reply
+ * to its parent comment.
+ */
+export const cardComments = pgTable(
+  "card_comments",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => cards.id, { onDelete: "cascade" }),
+    authorType: text("author_type").$type<"user" | "agent">().default("user").notNull(),
+    authorId: text("author_id"),
+    authorName: text("author_name"),
+    body: text("body").notNull(),
+    parentId: uuid("parent_id").references((): AnyPgColumn => cardComments.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("card_comments_card_idx").on(t.cardId),
+    index("card_comments_parent_idx").on(t.parentId),
+  ]
+);
+
+/**
+ * Attachment / link pills on a kanban card. href is an external URL (kind
+ * "url") or an internal workspace page reference "page:<pageId>" (kind "page").
+ */
+export const cardLinks = pgTable(
+  "card_links",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => cards.id, { onDelete: "cascade" }),
+    label: text("label").notNull(),
+    href: text("href").notNull(),
+    kind: text("kind").$type<"url" | "page" | "workspace">().default("url").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("card_links_card_idx").on(t.cardId),
+    index("card_links_kind_idx").on(t.cardId, t.kind),
+  ]
+);
 
 /**
  * Sticky-memo board for the Cockpit. Positions are percentages (0-100) of the
@@ -380,3 +419,46 @@ export const memos = pgTable(
   },
   (t) => [index("memos_owner_idx").on(t.ownerId)]
 );
+
+/**
+ * Cockpit messages: a minimal internal mailbox. Rows are scoped by owner_id
+ * (the user's workspace). sender_type / recipient_type are "user" or "agent";
+ * recipient_id NULL means a Team broadcast to every user of the workspace.
+ * Agents send through the API only (no runtime scheduler yet). FKs are
+ * soft-ish: owner and named sender/recipient users are set-null on delete so a
+ * removed user never blocks a message write.
+ */
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    ownerId: uuid("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    senderType: text("sender_type").$type<"user" | "agent">().default("user").notNull(),
+    senderId: uuid("sender_id").references(() => users.id, { onDelete: "set null" }),
+    senderName: text("sender_name"),
+    recipientType: text("recipient_type").$type<"user" | "agent">(),
+    recipientId: uuid("recipient_id").references(() => users.id, { onDelete: "set null" }),
+    recipientName: text("recipient_name"),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("messages_owner_recipient_idx").on(t.ownerId, t.recipientId)]
+);
+
+export type UserPrefsRow = typeof userPrefs.$inferSelect;
+export type Agent = typeof agents.$inferSelect;
+export type Scope = typeof scopes.$inferSelect;
+export type Board = typeof boards.$inferSelect;
+export type Card = typeof cards.$inferSelect;
+export type FieldDef = typeof fieldDefs.$inferSelect;
+export type CardFieldValue = typeof cardFieldValues.$inferSelect;
+export type BoardView = typeof boardViews.$inferSelect;
+export type CalendarEvent = typeof events.$inferSelect;
+export type Event = typeof events.$inferSelect;
+export type ActivityRow = typeof activityLog.$inferSelect;
+export type Page = typeof pages.$inferSelect;
+

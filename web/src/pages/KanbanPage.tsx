@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -435,6 +435,57 @@ const PAGE_CSS = `
   background: var(--frost-ice-wash);
   border-color: rgba(14, 165, 233, 0.34);
   color: var(--kb-ice-deep);
+}
+
+.kb-add-view-wrap {
+  position: relative;
+  flex: none;
+}
+.kb-add-view-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 156px;
+  padding: 5px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 11px;
+  background: linear-gradient(180deg, rgba(250, 252, 254, 0.96) 0%, rgba(239, 243, 247, 0.92) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), var(--frost-shadow);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+}
+.kb-add-view-menu button {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--kb-ink-2);
+  font-family: var(--kb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.kb-add-view-menu button:hover,
+.kb-add-view-menu button:focus-visible {
+  background: var(--frost-ice-wash);
+  color: var(--kb-ice-deep);
+}
+.kb-add-view-menu-glyph {
+  font-size: 12px;
+  opacity: 0.72;
 }
 
 /* ---------- action row ---------- */
@@ -1438,6 +1489,29 @@ export function KanbanPage() {
   const [popover, setPopover] = useState<"filter" | "sort" | null>(null);
   const [ruleDrafts, setRuleDrafts] = useState<ViewFilter[]>([]);
   const [sortDrafts, setSortDrafts] = useState<ViewSort[]>([]);
+  const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
+  const addViewMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!addViewMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAddViewMenuOpen(false);
+    };
+    const onDown = (e: MouseEvent) => {
+      if (
+        addViewMenuRef.current &&
+        !addViewMenuRef.current.contains(e.target as Node)
+      ) {
+        setAddViewMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [addViewMenuOpen]);
 
   const viewConfig = useMemo<ViewConfigBag>(() => {
     const cfg = activeView?.config as ViewConfigBag | undefined;
@@ -1544,22 +1618,21 @@ export function KanbanPage() {
     }
   }
 
-  async function addView() {
+  async function addView(kind: "kanban" | "table") {
     if (!boardId) return;
+    setAddViewMenuOpen(false);
     try {
-        const hasTable = views.some((v) => v.viewType === "table");
-        const nextIndex = views.length + 1;
+        const baseName = kind === "table" ? "Table" : "Board";
+        const sameKind = views.filter((v) => v.viewType === kind);
+        const name =
+          sameKind.length === 0 ? baseName : `${baseName} ${sameKind.length + 1}`;
         const res = await api<{ view: BoardView }>(
         `/api/user/boards/${boardId}/views`,
         {
           method: "POST",
           body: JSON.stringify({
-            name: hasTable
-              ? views.length === 0
-                ? "Board"
-                : `Board ${nextIndex}`
-              : "Table",
-            viewType: hasTable ? "kanban" : "table",
+            name,
+            viewType: kind,
             config: {},
             position: views.length + 1,
           }),
@@ -1716,15 +1789,43 @@ export function KanbanPage() {
               ))}
             </div>
           )}
-          <button
-            type="button"
-            className="kb-icon-btn"
-            onClick={() => void addView()}
-            title="Add view"
-            aria-label="Add view"
-          >
-            +
-          </button>
+          <div className="kb-add-view-wrap" ref={addViewMenuRef}>
+            <button
+              type="button"
+              className="kb-icon-btn"
+              onClick={() => setAddViewMenuOpen((open) => !open)}
+              title="Add view"
+              aria-label="Add view"
+              aria-haspopup="menu"
+              aria-expanded={addViewMenuOpen}
+            >
+              +
+            </button>
+            {addViewMenuOpen && (
+              <div className="kb-add-view-menu" role="menu" aria-label="Create view">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void addView("kanban")}
+                >
+                  <span className="kb-add-view-menu-glyph" aria-hidden="true">
+                    ▦
+                  </span>
+                  Board
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void addView("table")}
+                >
+                  <span className="kb-add-view-menu-glyph" aria-hidden="true">
+                    ▤
+                  </span>
+                  Table
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 

@@ -75,6 +75,7 @@ const updateFieldSchema = z.object({
 
 const createViewSchema = z.object({
   name: z.string().trim().min(1).max(80),
+  kind: z.enum(["board", "table"]).optional(),
   viewType: z.enum(["kanban", "table"]).optional(),
 });
 
@@ -100,6 +101,7 @@ const viewConfigSchema = z
 
 const updateViewSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
+  kind: z.enum(["board", "table"]).optional(),
   viewType: z.enum(["kanban", "table"]).optional(),
   config: viewConfigSchema,
   position: z.number().finite().optional(),
@@ -248,7 +250,7 @@ async function ensureViews(boardId: string): Promise<BoardView[]> {
   if (existing.length) return existing;
   const [created] = await db
     .insert(boardViews)
-    .values({ boardId, name: "Board", viewType: "kanban", position: 1 })
+    .values({ boardId, name: "Board", viewType: "kanban", kind: "board", position: 1 })
     .returning();
   return [created];
 }
@@ -472,6 +474,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       );
     }
     const body = parsed.data;
+    const kind = body.kind ?? (body.viewType === "table" ? "table" : "board");
+    const viewType = body.viewType ?? (kind === "table" ? "table" : "kanban");
 
     const [row] = await db
       .select({ top: max(boardViews.position) })
@@ -482,7 +486,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .values({
         boardId,
         name: body.name,
-        viewType: body.viewType ?? "kanban",
+        viewType,
+        kind,
         position: (row?.top ?? 0) + 1,
       })
       .returning();
@@ -508,7 +513,18 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
 
     const patch: Partial<typeof boardViews.$inferInsert> = {};
     if (body.name !== undefined) patch.name = body.name;
-    if (body.viewType !== undefined) patch.viewType = body.viewType;
+    if (body.kind !== undefined) {
+      patch.kind = body.kind;
+      if (body.viewType === undefined) {
+        patch.viewType = body.kind === "table" ? "table" : "kanban";
+      }
+    }
+    if (body.viewType !== undefined) {
+      patch.viewType = body.viewType;
+      if (body.kind === undefined) {
+        patch.kind = body.viewType === "table" ? "table" : "board";
+      }
+    }
     if (body.config !== undefined) patch.config = body.config;
     if (body.position !== undefined) patch.position = body.position;
 
