@@ -64,36 +64,6 @@ const COCKPIT_CSS = `
   margin: 0 auto;
 }
 
-.ck-page .ck-head {
-  align-items: center;
-  justify-content: space-between;
-}
-.ck-head-main {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.ck-head-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ck-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--ck-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  color: var(--ck-ink-2);
-  background: var(--frost-panel-2);
-  border: 1px solid var(--ck-line);
-  border-radius: 999px;
-  padding: 3px 10px;
-  white-space: nowrap;
-}
 .ck-page .ck-body {
   display: flex;
   flex-direction: column;
@@ -297,6 +267,11 @@ const COCKPIT_CSS = `
   padding: 2px 13px 2px;
   min-height: 0;
   flex: 1;
+}
+/* empty state: centre the message in the list body (only when there are no
+   notes; the list renders from the top once notes exist) */
+.ck-memo-list.is-empty {
+  justify-content: center;
 }
 .ck-memo-line {
   display: flex;
@@ -1147,9 +1122,6 @@ const COCKPIT_CSS = `
   .ck-instruments {
     grid-template-columns: minmax(0, 1fr);
   }
-  .ck-head {
-    align-items: flex-start;
-  }
   .ck-page {
     padding-bottom: calc(74px + env(safe-area-inset-bottom));
   }
@@ -1729,16 +1701,6 @@ export function CockpitPage() {
     <div className="fc-page ck-page">
       <style>{COCKPIT_CSS}</style>
 
-      <header className="fc-head ck-head">
-        <div className="ck-head-main">
-          <h1 className="fc-title">Cockpit</h1>
-          <span className="fc-subtitle">Command deck</span>
-        </div>
-        <div className="ck-head-meta">
-          <span className="ck-chip">{pending} open</span>
-        </div>
-      </header>
-
       <div className="fc-body ck-body">
         {error && (
           <div className="error-text" role="alert">
@@ -1797,7 +1759,7 @@ export function CockpitPage() {
                   </button>
                 </div>
                 <div
-                  className="ck-memo-list"
+                  className={`ck-memo-list${!memoError && memoList.length === 0 ? " is-empty" : ""}`}
                   style={{ cursor: "inherit" }}
                 >
                   {memoError ? (

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { api } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { CardPeek } from "../components/CardPeek";
 import { FieldManager } from "../components/FieldManager";
 import {
   CARD_COLUMNS,
@@ -315,8 +316,7 @@ function fromLocalInput(value: string): string | null {
    The board is a flat command deck, not a stack of floating widgets:
 
      .kb-page          the .fc-page frame every stage-2 page sits in
-     .kb-head          title + mono board chip + right-aligned view toggle
-     .kb-actions       primary/ghost action row
+     .kb-ribbon        top row: board chip, view tabs, sums, tools (glass menus)
      .kb-board         flush frost columns, 14px breathing room, own scroll
      .kb-col           one column: hairline header, scrolling body, add row
      .kb-card          hairline frosted card, cyan priority ramp, move row
@@ -374,28 +374,7 @@ const PAGE_CSS = `
   outline-offset: 1px;
 }
 
-/* ---------- head ---------- */
-
-.fc-page .kb-head {
-  align-items: center;
-  gap: 12px;
-}
-
-.kb-head-left {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.kb-head-sub {
-  font-family: var(--kb-mono);
-  font-size: 8.5px;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--kb-ink-4);
-  white-space: nowrap;
-}
+/* ---------- ribbon lead: the board-name chip (title slice removed) ---------- */
 
 .kb-board-chip {
   display: inline-flex;
@@ -428,54 +407,6 @@ const PAGE_CSS = `
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
 
-.kb-head-right {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* segmented kernel view kind — board | table */
-.kb-seg {
-  display: inline-flex;
-  border: 1px solid var(--kb-hair-strong);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--kb-panel-2);
-  flex: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-}
-.kb-seg button {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 32px;
-  padding: 0 14px;
-  border: none;
-  border-right: 1px solid var(--kb-hair-soft);
-  background: transparent;
-  color: var(--kb-ink-3);
-  font-family: var(--kb-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease;
-}
-.kb-seg button:last-child { border-right: none; }
-.kb-seg button:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
-.kb-seg button[aria-pressed="true"],
-.kb-seg button[aria-pressed="true"]:hover {
-  background: var(--kb-ice-deep);
-  color: #ffffff;
-}
-.kb-seg button:disabled { cursor: default; opacity: 0.55; }
-.kb-seg .kb-seg-n { font-size: 9px; opacity: 0.72; font-variant-numeric: tabular-nums; }
-
 /* ---------- command ribbon ---------- */
 
 .kb-ribbon {
@@ -500,18 +431,6 @@ const PAGE_CSS = `
   width: 2px;
   border-radius: 10px 0 0 10px;
   background: linear-gradient(180deg, var(--kb-ice-bright), var(--kb-ice), transparent);
-}
-
-.kb-route {
-  flex: none;
-  font-family: var(--kb-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.06em;
-  color: #ffffff;
-  background: var(--kb-ice-deep);
-  border-radius: 4px;
-  padding: 4px 8px;
-  white-space: nowrap;
 }
 
 /* view tabs — never clipped, so the ⋯ menu can escape */
@@ -558,8 +477,9 @@ const PAGE_CSS = `
 .kb-tab:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
 .kb-tab[aria-pressed="true"],
 .kb-tab[aria-pressed="true"]:hover {
-  background: var(--kb-ice-deep);
-  color: #ffffff;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(230, 245, 255, 0.94) 100%);
+  color: var(--kb-ice-deep);
+  box-shadow: inset 0 0 0 1px rgba(14, 165, 233, 0.38), 0 1px 2px rgba(15, 32, 52, 0.07);
 }
 .kb-tab .n {
   font-size: 9px;
@@ -567,69 +487,85 @@ const PAGE_CSS = `
   opacity: 0.72;
   font-variant-numeric: tabular-nums;
 }
-.kb-tab-glyph {
+/* one glyph language for both view kinds: 13px ice line icons */
+.kb-tab svg {
   flex: none;
-  width: 5px;
-  height: 5px;
-  border-radius: 1px;
-  background: currentColor;
-  opacity: 0.8;
-  box-shadow: 5px 0 0 currentColor, 0 5px 0 currentColor, 5px 5px 0 currentColor;
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.9;
 }
-.kb-tab-glyph--table {
-  width: 9px;
-  height: 2px;
-  border-radius: 1px;
-  box-shadow: 0 4px 0 currentColor, 0 8px 0 currentColor;
-  margin-top: -3px;
-}
-.kb-tab-more {
+/* the ⋯ view-actions and + add-view buttons: same glass pill, tab height */
+.kb-tab-more,
+.kb-tab-add {
   appearance: none;
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 24px;
-  margin: 0 3px 0 1px;
+  flex: none;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: rgba(3, 105, 161, 0.1);
+  border: 1px solid rgba(14, 165, 233, 0.3);
+  border-radius: 5px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(240, 250, 255, 0.9) 100%);
   color: var(--kb-ice-deep);
-  font-family: var(--kb-mono);
-  font-size: 12px;
-  line-height: 1;
   cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
+.kb-tab-more { margin: 0 1px; }
+.kb-tab-add { margin-left: 1px; }
+.kb-tab-more svg,
+.kb-tab-add svg { width: 13px; height: 13px; }
 .kb-tab-more:hover,
-.kb-tab-more[aria-expanded="true"] { background: rgba(3, 105, 161, 0.2); }
+.kb-tab-more[aria-expanded="true"],
+.kb-tab-add:hover,
+.kb-tab-add[aria-expanded="true"] {
+  border-color: var(--kb-ice);
+  background: #eaf6fd;
+}
+.kb-add-view-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
 
-/* glass menus: view actions + add-view + add split */
-.kb-menu {
+/* glass sheets — view actions, add-view chooser, add split menu */
+.kb-menu,
+.kb-menu--right {
   position: absolute;
   top: calc(100% + 7px);
-  left: 0;
   z-index: 70;
-  min-width: 190px;
-  padding: 5px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(244, 249, 253, 0.94) 100%);
-  box-shadow: 0 18px 40px -22px rgba(14, 42, 70, 0.5), 0 2px 6px rgba(15, 32, 52, 0.06);
-  backdrop-filter: blur(16px) saturate(120%);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  min-width: 196px;
+  padding: 6px;
+  border: 1px solid rgba(195, 210, 226, 0.85);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(241, 248, 253, 0.82) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 6px rgba(15, 32, 52, 0.07),
+    0 22px 46px -26px rgba(14, 42, 70, 0.5);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
+.kb-menu { left: 0; }
+.kb-menu--right { right: 0; }
 .kb-menu button {
   appearance: none;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 5px;
+  min-height: 30px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--kb-ink-2);
   font-family: var(--kb-mono);
@@ -639,7 +575,7 @@ const PAGE_CSS = `
   text-transform: uppercase;
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 .kb-menu button::before {
   content: "";
@@ -652,9 +588,13 @@ const PAGE_CSS = `
 .kb-menu button.kb-menu-teal::before { background: var(--kb-teal); }
 .kb-menu button.kb-menu-amber::before { background: var(--kb-amber); }
 .kb-menu button:hover,
-.kb-menu button:focus-visible { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-menu button:focus-visible {
+  border-color: rgba(14, 165, 233, 0.3);
+  background: rgba(14, 165, 233, 0.1);
+  color: var(--kb-ice-deep);
+}
 .kb-menu-note {
-  padding: 3px 10px 4px;
+  padding: 4px 10px 5px;
   font-family: var(--kb-mono);
   font-size: 8px;
   letter-spacing: 0.16em;
@@ -697,7 +637,7 @@ const PAGE_CSS = `
   border: 1px solid var(--kb-hair-strong);
   border-radius: 6px;
   background: var(--kb-panel-2);
-  color: var(--kb-ink-3);
+  color: var(--kb-ice);
   cursor: pointer;
   transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
@@ -710,14 +650,14 @@ const PAGE_CSS = `
 }
 .kb-tbtn--wide {
   width: auto;
-  padding: 0 10px;
+  min-height: 30px;
+  padding: 0 11px;
   font-family: var(--kb-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
-
 .kb-search {
   display: flex;
   align-items: center;
@@ -740,102 +680,79 @@ const PAGE_CSS = `
   font-size: 10.5px;
   color: var(--kb-ink-2);
 }
-.kb-search input::placeholder { color: var(--kb-ink-4); }
-.kb-search .kb-kbd {
-  font-family: var(--kb-mono);
-  font-size: 8.5px;
+.kb-search input::placeholder {
   color: var(--kb-ink-4);
-  border: 1px solid var(--kb-hair-soft);
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.kb-search .kb-kbd {
+  flex: none;
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--kb-ink-3);
+  border: 1px solid var(--kb-hair);
   border-radius: 3px;
   padding: 0 4px;
   background: var(--kb-panel);
 }
 
-/* add split button */
+/* add split button — glass, tab height, ice hairline */
 .kb-split-wrap { position: relative; flex: none; }
 .kb-split {
   display: inline-flex;
+  align-items: stretch;
+  border: 1px solid rgba(14, 165, 233, 0.45);
   border-radius: 6px;
   overflow: hidden;
-  box-shadow: 0 6px 14px -10px rgba(2, 132, 199, 0.95);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(230, 245, 255, 0.9) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 6px rgba(15, 32, 52, 0.06);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.kb-split:hover {
+  border-color: var(--kb-ice);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px -6px rgba(14, 165, 233, 0.45);
 }
 .kb-split-main,
 .kb-split-more {
   appearance: none;
   border: none;
-  background: linear-gradient(180deg, var(--kb-ice) 0%, #0284c7 100%);
-  color: #ffffff;
+  background: transparent;
+  color: var(--kb-ice-deep);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  font-family: var(--kb-sans);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease;
 }
-.kb-split-main { min-height: 30px; padding: 0 12px; gap: 6px; }
-.kb-split-more {
-  width: 25px;
-  justify-content: center;
-  border-left: 1px solid rgba(255, 255, 255, 0.3);
-  background: #0284c7;
-}
-.kb-split-more::after {
-  content: "";
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
-  border-top: 4px solid #ffffff;
-}
-.kb-split-main:hover,
-.kb-split-more:hover { background: #0369a1; }
-.kb-split-more[aria-expanded="true"] { background: #0369a1; }
-.kb-menu-prev {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 7px);
-  z-index: 70;
-  min-width: 168px;
-  padding: 5px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(244, 249, 253, 0.94) 100%);
-  box-shadow: 0 18px 40px -22px rgba(14, 42, 70, 0.5), 0 2px 6px rgba(15, 32, 52, 0.06);
-  backdrop-filter: blur(16px) saturate(120%);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.kb-menu-prev button {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--kb-ink-2);
+.kb-split-main {
+  min-height: 30px;
+  padding: 0 11px;
+  gap: 6px;
   font-family: var(--kb-mono);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  text-align: left;
-  cursor: pointer;
+  white-space: nowrap;
 }
-.kb-menu-prev button::before {
+.kb-split-more {
+  width: 26px;
+  justify-content: center;
+  border-left: 1px solid rgba(14, 165, 233, 0.28);
+}
+.kb-split-more::after {
   content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 1.5px;
-  background: var(--kb-ice);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 4px solid var(--kb-ice-deep);
 }
-.kb-menu-prev button.kb-mk-table::before { background: var(--kb-teal); }
-.kb-menu-prev button:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-split-main:hover,
+.kb-split-more:hover { background: rgba(14, 165, 233, 0.1); }
+.kb-split-more[aria-expanded="true"] { background: rgba(14, 165, 233, 0.16); }
 
 /* ---------- stat strip (meta ticker) ---------- */
 
@@ -981,7 +898,9 @@ const PAGE_CSS = `
 .kb-board {
   position: relative;
   z-index: 1;
-  display: flex;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(216px, 1fr);
   align-items: stretch;
   gap: 16px;
   flex: 1 1 auto;
@@ -1004,9 +923,7 @@ const PAGE_CSS = `
 
 .kb-col {
   position: relative;
-  flex: 1 1 216px;
-  min-width: 216px;
-  max-width: 340px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1061,6 +978,8 @@ const PAGE_CSS = `
 .kb-col-dot.kb-col-dot--review { background: var(--kb-violet); }
 .kb-col-dot.kb-col-dot--done { background: var(--kb-teal); }
 
+/* the head text is the flex item: it must be allowed to shrink below its
+   min-content width or the nowrap sub-label pushes the header open */
 .kb-col-headtext { min-width: 0; }
 .kb-col-title {
   margin: 0;
@@ -1072,32 +991,41 @@ const PAGE_CSS = `
   color: var(--kb-ink-2);
   white-space: nowrap;
 }
+/* lane sub-label: single line, ellipsised ('THIS WEEK · SH…') — never wraps,
+   never bleeds past the lane header, never clips mid-glyph */
 .kb-col-cap {
   display: block;
+  min-width: 0;
+  max-width: 100%;
   margin-top: 2px;
   font-family: var(--kb-mono);
   font-size: 7.5px;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-4);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .kb-col-count {
   margin-left: auto;
   flex: none;
   padding: 1px 7px;
-  border: 1px solid var(--kb-hair);
+  border: 1px solid rgba(163, 190, 215, 0.55);
   border-radius: 4px;
-  background: var(--kb-panel);
+  background: rgba(255, 255, 255, 0.6);
+  backdrop-filter: blur(6px) saturate(120%);
+  -webkit-backdrop-filter: blur(6px) saturate(120%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   font-family: var(--kb-mono);
   font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
   font-variant-numeric: tabular-nums;
-  color: var(--kb-ink-3);
+  color: var(--kb-ink-2);
 }
+
 .kb-col-add {
   appearance: none;
   flex: none;
@@ -1145,7 +1073,7 @@ const PAGE_CSS = `
   text-align: center;
   font-family: var(--kb-mono);
   font-size: 9px;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--kb-ink-4);
 }
@@ -1613,16 +1541,19 @@ const PAGE_CSS = `
   left: 0;
   min-width: 320px;
   padding: 13px 14px 14px;
-  border: 1px solid var(--kb-hair);
+  border: 1px solid rgba(195, 210, 226, 0.85);
   border-radius: 12px;
-  background: linear-gradient(180deg, rgba(250, 252, 254, 0.96) 0%, rgba(239, 243, 247, 0.92) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 1px 2px rgba(15, 32, 52, 0.05), 0 18px 40px -30px rgba(14, 42, 70, 0.4);
-  backdrop-filter: blur(18px) saturate(120%);
-  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(241, 248, 253, 0.82) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 6px rgba(15, 32, 52, 0.07),
+    0 22px 46px -26px rgba(14, 42, 70, 0.5);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   display: flex;
   flex-direction: column;
   gap: 9px;
 }
+
 .kb-popover-head {
   display: flex;
   align-items: center;
@@ -1737,7 +1668,6 @@ const PAGE_CSS = `
 
 /* narrow desktop / small laptop: drop the route chip so the ribbon stays one line */
 @media (max-width: 1320px) {
-  .kb-route { display: none; }
   .kb-search { min-width: 132px; max-width: 168px; }
   .kb-mutators .kb-sum { display: none; }
   /* the stat strip directly below carries the same numbers */
@@ -1758,10 +1688,6 @@ const PAGE_CSS = `
 
 @media (max-width: 760px) {
   .fc-page.kb-page { padding: 16px 14px 22px; gap: 12px; }
-  .kb-head { gap: 8px; }
-  .kb-head-right { margin-left: 0; width: 100%; }
-  .kb-seg { width: 100%; }
-  .kb-seg button { flex: 1 1 50%; justify-content: center; }
   .kb-ribbon { padding: 8px 9px; gap: 8px; }
   .kb-sums { display: none; }
   .kb-search { order: 9; }
@@ -1769,18 +1695,15 @@ const PAGE_CSS = `
   .kb-tick:first-child { grid-column: 1 / -1; }
   .kb-arcs { display: none; }
   .kb-board {
-    display: flex;
-    flex-wrap: nowrap;
-    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 84vw;
     gap: 12px;
     scroll-snap-type: x mandatory;
     -webkit-overflow-scrolling: touch;
     padding-bottom: 10px;
   }
   .kb-col {
-    flex: 0 0 84vw;
     width: 84vw;
-    min-width: 84vw;
     max-width: 84vw;
     scroll-snap-align: start;
   }
@@ -1825,78 +1748,6 @@ type BoardResponse = {
   fields?: CardField[];
   views?: BoardView[];
 };
-
-type CardDraft = {
-  title: string;
-  description: string;
-  column: CardColumn;
-  priority: number;
-  dueDate: string; // yyyy-mm-dd
-  remindAt: string; // datetime-local, "" clears
-  assignedTo: string; // "user" or an agent id, "" unassigned
-  customFields: Record<string, CustomFieldValue>;
-};
-
-const emptyDraft: CardDraft = {
-  title: "",
-  description: "",
-  column: "inbox",
-  priority: 0,
-  dueDate: "",
-  remindAt: "",
-  assignedTo: "",
-  customFields: {},
-};
-
-function toDraft(card: WorkingCard, fields: CardField[]): CardDraft {
-  const source = (card.customFields ?? {}) as Record<string, unknown>;
-  const customFields: Record<string, CustomFieldValue> = {};
-  for (const field of fields) {
-    const value = source[field.id];
-    if (value === undefined || value === null) continue;
-    if (field.type === "multi_select") {
-      customFields[field.id] = Array.isArray(value) ? value : [];
-    } else if (field.type === "date" && typeof value === "string") {
-      customFields[field.id] = value.slice(0, 10);
-    } else if (typeof value === "string" || typeof value === "number") {
-      customFields[field.id] = value;
-    }
-  }
-  return {
-    title: card.title,
-    description: card.description ?? "",
-    column: card.column,
-    priority: card.priority,
-    dueDate: card.dueDate ? card.dueDate.slice(0, 10) : "",
-    remindAt: toLocalInput(card.remindAt),
-    assignedTo: card.assignedTo ?? "",
-    customFields,
-  };
-}
-
-function draftToBody(draft: CardDraft) {
-  const customFields: Record<string, CustomFieldValue> = {};
-  for (const [id, value] of Object.entries(draft.customFields)) {
-    if (Array.isArray(value)) {
-      if (value.length > 0) customFields[id] = value;
-    } else if (typeof value === "string") {
-      if (value.trim()) customFields[id] = value.trim();
-    } else if (value !== undefined && value !== null) {
-      customFields[id] = value;
-    }
-  }
-  return {
-    title: draft.title,
-    description: draft.description.trim() ? draft.description.trim() : null,
-    priority: draft.priority,
-    dueDate: draft.dueDate
-      ? new Date(`${draft.dueDate}T00:00:00Z`).toISOString()
-      : null,
-    remindAt: fromLocalInput(draft.remindAt),
-    assignedTo: draft.assignedTo || null,
-    customFields,
-  };
-}
 
 type MultiSelectEditorProps = {
   value: string[];
@@ -2024,12 +1875,8 @@ export function KanbanPage() {
   const [boardModalOpen, setBoardModalOpen] = useState(false);
   const [newBoardName, setNewBoardName] = useState("");
   const [fieldModalOpen, setFieldModalOpen] = useState(false);
-  const [cardModal, setCardModal] = useState<
-    | { mode: "create"; column: CardColumn }
-    | { mode: "edit"; card: WorkingCard }
-    | null
-  >(null);
-  const [draft, setDraft] = useState<CardDraft>(emptyDraft);
+  /* CardPeek ("Mission dock") fully replaces the old create/edit card modal */
+  const [peekId, setPeekId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WorkingCard | null>(null);
   const [dragCardId, setDragCardId] = useState<string | null>(null);
   const [dropColumn, setDropColumn] = useState<CardColumn | null>(null);
@@ -2399,35 +2246,26 @@ export function KanbanPage() {
     }
   }
 
+  /**
+   * "+ Add task" lands straight in the Mission dock: create the card in the
+   * chosen lane, then open CardPeek on it so title, description and dials are
+   * edited in place — this page has no create/edit card modal any more.
+   */
   function openCreate(column: CardColumn) {
-    setDraft({ ...emptyDraft, column });
-    setCardModal({ mode: "create", column });
+    void createAndPeek(column);
   }
 
-  function openEdit(card: WorkingCard) {
-    setDraft(toDraft(card, fields));
-    setCardModal({ mode: "edit", card });
-  }
-
-  async function saveCard(e: FormEvent) {
-    e.preventDefault();
-    if (!cardModal || !boardId) return;
+  async function createAndPeek(column: CardColumn) {
+    if (!boardId) return;
     try {
-      if (cardModal.mode === "create") {
-        await api(`/api/user/boards/${boardId}/cards`, {
-          method: "POST",
-          body: JSON.stringify({ ...draftToBody(draft), column: draft.column }),
-        });
-      } else {
-        await api(`/api/user/cards/${cardModal.card.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(draftToBody(draft)),
-        });
-      }
-      setCardModal(null);
+      const res = await api<{ card: { id: string } }>(
+        `/api/user/boards/${boardId}/cards`,
+        { method: "POST", body: JSON.stringify({ title: "Untitled task", column }) }
+      );
       await loadBoard(boardId);
+      setPeekId(res.card.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save card.");
+      setError(err instanceof Error ? err.message : "Failed to create card.");
     }
   }
 
@@ -2436,7 +2274,6 @@ export function KanbanPage() {
     try {
       await api(`/api/user/cards/${deleteTarget.id}`, { method: "DELETE" });
       setDeleteTarget(null);
-      setCardModal(null);
       await loadBoard(boardId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete card.");
@@ -2564,42 +2401,11 @@ export function KanbanPage() {
     <div className="fc-page kb-page">
       <style>{PAGE_CSS}</style>
 
-      <header className="fc-head kb-head">
-        <div className="kb-head-left">
-          <h1 className="fc-title">Task board</h1>
-          <span className="kb-head-sub">flight bay · task board</span>
+      {canShowBoard && (
+        <div className="kb-ribbon">
           <span className="kb-board-chip" title={boardName || "Board"}>
             {boardName || "Board"}
           </span>
-        </div>
-
-        {canShowBoard && activeView && (
-          <div className="kb-head-right">
-            <div className="kb-seg" role="group" aria-label="View kind">
-              <button
-                type="button"
-                aria-pressed={!tableMode}
-                title={`Present ${activeView.name} as a board`}
-                onClick={() => askKindSwitch(activeView, "board")}
-              >
-                Board
-              </button>
-              <button
-                type="button"
-                aria-pressed={tableMode}
-                title={`Present ${activeView.name} as a table`}
-                onClick={() => askKindSwitch(activeView, "table")}
-              >
-                Table
-              </button>
-            </div>
-          </div>
-        )}
-      </header>
-
-      {canShowBoard && (
-        <div className="kb-ribbon">
-          <span className="kb-route">crescent / task-board</span>
 
           <div className="kb-tabs" role="group" aria-label="Board views">
             {views.map((view) => {
@@ -2620,10 +2426,17 @@ export function KanbanPage() {
                     title={`${view.name} · ${kind} view`}
                     onClick={() => setActiveViewId(view.id)}
                   >
-                    <span
-                      className={`kb-tab-glyph${kind === "table" ? " kb-tab-glyph--table" : ""}`}
-                      aria-hidden="true"
-                    />
+                    {kind === "table" ? (
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+                        <path d="M3.5 9.5h17M3.5 14.5h17M9.5 4.5v15" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="3.5" y="4.5" width="6.5" height="15" rx="1.5" />
+                        <rect x="14" y="4.5" width="6.5" height="9.5" rx="1.5" />
+                      </svg>
+                    )}
                     {view.name}
                     <span className="n">{count}</span>
                   </button>
@@ -2637,7 +2450,11 @@ export function KanbanPage() {
                       title="View actions"
                       onClick={() => setViewMenuOpen((open) => !open)}
                     >
-                      ⋯
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="5.5" cy="12" r="1.6" />
+                        <circle cx="12" cy="12" r="1.6" />
+                        <circle cx="18.5" cy="12" r="1.6" />
+                      </svg>
                     </button>
                   )}
                   {isActive && viewMenuOpen && (
@@ -2663,14 +2480,16 @@ export function KanbanPage() {
             <div className="kb-add-view-wrap" ref={addViewMenuRef}>
               <button
                 type="button"
-                className="kb-icon-btn"
+                className="kb-tab-add"
                 onClick={() => setAddViewMenuOpen((open) => !open)}
                 title="Add view"
                 aria-label="Add view"
                 aria-haspopup="menu"
                 aria-expanded={addViewMenuOpen}
               >
-                +
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M12 5.5v13M5.5 12h13" />
+                </svg>
               </button>
               {addViewMenuOpen && (
                 <div className="kb-menu" role="menu" aria-label="Create view">
@@ -3026,7 +2845,7 @@ export function KanbanPage() {
                 />
               </div>
               {addCardMenuOpen && (
-                <div className="kb-menu-prev" role="menu" aria-label="Add task">
+                <div className="kb-menu kb-menu--right" role="menu" aria-label="Add task">
                   <button
                     type="button"
                     role="menuitem"
@@ -3040,7 +2859,7 @@ export function KanbanPage() {
                   <button
                     type="button"
                     role="menuitem"
-                    className="kb-mk-table"
+                    className="kb-menu-teal"
                     onClick={() => {
                       setAddCardMenuOpen(false);
                       openCreate("inbox");
@@ -3229,7 +3048,7 @@ export function KanbanPage() {
                           setDragCardId(null);
                           setDropColumn(null);
                         }}
-                        onClick={() => openEdit(card)}
+                        onClick={() => setPeekId(card.id)}
                       >
                         <div className="kb-card-top">
                           {card.priority > 0 && (
@@ -3598,142 +3417,17 @@ export function KanbanPage() {
         </Modal>
       )}
 
-      {cardModal && (
-        <Modal
-          title={cardModal.mode === "create" ? "New card" : "Edit card"}
-          onClose={() => setCardModal(null)}
-          wide
-        >
-          <form onSubmit={saveCard}>
-            <label className="field">
-              <span>Title</span>
-              <input
-                value={draft.title}
-                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                required
-                autoFocus
-                maxLength={300}
-              />
-            </label>
-            <label className="field">
-              <span>Description</span>
-              <textarea
-                value={draft.description}
-                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                rows={3}
-              />
-            </label>
-            <div className="field-row">
-              <label className="field">
-                <span>Column</span>
-                <select
-                  value={draft.column}
-                  onChange={(e) =>
-                    setDraft({ ...draft, column: e.target.value as CardColumn })
-                  }
-                >
-                  {CARD_COLUMNS.map((col) => (
-                    <option key={col} value={col}>
-                      {COLUMN_LABELS[col]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>Priority</span>
-                <select
-                  value={draft.priority}
-                  onChange={(e) =>
-                    setDraft({ ...draft, priority: Number(e.target.value) })
-                  }
-                >
-                  {PRIORITY_LABELS.map((label, i) => (
-                    <option key={label} value={i}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="field-row">
-              <label className="field">
-                <span>Assigned to</span>
-                <select
-                  value={draft.assignedTo}
-                  onChange={(e) =>
-                    setDraft({ ...draft, assignedTo: e.target.value })
-                  }
-                >
-                  <option value="">—</option>
-                  <option value="user">Me</option>
-                  {activeAgents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>Remind</span>
-                <input
-                  type="datetime-local"
-                  value={draft.remindAt}
-                  onChange={(e) => setDraft({ ...draft, remindAt: e.target.value })}
-                />
-              </label>
-            </div>
-            <div className="field-row">
-              <label className="field">
-                <span>Due date</span>
-                <input
-                  type="date"
-                  value={draft.dueDate}
-                  onChange={(e) => setDraft({ ...draft, dueDate: e.target.value })}
-                />
-              </label>
-            </div>
-
-            {fields.length > 0 && (
-              <div className="field-custom-grid">
-                {fields.map((field) => (
-                  <label key={field.id} className="field">
-                    <span>{field.name}</span>
-                    <CustomFieldInput
-                      field={field}
-                      value={draft.customFields[field.id]}
-                      onChange={(value) =>
-                        setDraft({
-                          ...draft,
-                          customFields: { ...draft.customFields, [field.id]: value },
-                        })
-                      }
-                      agents={agents}
-                    />
-                  </label>
-                ))}
-              </div>
-            )}
-
-            <div className="modal-actions">
-              {cardModal.mode === "edit" && (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  onClick={() => setDeleteTarget(cardModal.card)}
-                >
-                  Delete
-                </button>
-              )}
-              <span className="spacer" />
-              <button type="button" className="btn" onClick={() => setCardModal(null)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary">
-                Save
-              </button>
-            </div>
-          </form>
-        </Modal>
+      {peekId && (
+        <CardPeek
+          cardId={peekId}
+          onClose={() => {
+            setPeekId(null);
+            if (boardId) void loadBoard(boardId);
+          }}
+          onChanged={() => {
+            if (boardId) void loadBoard(boardId);
+          }}
+        />
       )}
 
       {boardModalOpen && (
