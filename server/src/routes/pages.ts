@@ -7,6 +7,7 @@ import { pages } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
+import { deleteLinksForPageTree } from "./links.js";
 import type { AppEnv } from "../lib/types.js";
 
 const createPageSchema = z.object({
@@ -136,6 +137,9 @@ export function pageRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     if (!existing) {
       return c.json({ error: "not_found", message: "No page with that id." }, 404);
     }
+    // The pages tree cascades in Postgres (parent_id), so links to any
+    // descendant have to go too — they carry no FK to lean on.
+    await deleteLinksForPageTree(id);
     await db.delete(pages).where(eq(pages.id, id));
     logWorkspace(c, "delete", logDetail(existing));
     return c.json({ ok: true });

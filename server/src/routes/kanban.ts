@@ -17,6 +17,7 @@ import {
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
+import { deleteLinksFor, inheritLinksOnSpawn } from "./links.js";
 import type { AppEnv } from "../lib/types.js";
 
 const createBoardSchema = z.object({
@@ -516,7 +517,11 @@ async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
       repeatInterval: source.repeatInterval,
     })
     .returning();
-  return spawned ?? null;
+  if (!spawned) return null;
+  // Recurrence inheritance: the next occurrence is linked to the same pages
+  // and events as the card it replaces (card<->card links are not cloned).
+  await inheritLinksOnSpawn(source.id, spawned.id);
+  return spawned;
 }
 
 async function nextPosition(boardId: string, column: CardColumn): Promise<number> {
@@ -1172,6 +1177,9 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (!deleted.length) {
       return c.json({ error: "not_found", message: "No card with that id." }, 404);
     }
+    // Drop the card's links in the same request: the relationship table is
+    // polymorphic, so nothing else would clean these rows up.
+    await deleteLinksFor("card", cardId);
     // Scrub the dead id out of every sibling's blockedBy: a leftover reference
     // would keep the board "unblocked" but the relations list would show a
     // ghost id. Only the arrays that mention it are rewritten, and updatedAt is

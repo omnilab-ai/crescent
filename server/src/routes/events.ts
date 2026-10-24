@@ -7,6 +7,7 @@ import { events, EVENT_KINDS, REPEAT_RULES, type RepeatRule } from "../db/schema
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
+import { deleteLinksFor } from "./links.js";
 import type { AppEnv } from "../lib/types.js";
 
 const isoDateTime = z.string().datetime({ offset: true });
@@ -241,6 +242,9 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     if (!deleted.length) {
       return c.json({ error: "not_found", message: "No event with that id." }, 404);
     }
+    // A recurring series is a single row, so deleting it also removes the
+    // links every occurrence inherited from it.
+    await deleteLinksFor("event", id);
     logCalendar(c, "delete", `event "${deleted[0].title}"`);
     return c.json({ deleted: true, id });
   });

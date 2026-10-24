@@ -19,6 +19,7 @@ import { memoRoutes } from "./routes/memos.js";
 import { databaseRoutes } from "./routes/databases.js";
 import { cardExtrasRoutes } from "./routes/card_extras.js";
 import { messageRoutes } from "./routes/messages.js";
+import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks } from "./routes/links.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -48,14 +49,18 @@ app.route("/api/user", memoRoutes);
 app.route("/api/user", databaseRoutes);
 app.route("/api/user", cardExtrasRoutes);
 app.route("/api/user", messageRoutes);
+app.route("/api/user", userLinkRoutes);
 
 // Agent routes: bearer token + per-section scopes. Never expose users or tokens.
 // Each mount carries its own guard: kanban -> "kanban", calendar -> events,
 // docs -> pages, vault -> tag-granted credentials (read only).
+// Links are polymorphic, so agentLinkRoutes resolves the section per endpoint
+// (card -> kanban, page -> docs, event -> calendar) inside each handler.
 app.route("/api/agent", agentKanbanRoutes);
 app.route("/api/agent", agentEventRoutes);
 app.route("/api/agent", agentPageRoutes);
 app.route("/api/agent", agentVaultRoutes);
+app.route("/api/agent", agentLinkRoutes);
 
 
 // Single-port mode: serve the built SPA from Hono so the tunnel only needs one
@@ -145,6 +150,22 @@ app.onError((err, c) => {
 });
 
 if (config.nodeEnv !== "test") {
+  // One-off data backfill (idempotent): card_links rows that point at a
+  // workspace page become real card<->page links, so the page side sees the
+  // tasks that reference it. Never fatal, never destructive.
+  void backfillPageCardLinks()
+    .then((inserted) => {
+      if (inserted > 0) {
+        console.log(`[crescent] backfilled ${inserted} card<->page link(s)`);
+      }
+    })
+    .catch((err: unknown) => {
+      console.error(
+        "[crescent] links backfill failed:",
+        err instanceof Error ? err.message : err
+      );
+    });
+
   serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
     console.log(`[crescent] server listening on http://${config.host}:${info.port}`);
   });

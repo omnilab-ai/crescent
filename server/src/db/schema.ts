@@ -1,5 +1,6 @@
 import {
   boolean,
+  check,
   doublePrecision,
   index,
   integer,
@@ -9,6 +10,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -48,6 +50,14 @@ export type CardColumn = (typeof CARD_COLUMNS)[number];
 
 export const EVENT_KINDS = ["event", "reminder"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
+
+/**
+ * Endpoint kinds a `links` row can join. `links` is polymorphic on purpose:
+ * a relationship stores its two ends as (type, id) pairs so cards, workspace
+ * pages and calendar events share one symmetric table.
+ */
+export const LINK_TYPES = ["card", "page", "event"] as const;
+export type LinkType = (typeof LINK_TYPES)[number];
 
 /**
  * Recurrence rules for calendar events, mirroring the Aura calendar model.
@@ -447,6 +457,54 @@ export const cardLinks = pgTable(
 );
 
 /**
+ * Bidirectional, polymorphic relationships between two records of any kind
+ * (card / page / event).
+ *
+ * Each pair is stored **once**, normalised so that (a_type, a_id) sorts before
+ * (b_type, b_id) by (type, id) string comparison. The unique index on the four
+ * columns therefore makes the pair unique in both directions, and the strict
+ * `<` in `links_pair_order_chk` also makes a self-link impossible. Reads probe
+ * both ends, so either record sees the relationship.
+ *
+ * `card_links` stays as-is for external URL pills; its page-typed rows are
+ * backfilled here (see backfillPageCardLinks in routes/links.ts).
+ */
+export const links = pgTable(
+  "links",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    /** Endpoint A — the end that sorts first. */
+    aType: text("a_type").$type<LinkType>().notNull(),
+    aId: uuid("a_id").notNull(),
+    /** Endpoint B — the end that sorts last. */
+    bType: text("b_type").$type<LinkType>().notNull(),
+    bId: uuid("b_id").notNull(),
+    /** Optional human note about the relationship ("blocks", "context for", …). */
+    label: text("label"),
+    /** "user", "system" (backfill / inheritance) or "agent:<agent uuid>". */
+    createdBy: text("created_by").default("user").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    // One row per relationship, whichever side it was created from.
+    uniqueIndex("links_pair_uidx").on(t.aType, t.aId, t.bType, t.bId),
+    // Forward and reverse lookups ("what is linked to this record?").
+    index("links_a_idx").on(t.aType, t.aId),
+    index("links_b_idx").on(t.bType, t.bId),
+    check(
+      "links_type_chk",
+      sql`${t.aType} in ('card','page','event') and ${t.bType} in ('card','page','event')`
+    ),
+    // Strict ordering: forbids the reversed duplicate AND any self-link,
+    // because a pair is never strictly less than itself.
+    check(
+      "links_pair_order_chk",
+      sql`(${t.aType}, ${t.aId}::text) < (${t.bType}, ${t.bId}::text)`
+    ),
+  ]
+);
+
+/**
  * Sticky-memo board for the Cockpit. Positions are percentages (0-100) of the
  * board canvas so cards keep their spot across screen sizes; the client snaps
  * them to a vertical stack under the mobile breakpoint.
@@ -509,4 +567,5 @@ export type CalendarEvent = typeof events.$inferSelect;
 export type Event = typeof events.$inferSelect;
 export type ActivityRow = typeof activityLog.$inferSelect;
 export type Page = typeof pages.$inferSelect;
+export type Link = typeof links.$inferSelect;
 
