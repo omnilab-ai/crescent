@@ -8,14 +8,16 @@ import {
   randomBytes,
 } from "node:crypto";
 import { db } from "../db/index.js";
-import { vaultItems } from "../db/schema.js";
+import { vaultGrants, vaultItems } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
+import { requireAgentScope, setAgentActivityDetail } from "../middleware/agent.js";
 import type { AppEnv } from "../lib/types.js";
 
 // ---------------------------------------------------------------------------
 // Sealed credential storage. Passwords are AES-256-GCM sealed with a key
 // derived from VAULT_SECRET; only the sealed blob ever touches the database,
-// and the only route returning plaintext is POST /:id/reveal.
+// and the only routes returning plaintext are POST /:id/reveal (user) and
+// POST /vault/:id/reveal (agent, tag-gated).
 // ---------------------------------------------------------------------------
 
 const FALLBACK_SECRET = "crescent-vault-insecure-fallback";
@@ -56,12 +58,48 @@ function unseal(sealed: string): string {
   ]).toString("utf8");
 }
 
+// ---------------------------------------------------------------------------
+// Tags. Same caps as kanban card tags, deduped case-insensitively (the first
+// spelling wins) because grant matching is case-insensitive too.
+// ---------------------------------------------------------------------------
+
+const MAX_TAGS = 30;
+const MAX_TAG_LENGTH = 40;
+
+/** Trim, dedupe (case-insensitive), cap length and count. Order preserved. */
+function normalizeTags(raw: string[] | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of raw) {
+    const tag = value.trim().slice(0, MAX_TAG_LENGTH).trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= MAX_TAGS) break;
+  }
+  return out;
+}
+
+/** True when at least one item tag is granted. Empty grants never match. */
+function tagsIntersect(itemTags: string[], grantedTags: string[]): boolean {
+  if (!itemTags.length || !grantedTags.length) return false;
+  const granted = new Set(grantedTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  return itemTags.some((tag) => granted.has(tag.trim().toLowerCase()));
+}
+
+const tagListSchema = z.array(z.string().max(200)).max(200);
+
 const createItemSchema = z.object({
   title: z.string().min(1).max(120),
   username: z.string().max(120).optional(),
   url: z.string().max(400).optional(),
   notes: z.string().max(4000).optional(),
   password: z.string().max(200).optional(),
+  /** Tags decide which agents may read this credential. */
+  tags: tagListSchema.optional(),
 });
 
 const updateItemSchema = z.object({
@@ -70,6 +108,7 @@ const updateItemSchema = z.object({
   url: z.string().max(400).optional(),
   notes: z.string().max(4000).optional(),
   password: z.string().max(200).optional(),
+  tags: tagListSchema.optional(),
 });
 
 function publicItem(item: {
@@ -78,6 +117,7 @@ function publicItem(item: {
   username: string | null;
   url: string | null;
   notes: string | null;
+  tags: string[];
   createdAt: Date;
   updatedAt: Date;
 }) {
@@ -87,11 +127,16 @@ function publicItem(item: {
     username: item.username,
     url: item.url,
     notes: item.notes,
+    tags: item.tags ?? [],
     hasPassword: true,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
   };
 }
+
+// ---------------------------------------------------------------------------
+// User routes: a session owns every credential, so all items are visible.
+// ---------------------------------------------------------------------------
 
 export const vaultRoutes = new Hono<AppEnv>();
 
@@ -126,6 +171,7 @@ vaultRoutes.post("/vault", async (c) => {
       username: body.username ?? null,
       url: body.url ?? null,
       notes: body.notes ?? null,
+      tags: normalizeTags(body.tags),
       passwordSealed: body.password !== undefined ? seal(body.password) : seal(""),
     })
     .returning();
@@ -168,6 +214,7 @@ vaultRoutes.patch("/vault/:id", async (c) => {
   if (body.username !== undefined) patch.username = body.username;
   if (body.url !== undefined) patch.url = body.url;
   if (body.notes !== undefined) patch.notes = body.notes;
+  if (body.tags !== undefined) patch.tags = normalizeTags(body.tags);
   if (body.password !== undefined) patch.passwordSealed = seal(body.password);
   const [item] = await db
     .update(vaultItems)
@@ -188,4 +235,67 @@ vaultRoutes.delete("/vault/:id", async (c) => {
     return c.json({ error: "not_found", message: "No credential with that id." }, 404);
   }
   return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Agent routes: tag-granted, read-only. An agent sees a credential only when
+// one of the item's tags is in its vault_grants allowlist; no grants at all
+// means no vault access whatsoever. Metadata only on the list — the sealed
+// blob never leaves the server and the plaintext only ever appears on reveal.
+// ---------------------------------------------------------------------------
+
+async function grantedTags(agentId: string): Promise<string[]> {
+  const rows = await db
+    .select({ tag: vaultGrants.tag })
+    .from(vaultGrants)
+    .where(eq(vaultGrants.agentId, agentId));
+  return rows.map((row) => row.tag);
+}
+
+export const agentVaultRoutes = new Hono<AppEnv>();
+
+agentVaultRoutes.get("/vault", requireAgentScope("vault", "read"), async (c) => {
+  const agent = c.get("agent");
+  const tags = await grantedTags(agent.id);
+  // Deny by default: no grants, nothing to list.
+  if (!tags.length) return c.json({ items: [] });
+
+  const rows = await db.select().from(vaultItems).orderBy(desc(vaultItems.updatedAt));
+  const visible = rows.filter((row) => tagsIntersect(row.tags ?? [], tags));
+  return c.json({
+    items: visible.map((item) => ({
+      id: item.id,
+      title: item.title,
+      username: item.username,
+      url: item.url,
+      notes: item.notes,
+      tags: item.tags ?? [],
+      updatedAt: item.updatedAt,
+    })),
+  });
+});
+
+agentVaultRoutes.post("/vault/:id/reveal", requireAgentScope("vault", "read"), async (c) => {
+  const agent = c.get("agent");
+  const id = c.req.param("id");
+  const tags = await grantedTags(agent.id);
+
+  const [item] = await db.select().from(vaultItems).where(eq(vaultItems.id, id));
+  // Unknown id and un-granted item are indistinguishable: 404 both ways so the
+  // response never leaks which ids exist.
+  if (!item || !tagsIntersect(item.tags ?? [], tags)) {
+    return c.json({ error: "not_found", message: "No credential with that id." }, 404);
+  }
+
+  // The single api_call row requireAgentScope writes carries this detail; the
+  // title is named, the secret never is.
+  setAgentActivityDetail(c, `revealed vault item "${item.title}"`);
+
+  return c.json({
+    id: item.id,
+    title: item.title,
+    username: item.username,
+    password: unseal(item.passwordSealed),
+    url: item.url,
+  });
 });

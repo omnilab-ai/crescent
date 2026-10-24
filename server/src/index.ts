@@ -9,12 +9,12 @@ import type { AppEnv } from "./lib/types.js";
 import { authRoutes } from "./routes/auth.js";
 import { agentAdminRoutes } from "./routes/agents.js";
 import { userKanbanRoutes, agentKanbanRoutes } from "./routes/kanban.js";
-import { eventRoutes } from "./routes/events.js";
+import { eventRoutes, agentEventRoutes } from "./routes/events.js";
 import { cockpitRoutes } from "./routes/cockpit.js";
 import { activityRoutes } from "./routes/activity.js";
 import { backgroundRoutes } from "./routes/background.js";
-import { pageRoutes } from "./routes/pages.js";
-import { vaultRoutes } from "./routes/vault.js";
+import { pageRoutes, agentPageRoutes } from "./routes/pages.js";
+import { vaultRoutes, agentVaultRoutes } from "./routes/vault.js";
 import { memoRoutes } from "./routes/memos.js";
 import { databaseRoutes } from "./routes/databases.js";
 import { cardExtrasRoutes } from "./routes/card_extras.js";
@@ -50,7 +50,12 @@ app.route("/api/user", cardExtrasRoutes);
 app.route("/api/user", messageRoutes);
 
 // Agent routes: bearer token + per-section scopes. Never expose users or tokens.
+// Each mount carries its own guard: kanban -> "kanban", calendar -> events,
+// docs -> pages, vault -> tag-granted credentials (read only).
 app.route("/api/agent", agentKanbanRoutes);
+app.route("/api/agent", agentEventRoutes);
+app.route("/api/agent", agentPageRoutes);
+app.route("/api/agent", agentVaultRoutes);
 
 
 // Single-port mode: serve the built SPA from Hono so the tunnel only needs one

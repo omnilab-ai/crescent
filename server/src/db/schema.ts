@@ -371,10 +371,28 @@ export const vaultItems = pgTable(
     url: text("url"),
     notes: text("notes"),
     passwordSealed: text("password_sealed").notNull(),
+    /** Free-form labels; an agent may read an item when these intersect its grants. */
+    tags: jsonb("tags").$type<string[]>().default([]).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index("vault_items_owner_idx").on(t.ownerId)]
+);
+
+/**
+ * Tag allowlist for agent vault access. An agent may list/reveal a credential
+ * only when the item's tags intersect its granted tags. No rows == no access,
+ * so a missing grant is a denial (never a default-open fallback).
+ */
+export const vaultGrants = pgTable(
+  "vault_grants",
+  {
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    tag: text("tag").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.agentId, t.tag], name: "vault_grants_agent_tag_pk" })]
 );
 
 export type User = typeof users.$inferSelect;

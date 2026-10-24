@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { agents, scopes } from "../db/schema.js";
@@ -6,6 +6,19 @@ import { sha256Hex } from "../lib/crypto.js";
 import { detectedVerb, logActivity } from "../lib/activity.js";
 import type { AppEnv } from "../lib/types.js";
 import type { Section } from "../db/schema.js";
+
+/**
+ * Extra detail a route wants appended to the single api_call activity row that
+ * requireAgentScope writes (e.g. the vault item a reveal touched, never a
+ * secret). Keyed on the request Context in a WeakMap so no AppEnv variable is
+ * needed and nothing leaks between requests.
+ */
+const callDetails = new WeakMap<Context<AppEnv>, string>();
+
+/** Attach a human-readable, secret-free detail to this call's audit row. */
+export function setAgentActivityDetail(c: Context<AppEnv>, detail: string): void {
+  callDetails.set(c, detail);
+}
 
 /**
  * Bearer-token auth + per-section scope check for /api/agent/* routes.
@@ -80,18 +93,28 @@ export function requireAgentScope(
       .set({ lastSeenAt: new Date() })
       .where(eq(agents.id, agent.id));
 
-    // Audit the call (section + verb from method/path). Fire-and-forget: never
-    // blocks or fails the response.
-    logActivity({
-      actorType: "agent",
-      agentId: agent.id,
-      section,
-      action: "api_call",
-      detail: `${detectedVerb(c.req.method, c.req.path)} ${c.req.method.toUpperCase()} ${c.req.path}`,
-    });
-
     c.set("agent", agent);
     c.set("agentSection", section);
-    await next();
+
+    // Audit the call (section + verb from method/path) once it has run, so a
+    // route can attach item-level detail with setAgentActivityDetail. Exactly
+    // one row per call either way. Fire-and-forget: never blocks or fails the
+    // response, and the finally keeps the audit trail for throwing routes.
+    const method = c.req.method.toUpperCase();
+    const path = c.req.path;
+    try {
+      await next();
+    } finally {
+      const extra = callDetails.get(c);
+      callDetails.delete(c);
+      const base = `${detectedVerb(method, path)} ${method} ${path}`;
+      logActivity({
+        actorType: "agent",
+        agentId: agent.id,
+        section,
+        action: "api_call",
+        detail: extra ? `${base} - ${extra}` : base,
+      });
+    }
   };
 }

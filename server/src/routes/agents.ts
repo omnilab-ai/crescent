@@ -3,7 +3,7 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { agents, scopes } from "../db/schema.js";
+import { agents, scopes, vaultGrants } from "../db/schema.js";
 import { SECTIONS, type Section } from "../db/schema.js";
 import { generateAgentToken, sha256Hex } from "../lib/crypto.js";
 import { requireUserSession } from "../middleware/session.js";
@@ -24,6 +24,33 @@ const createAgentSchema = z.object({
 const putScopesSchema = z.object({
   scopes: z.array(scopeEntrySchema).min(1).max(SECTIONS.length),
 });
+
+/**
+ * Vault grants are tags, not ids: replace the whole allowlist in one call. Any
+ * tag string is accepted — a grant may name a tag that no item carries yet.
+ */
+const putVaultGrantsSchema = z.object({
+  tags: z.array(z.string().max(200)).max(200),
+});
+
+const MAX_GRANT_TAGS = 30;
+const MAX_GRANT_TAG_LENGTH = 40;
+
+/** Trim, dedupe (case-insensitive), cap length and count. Order preserved. */
+function normalizeGrantTags(raw: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of raw) {
+    const tag = value.trim().slice(0, MAX_GRANT_TAG_LENGTH).trim();
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+    if (out.length >= MAX_GRANT_TAGS) break;
+  }
+  return out;
+}
 
 type ScopeRow = { section: Section; canRead: boolean; canWrite: boolean };
 
@@ -280,4 +307,58 @@ agentAdminRoutes.put("/agents/:id/scopes", async (c) => {
       }))
     ),
   });
+});
+
+// ---------------------------------------------------------------------------
+// Vault grants: which credential tags an agent may read. Replaces the previous
+// tag set wholesale; an empty set revokes all vault access for that agent.
+// ---------------------------------------------------------------------------
+
+agentAdminRoutes.get("/agents/:id/vault-grants", async (c) => {
+  const id = c.req.param("id");
+  const [agent] = await db.select({ id: agents.id }).from(agents).where(eq(agents.id, id));
+  if (!agent) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+  const rows = await db
+    .select({ tag: vaultGrants.tag })
+    .from(vaultGrants)
+    .where(eq(vaultGrants.agentId, id))
+    .orderBy(vaultGrants.tag);
+  return c.json({ tags: rows.map((row) => row.tag) });
+});
+
+agentAdminRoutes.put("/agents/:id/vault-grants", async (c) => {
+  const id = c.req.param("id");
+  const parsed = putVaultGrantsSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json(
+      { error: "invalid_body", message: "Expected { tags: string[] }.", issues: parsed.error.issues },
+      400
+    );
+  }
+
+  const [agent] = await db
+    .select({ id: agents.id, name: agents.name })
+    .from(agents)
+    .where(eq(agents.id, id));
+  if (!agent) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+
+  const tags = normalizeGrantTags(parsed.data.tags);
+  await db.delete(vaultGrants).where(eq(vaultGrants.agentId, id));
+  if (tags.length) {
+    await db.insert(vaultGrants).values(tags.map((tag) => ({ agentId: id, tag })));
+  }
+
+  logAgentAction(
+    c,
+    "scope_change",
+    tags.length
+      ? `agent "${agent.name}" vault tags: ${tags.join(", ")}`
+      : `agent "${agent.name}" vault tags cleared`
+  );
+
+  return c.json({ tags });
 });
