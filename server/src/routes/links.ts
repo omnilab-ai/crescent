@@ -41,16 +41,50 @@ const SECTION_FOR: Record<LinkType, Section> = {
   event: "calendar",
 };
 
-/** Where a human clicks to open an endpoint. Kept in one place for the client. */
-function hrefFor(type: LinkType, id: string): string {
-  switch (type) {
+/**
+ * THE deep-link contract. Every href this API emits is composed here and
+ * nowhere else, because a path the SPA does not serve is a dead link:
+ *
+ *   card  ->  /kanban?card=<uuid>              web/src/pages/KanbanPage.tsx
+ *   page  ->  /docs?page=<uuid>                web/src/pages/WorkspacePage.tsx
+ *                                              (the workspace is mounted at /docs)
+ *   event ->  /calendar?date=<YYYY-MM-DD>&event=<uuid>
+ *                                              web/src/pages/CalendarPage.tsx
+ *
+ * The event day is mandatory: the calendar needs it to frame the month, and a
+ * recurring series is one row whose occurrences live in many months. Each
+ * client page owns the other half of the contract — it reads these params on
+ * first load, on every later param change, and degrades quietly when an id no
+ * longer resolves.
+ */
+type DeepLinkTarget =
+  | { type: "card"; id: string }
+  | { type: "page"; id: string }
+  | { type: "event"; id: string; day: string };
+
+function deepLink(target: DeepLinkTarget): string {
+  const id = encodeURIComponent(target.id);
+  switch (target.type) {
     case "card":
       return `/kanban?card=${id}`;
     case "page":
-      return `/pages/${id}`;
+      return `/docs?page=${id}`;
     case "event":
-      return `/calendar?event=${id}`;
+      return `/calendar?date=${encodeURIComponent(target.day)}&event=${id}`;
   }
+}
+
+/**
+ * "2026-10-24" — the event's own start day, in the same local calendar the
+ * client uses to bucket days (`web/src/lib/recurrence.ts` dateKey). NOT
+ * `toISOString().slice(0, 10)`: that is the UTC day, so a 23:00 local event
+ * came out as the following/previous day and the calendar opened the wrong
+ * date.
+ */
+function localDay(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 const MONTHS = [
@@ -77,11 +111,6 @@ function shortDateTime(date: Date): string {
   const hh = String(date.getUTCHours()).padStart(2, "0");
   const mm = String(date.getUTCMinutes()).padStart(2, "0");
   return `${MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}, ${hh}:${mm}`;
-}
-
-/** "2026-10-24" — the ?date= the calendar accepts. */
-function isoDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
 }
 
 const uuidSchema = z.string().uuid();
@@ -324,7 +353,7 @@ async function loadEndpointInfo(
         title: card.title,
         // "Doing · #vault": where it sits plus its first tag.
         subtitle: `${columnLabel(card.column)}${shortTag}`,
-        href: hrefFor("card", id),
+        href: deepLink({ type: "card", id }),
       });
     }
   }
@@ -348,7 +377,7 @@ async function loadEndpointInfo(
       info.set(endpointKey("page", id), {
         title: page.title,
         subtitle: root.id === page.id ? "Workspace" : `in "${root.title}"`,
-        href: hrefFor("page", id),
+        href: deepLink({ type: "page", id }),
       });
     }
   }
@@ -377,7 +406,7 @@ async function loadEndpointInfo(
       info.set(endpointKey("event", id), {
         title: event.title,
         subtitle,
-        href: `/calendar?date=${isoDay(event.startsAt)}&event=${id}`,
+        href: deepLink({ type: "event", id, day: localDay(event.startsAt) }),
       });
     }
   }

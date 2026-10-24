@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   buildTree,
@@ -191,6 +191,25 @@ const PAGE_CSS = `
 }
 
 .fc-ws-error { margin: 0; }
+
+/* quiet inline notice for a deep link that no longer resolves — mono
+   small-caps on a hairline pill, no colour of its own */
+.fc-ws-note {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 5px 12px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
 
 /* ---------- page-tree rail ---------- */
 
@@ -1980,6 +1999,24 @@ export function WorkspacePage() {
   const titleRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  /* ---------- deep links: /docs?page=<uuid> ----------
+     The links API composes this href (server/src/routes/links.ts) so a related
+     page can be opened from a card or an event. The id is honoured on first
+     load, on every later param change, and on back/forward; an id that no
+     longer resolves is dropped with a quiet notice instead of blanking the
+     sheet. `appliedPageRef` holds the last id this page acted on, so a param
+     we have already honoured can never be re-applied over the user's own
+     selection. */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
+  const [scrollToPage, setScrollToPage] = useState<string | null>(null);
+  const railScrollRef = useRef<HTMLDivElement | null>(null);
+  const appliedPageRef = useRef<string | null>(null);
+  /* The list loader runs once, so it reads the live param through this ref
+     rather than closing over searchParams (which would refetch the list on
+     every navigation). */
+  const pageParamRef = useRef<string | null>(searchParams.get("page"));
+
   const tree = useTree(pages);
   const selected = useMemo(
     () => pages.find((p) => p.id === selectedId) ?? null,
@@ -2001,6 +2038,62 @@ export function WorkspacePage() {
     return chain;
   }, [pages, selected]);
 
+  /* ---------- deep-link plumbing ---------- */
+
+  /**
+   * Select `id` from a link: expand its ancestor chain so the row is actually
+   * rendered, then queue the rail scroll (the row cannot be scrolled to in the
+   * same commit that expands its parents). Returns false when the id does not
+   * resolve against the rows we hold.
+   */
+  const applyPageLink = (id: string, list: PageNode[]): boolean => {
+    const hit = list.find((p) => p.id === id);
+    if (!hit) return false;
+    const byId = new Map(list.map((p) => [p.id, p] as const));
+    const ancestors: string[] = [];
+    let cur: PageNode | undefined = hit;
+    for (let depth = 0; depth < 64 && cur?.parentId; depth += 1) {
+      ancestors.push(cur.parentId);
+      cur = byId.get(cur.parentId);
+    }
+    if (ancestors.length) setOpen((prev) => new Set([...prev, ...ancestors]));
+    setSelectedId(hit.id);
+    setDrawerOpen(false);
+    setScrollToPage(hit.id);
+    setLinkNotice(null);
+    appliedPageRef.current = hit.id;
+    return true;
+  };
+
+  /** A UI selection: state first, then the same URL the links API emits. */
+  const syncPageParam = (pageId: string | null) => {
+    appliedPageRef.current = pageId;
+    setLinkNotice(null);
+    setSearchParams(
+      (prev) => {
+        const current = prev.get("page");
+        if (current === pageId) return prev;
+        const next = new URLSearchParams(prev);
+        if (pageId) next.set("page", pageId);
+        else next.delete("page");
+        return next;
+      },
+      { replace: true },
+    );
+  };
+
+  const selectPage = (pageId: string) => {
+    setSelectedId(pageId);
+    setDrawerOpen(false);
+    syncPageParam(pageId);
+  };
+
+  /* The loader stays a mount-only fetch, so it reads the live param from here
+     instead of closing over searchParams. */
+  useEffect(() => {
+    pageParamRef.current = searchParams.get("page");
+  }, [searchParams]);
+
   /* ---------- load: GET /api/user/pages ---------- */
   useEffect(() => {
     let alive = true;
@@ -2017,7 +2110,13 @@ export function WorkspacePage() {
         const expandable = rootTree.filter((e) => e.page.id || e.children.length > 0).map((e) => e.page.id);
         setOpen(new Set(expandable));
         const flat = flattenTree(buildTree(list));
-        setSelectedId(flat.length ? flat[0].id : null);
+        // A deep link outranks the default selection, and it is resolved in
+        // the same commit as the list itself, so the first paint is already
+        // the linked page instead of flashing the tree's first row.
+        const wanted = pageParamRef.current;
+        if (!wanted || !applyPageLink(wanted, list)) {
+          setSelectedId(flat.length ? flat[0].id : null);
+        }
       } catch (err) {
         if (alive) setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -2027,7 +2126,51 @@ export function WorkspacePage() {
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only fetch; the param is read via pageParamRef
   }, []);
+
+  /* ---------- ?page=<id>: later param changes, back/forward ---------- */
+  useEffect(() => {
+    const wanted = searchParams.get("page");
+    if (!wanted) {
+      appliedPageRef.current = null;
+      return;
+    }
+    // Already honoured — or written by this page itself — so the user's own
+    // selection never gets overwritten by a stale param.
+    if (appliedPageRef.current === wanted) return;
+    // Nothing is known about an id until the list, or its failure, is in.
+    if (loading || loadError) return;
+    if (applyPageLink(wanted, pages)) return;
+    // Unknown or deleted: keep the current (default) page selected, drop the
+    // bad param and say so once. Marking it applied stops this effect from
+    // re-firing on the removal it is about to make.
+    appliedPageRef.current = wanted;
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("page")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("page");
+        return next;
+      },
+      { replace: true },
+    );
+    setLinkNotice("That page could not be found");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- applyPageLink only calls setters
+  }, [searchParams, loading, loadError, pages, setSearchParams]);
+
+  /* The rail scroll lands one commit after the ancestry expands: the target
+     row does not exist while its parents are still collapsed. */
+  useEffect(() => {
+    if (!scrollToPage) return;
+    const rail = railScrollRef.current;
+    if (!rail) return;
+    const row = rail.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(scrollToPage)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+    setScrollToPage(null);
+  }, [scrollToPage, open, selectedId]);
+
 
   /* ---------- selection -> drafts (cancels pending autosave for old page) ---------- */
   useEffect(() => {
@@ -2179,6 +2322,7 @@ export function WorkspacePage() {
       ]);
       if (parentId) setOpen((prev) => new Set(prev).add(parentId));
       setSelectedId(page.id);
+      syncPageParam(page.id);
       setDrawerOpen(false);
       setAddDraft(null);
       setAddName("");
@@ -2214,7 +2358,10 @@ export function WorkspacePage() {
         setPages((prev) => prev.filter((p) => !removed.has(p.id)));
         if (selectedId && removed.has(selectedId)) {
           const remaining = flattenTree(buildTree(pages.filter((p) => !removed.has(p.id))));
-          setSelectedId(remaining.length ? remaining[0].id : null);
+          const next = remaining.length ? remaining[0].id : null;
+          setSelectedId(next);
+          // Keep the URL honest: the param must not point at a deleted page.
+          syncPageParam(next);
         }
       }
     } catch {
@@ -2237,6 +2384,9 @@ export function WorkspacePage() {
     }
     setOpen(expand);
     setSelectedId(pageId);
+    // Opening a page from an internal shortcut is a UI selection: mirror it
+    // in the URL so refresh / share lands on the same page.
+    syncPageParam(pageId);
     setDrawerOpen(false);
   };
 
@@ -2654,6 +2804,11 @@ export function WorkspacePage() {
       </header>
 
       {loadError && <p className="error-text fc-ws-error">{loadError}</p>}
+      {linkNotice && (
+        <p className="fc-ws-note" role="status">
+          {linkNotice}
+        </p>
+      )}
 
       <div className={`fc-body fc-ws-body${drawerOpen ? " is-open" : ""}`}>
         <aside className="fc-ws-rail" aria-label="Page tree">
@@ -2670,7 +2825,7 @@ export function WorkspacePage() {
             </button>
           </div>
 
-          <div className="fc-ws-rail-scroll" role="tree">
+          <div className="fc-ws-rail-scroll" role="tree" ref={railScrollRef}>
             {tree.length === 0 ? (
               <p className="fc-ws-rail-empty">No pages yet</p>
             ) : (
@@ -2686,10 +2841,7 @@ export function WorkspacePage() {
                   addName={addName}
                   onAddName={setAddName}
                   onToggle={(id) => toggleNode(id, setOpen)}
-                  onSelect={(id) => {
-                    setSelectedId(id);
-                    setDrawerOpen(false);
-                  }}
+                  onSelect={selectPage}
                   onInlineAdd={(pid) => {
                     setAddDraft(pid);
                     setAddName("");
@@ -2938,6 +3090,7 @@ function TreeNode(props: {
         className={`fc-ws-row${selectedId === page.id ? " is-active" : ""}`}
         style={{ paddingLeft: 10 + depth * 15 }}
         role="treeitem"
+        data-page-id={page.id}
         aria-selected={selectedId === page.id || undefined}
         aria-expanded={hasKids ? expanded : undefined}
       >

@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { api } from "../api/client";
+import { useSearchParams } from "react-router-dom";
 import {
   dateKey,
   expandEventsByDay,
@@ -265,6 +266,46 @@ function syncDayToMonth(monthDate: Date, currentKey: string): string {
   );
 }
 
+/* ---------------------------------------------------------------------------
+   Deep links — /calendar?date=YYYY-MM-DD&event=<uuid>
+
+   The href is composed by the links API (server/src/routes/links.ts); this is
+   the other half of that contract:
+
+     ?date=  frames the visible month and selects the day, so a link to a day
+             in another month does not land on an invisible selection.
+     ?event= opens the row in the same Event dial a chip click opens. A
+             recurring series is ONE row, so the id opens the series and
+             ?date= picks which occurrence the dial is framed on.
+
+   Both are honoured on first load, on every later param change and on
+   back/forward, and both are re-written with `replace: true` when the user
+   drives the page, so history is not flooded and a stale param never fights
+   the user.
+   --------------------------------------------------------------------------- */
+
+const LINK_EVENT_NOTICE = "That event could not be found";
+
+/** A calendar month as one integer, for "is the loaded window still the viewed one?". */
+function monthStamp(date: Date): number {
+  return date.getFullYear() * 12 + date.getMonth();
+}
+
+/**
+ * `?date=` / `?event=` as a validated pair. A malformed date is ignored rather
+ * than trusted (`parseDateKey` rejects "2026-02-31" and anything that is not
+ * YYYY-MM-DD); the raw event id is kept so an id that no longer resolves is
+ * reported instead of silently dropped.
+ */
+function readCalendarLink(params: URLSearchParams): { day: string | null; eventId: string | null } {
+  const rawDay = (params.get("date") ?? "").trim();
+  const rawEvent = (params.get("event") ?? "").trim();
+  return {
+    day: rawDay && parseDateKey(rawDay) ? rawDay : null,
+    eventId: rawEvent ? rawEvent.toLowerCase() : null,
+  };
+}
+
 /** ISO week number, Monday-first. */
 function weekNumber(d: Date): number {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
@@ -403,6 +444,16 @@ const PAGE_CSS = `
 }
 .fc-btn-ghost:hover { border-color: var(--fc-ink-3); color: var(--fc-ink); background: var(--fc-b); }
 .fc-btn-ghost:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+
+/* quiet inline notice for a deep link whose target is gone — mono small-caps
+   on a hairline pill, same weight as the panel hints */
+.fc-link-note {
+  display: inline-flex; align-items: center; align-self: flex-start; gap: 8px;
+  margin: 0; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--fc-hair); background: rgba(255, 255, 255, 0.72);
+  font-family: var(--frost-mono); font-size: 9px; font-weight: 600;
+  letter-spacing: 0.16em; text-transform: uppercase; color: var(--fc-ink-3);
+}
 
 /* ---------- layout ---------- */
 .fc-body { display: block; }
@@ -1661,18 +1712,46 @@ function EventDialog({
 /* ------------------------------------------------------------------ */
 
 export function CalendarPage() {
-  const [viewDate, setViewDate] = useState(() => firstOfMonth(new Date()));
+  /* ---------- deep links: /calendar?date=YYYY-MM-DD&event=<uuid> ---------- */
+  const [searchParams, setSearchParams] = useSearchParams();
+  /* Read once, for the very first render: the events fetch is keyed on the
+     viewed month, so a link to another month must be known BEFORE the first
+     request or the page fetches the current month, paints it, and throws it
+     away. */
+  const [bootLink] = useState(() => readCalendarLink(searchParams));
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
+  /* The last ?event= id this page opened, so a param already honoured is
+     never re-applied over whatever the user has done since. */
+  const appliedEventRef = useRef<string | null>(null);
+  /* Month the `events` array was actually fetched for. A link is never
+     judged against a window that has not arrived yet: after a month move the
+     previous month's rows are still in state while the new ones load. */
+  const loadedMonthRef = useRef<number | null>(null);
+
+  /* The last ?date= this page applied or wrote. A day the user picked (or a
+     month step) must not be re-framed as if it were a fresh link. */
+  const appliedDayRef = useRef<string | null>(bootLink.day);
+
+  const [viewDate, setViewDate] = useState(() => {
+    const linked = bootLink.day ? parseDateKey(bootLink.day) : null;
+    return firstOfMonth(linked ?? new Date());
+  });
   const [view, setView] = useState<CalView>("month");
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [reminds, setReminds] = useState<TaskRemind[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedDay, setSelectedDay] = useState<string>(() => dateKey(new Date()));
+  const [selectedDay, setSelectedDay] = useState<string>(
+    () => bootLink.day ?? dateKey(new Date()),
+  );
   const [draft, setDraft] = useState<EventDraft | null>(null);
   const [draftCtx, setDraftCtx] = useState<DraftContext | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const inflight = useRef(false);
+  /* Every fetch takes a ticket; only the newest ticket may write state. That
+     is what keeps a month change from being answered with the previous
+     month's rows — the old guard simply dropped the second request. */
+  const loadSeq = useRef(0);
   const firstFieldRef = useRef<HTMLInputElement>(null);
 
   const { year, month } = useMemo(
@@ -1682,33 +1761,142 @@ export function CalendarPage() {
   const { days, lead } = useMemo(() => monthBounds(viewDate), [viewDate]);
 
   const load = useCallback(async () => {
-    if (inflight.current) return;
-    inflight.current = true;
+    const seq = ++loadSeq.current;
     setLoading(true);
     try {
       const { from, to } = monthApiRange(viewDate);
       const range = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
       const res = await api<unknown>(`/api/user/events?${range}`);
+      // A newer load (another month) started while this one was open: its
+      // window is the one on screen, so this answer is stale.
+      if (seq !== loadSeq.current) return;
       setEvents(extractEvents(res));
       try {
         const remindRes = await api<unknown>(`/api/user/kanban-reminds?${range}`);
+        if (seq !== loadSeq.current) return;
         const bag = remindRes as { reminds?: TaskRemind[] };
         setReminds(Array.isArray(bag?.reminds) ? bag.reminds : []);
       } catch {
+        if (seq !== loadSeq.current) return;
         setReminds([]);
       }
       setError(null);
+      // Records which window the rows in state belong to; the ?event= link
+      // waits for this to match the month on screen.
+      loadedMonthRef.current = monthStamp(viewDate);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err instanceof Error ? err.message : "Failed to load events.");
     } finally {
-      inflight.current = false;
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [viewDate]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  /* ---------- ?date= / ?event=: first load, later changes, back/forward --- */
+
+  const viewedMonth = monthStamp(viewDate);
+
+  /** Write a day into the URL without adding a history entry. */
+  const setDayParam = (key: string) => {
+    // Marked applied first: the param is ours, so the link effect must not
+    // re-frame the month around it (a trailing cell can pick a day outside
+    // the grid, which must not drag the grid along).
+    appliedDayRef.current = key;
+    setSearchParams(
+      (prev) => {
+        if (prev.get("date") === key) return prev;
+        const next = new URLSearchParams(prev);
+        next.set("date", key);
+        return next;
+      },
+      { replace: true },
+    );
+  };
+
+  /** Drop ?event= — the dialog closed, or the id did not resolve. */
+  const clearEventParam = () => {
+    appliedEventRef.current = null;
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("event")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("event");
+        return next;
+      },
+      { replace: true },
+    );
+  };
+
+  /** A day pick from the grid / strip / agenda: state first, URL after. */
+  const selectDay = (key: string) => {
+    setSelectedDay(key);
+    // Any deliberate move dismisses a "link could not be found" notice.
+    setLinkNotice(null);
+    setDayParam(key);
+  };
+
+  useEffect(() => {
+    const { day, eventId } = readCalendarLink(searchParams);
+
+    // 1. ?date= selects the day AND frames its month: the grid must never sit
+    //    on the current month while the selected day lives in another one.
+    //    Only for a param we have not already honoured — the day this page
+    //    wrote itself is marked in appliedDayRef and is left alone.
+    if (!day) {
+      appliedDayRef.current = null;
+    } else if (appliedDayRef.current !== day) {
+      appliedDayRef.current = day;
+      setSelectedDay(day);
+      const d = parseDateKey(day);
+      if (d) {
+        const first = firstOfMonth(d);
+        setViewDate((prev) =>
+          prev.getFullYear() === first.getFullYear() && prev.getMonth() === first.getMonth()
+            ? prev
+            : first,
+        );
+      }
+    }
+
+    if (!eventId) {
+      appliedEventRef.current = null;
+      return;
+    }
+    // Already honoured: never re-open over whatever the user has done since.
+    if (appliedEventRef.current === eventId) return;
+    // The id can only be judged against its own window: `loading` covers the
+    // first fetch, `error` an outright failure, and loadedMonthRef the window
+    // after a month move (the previous month's rows are still in state then).
+    if (loading || error) return;
+    if (loadedMonthRef.current !== viewedMonth) return;
+
+    const ev = events.find((e) => String(e.id).toLowerCase() === eventId);
+    if (!ev) {
+      // Unknown / deleted: leave the calendar exactly as it was, drop the bad
+      // param and say so once.
+      clearEventParam();
+      appliedEventRef.current = eventId;
+      setLinkNotice(LINK_EVENT_NOTICE);
+      return;
+    }
+    // Exactly what a chip click does (openEventFromCell -> openDraftForEvent):
+    // pick the occurrence day, then open the dial on the row itself. A
+    // recurring series is one row, so `day` decides which occurrence context
+    // the dial shows.
+    const dayContext = day ?? isoToDateKey(ev.startsAt) ?? dateKey(new Date());
+    setSelectedDay((prev) => (prev === dayContext ? prev : dayContext));
+    setFormError(null);
+    setDraftCtx({ event: ev, day: dayContext });
+    setDraft(draftFromEvent(ev));
+    setLinkNotice(null);
+    appliedEventRef.current = eventId;
+    // setDayParam/clearEventParam only call setSearchParams, which is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, loading, error, events, viewedMonth, setSearchParams]);
 
   const byDay = useMemo(
     () => expandEventsByDay(events, year, month),
@@ -1868,7 +2056,11 @@ export function CalendarPage() {
   const shiftMonth = (delta: number) => {
     const next = addMonths(viewDate, delta);
     setViewDate(next);
-    setSelectedDay((key) => syncDayToMonth(next, key));
+    const key = syncDayToMonth(next, selectedDay);
+    setSelectedDay(key);
+    // The day moved, so the URL follows it (replace: no history flood). This
+    // also stops a refresh / back from snapping to a day we left behind.
+    setDayParam(key);
   };
 
   const shiftWeek = (delta: number) => {
@@ -1880,6 +2072,7 @@ export function CalendarPage() {
     );
     setSelectedDay(dateKey(next));
     setViewDate(firstOfMonth(next));
+    setDayParam(dateKey(next));
   };
 
   /** Switching to the week view frames the selected day's week. */
@@ -1895,12 +2088,14 @@ export function CalendarPage() {
     const now = new Date();
     setViewDate(firstOfMonth(now));
     setSelectedDay(dateKey(now));
+    setDayParam(dateKey(now));
   };
 
   /* ---------- draft + persistence ---------- */
 
   const openDraftForDay = (day: string) => {
     setFormError(null);
+    setLinkNotice(null);
     setDraftCtx({ event: null, day });
     setDraft(draftForDay(day));
   };
@@ -1913,7 +2108,9 @@ export function CalendarPage() {
 
   /** A chip or an agenda row: show that day, then open the editor. */
   const openEventFromCell = (event: CalendarEvent, day: string) => {
-    setSelectedDay(day);
+    // A chip / agenda row selects its day too, so the URL keeps up (replace,
+    // no history entry).
+    selectDay(day);
     openDraftForEvent(event, day);
   };
 
@@ -1921,6 +2118,9 @@ export function CalendarPage() {
     setDraft(null);
     setDraftCtx(null);
     setFormError(null);
+    // The dial is closed, so the link has been consumed: a refresh must not
+    // re-open it, and back/forward must not either.
+    clearEventParam();
   };
 
   const submitDraft = async () => {
@@ -2115,6 +2315,12 @@ export function CalendarPage() {
         </div>
       )}
 
+      {linkNotice && (
+        <p className="fc-link-note" role="status">
+          {linkNotice}
+        </p>
+      )}
+
       {loading && events.length === 0 ? (
         <p className="muted">Loading calendar…</p>
       ) : (
@@ -2137,7 +2343,7 @@ export function CalendarPage() {
                           <button
                             type="button"
                             className="fc-agenda-day"
-                            onClick={() => setSelectedDay(key)}
+                            onClick={() => selectDay(key)}
                           >
                             <span>
                               {d
@@ -2200,7 +2406,7 @@ export function CalendarPage() {
                           selected={cell.key === selectedDay}
                           occurrences={byDay.get(cell.key) ?? []}
                           reminds={remindsByDay.get(cell.key) ?? []}
-                          onSelect={setSelectedDay}
+                          onSelect={selectDay}
                           onOpenEvent={openEventFromCell}
                         />
                       ))}
@@ -2233,7 +2439,7 @@ export function CalendarPage() {
                             selected={d.key === selectedDay}
                             occurrences={weekOccurrences.get(d.key) ?? []}
                             reminds={remindsByDay.get(d.key) ?? []}
-                            onSelect={setSelectedDay}
+                            onSelect={selectDay}
                             onOpenEvent={openEventFromCell}
                           />
                         ))}
@@ -2272,7 +2478,7 @@ export function CalendarPage() {
                       className={`fc-ds${on ? " on" : ""}${d.date.getMonth() !== month ? " pas" : ""}`}
                       aria-pressed={on}
                       aria-label={`Show ${dayHeading(d.key)}`}
-                      onClick={() => setSelectedDay(d.key)}
+                      onClick={() => selectDay(d.key)}
                     >
                       <span className="fc-ds-n">{d.date.getDate()}</span>
                       <span className="fc-ds-w">{WEEKDAYS[d.date.getDay()]}</span>
