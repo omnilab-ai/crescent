@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
+import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
 import type { VaultItem } from "../types";
+
+/**
+ * The vault API returns `tags` on every credential; the shared VaultItem type
+ * predates tag-gated agent access, so it is widened here instead of touching a
+ * file this change does not own. Optional, so it stays assignable both before
+ * and after that field lands in types.ts.
+ */
+type VaultEntry = VaultItem & { tags?: string[] };
 
 /* ---------------------------------------------------------------------------
    Crescent Vault — sealed credentials.
@@ -58,7 +67,7 @@ const VAULT_CSS = `
 .vt-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .vt-field { display: flex; flex-direction: column; gap: 5px; }
 .vt-field.vt-span2 { grid-column: 1 / -1; }
-.vt-field label {
+.vt-field label, .vt-field .vt-label {
   font-family: var(--frost-mono);
   font-size: 9px;
   letter-spacing: 0.1em;
@@ -91,6 +100,12 @@ const VAULT_CSS = `
 }
 .vt-gen:hover { background: var(--frost-ice-wash-2); }
 .vt-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.vt-help {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--frost-ink-3);
+}
 
 /* ------------------------------------------------------------- cards grid */
 .vt-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px; }
@@ -171,6 +186,27 @@ const VAULT_CSS = `
   color: #4d7791;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   display: block; max-width: 100%;
+}
+
+/* Tag chips (above the password strip) */
+.vt-tags {
+  position: relative; z-index: 2;
+  margin: auto 12px 7px;
+  display: flex; flex-wrap: wrap; gap: 5px;
+}
+.vt-tag {
+  display: inline-block;
+  max-width: 148px;
+  padding: 2px 8px;
+  border: 1px solid rgba(14, 165, 233, 0.30);
+  border-radius: 999px;
+  background: var(--frost-ice-wash);
+  color: var(--frost-ice-deep);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
 /* Bottom password strip */
@@ -263,12 +299,13 @@ type Draft = {
   username: string;
   password: string;
   notes: string;
+  tags: string[];
 };
 
-const EMPTY_DRAFT: Draft = { title: "", url: "", username: "", password: "", notes: "" };
+const EMPTY_DRAFT: Draft = { title: "", url: "", username: "", password: "", notes: "", tags: [] };
 
 export function VaultPage() {
-  const [items, setItems] = useState<VaultItem[]>([]);
+  const [items, setItems] = useState<VaultEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -284,7 +321,7 @@ export function VaultPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ items: VaultItem[] }>("/api/user/vault");
+      const data = await api<{ items: VaultEntry[] }>("/api/user/vault");
       setItems(data.items);
       setError(null);
     } catch {
@@ -304,16 +341,25 @@ export function VaultPage() {
 
   const draftValid = useMemo(() => draft.title.trim().length > 0, [draft.title]);
 
+  /** Every tag already in use — so re-using one is a single click. */
+  const tagVocabulary: SelectSheetOption[] = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of items) for (const tag of item.tags ?? []) if (tag) seen.add(tag);
+    for (const tag of draft.tags) if (tag) seen.add(tag);
+    for (const tag of editDraft.tags) if (tag) seen.add(tag);
+    return [...seen].sort((a, b) => a.localeCompare(b)).map((tag) => ({ id: tag, label: tag }));
+  }, [items, draft.tags, editDraft.tags]);
+
   async function createItem() {
     if (!draftValid || saving) return;
     setSaving(true);
     try {
-      const body: Record<string, string> = { title: draft.title.trim() };
+      const body: Record<string, unknown> = { title: draft.title.trim(), tags: draft.tags };
       if (draft.username) body.username = draft.username;
       if (draft.url) body.url = draft.url;
       if (draft.notes) body.notes = draft.notes;
       if (draft.password) body.password = draft.password;
-      await api<{ item: VaultItem }>("/api/user/vault", {
+      await api<{ item: VaultEntry }>("/api/user/vault", {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -327,7 +373,7 @@ export function VaultPage() {
     }
   }
 
-  function startEdit(item: VaultItem) {
+  function startEdit(item: VaultEntry) {
     setEditingId(item.id);
     setEditDraft({
       title: item.title,
@@ -335,6 +381,7 @@ export function VaultPage() {
       username: item.username ?? "",
       password: "",
       notes: item.notes ?? "",
+      tags: item.tags ?? [],
     });
     // leave any revealed password visible while editing metadata
   }
@@ -343,12 +390,15 @@ export function VaultPage() {
     if (!editingId || saving) return;
     setSaving(true);
     try {
-      const body: Record<string, string> = { title: editDraft.title.trim() };
+      const body: Record<string, unknown> = {
+        title: editDraft.title.trim(),
+        tags: editDraft.tags,
+      };
       if (editDraft.username) body.username = editDraft.username;
       if (editDraft.url) body.url = editDraft.url;
       if (editDraft.notes) body.notes = editDraft.notes;
       if (editDraft.password) body.password = editDraft.password; // blank = unchanged
-      await api<{ item: VaultItem }>(`/api/user/vault/${editingId}`, {
+      await api<{ item: VaultEntry }>(`/api/user/vault/${editingId}`, {
         method: "PATCH",
         body: JSON.stringify(body),
       });
@@ -503,6 +553,22 @@ export function VaultPage() {
                   onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
                 />
               </div>
+              <div className="vt-field vt-span2">
+                <span className="vt-label">Tags</span>
+                <SelectSheet
+                  mode="multi"
+                  creatable
+                  clearable
+                  value={draft.tags}
+                  onChange={(next) => setDraft({ ...draft, tags: next })}
+                  options={tagVocabulary}
+                  placeholder="No tags"
+                  aria-label="Tags"
+                />
+                <p className="vt-help">
+                  Agents can only read credentials whose tags they are granted.
+                </p>
+              </div>
             </div>
             <div className="vt-actions">
               <button type="button" className="btn btn-ghost" onClick={() => setSheetOpen(false)}>
@@ -610,6 +676,22 @@ export function VaultPage() {
                             onChange={(e) => setEditDraft({ ...editDraft, notes: e.target.value })}
                           />
                         </div>
+                        <div className="vt-field vt-span2">
+                          <span className="vt-label">Tags</span>
+                          <SelectSheet
+                            mode="multi"
+                            creatable
+                            clearable
+                            value={editDraft.tags}
+                            onChange={(next) => setEditDraft({ ...editDraft, tags: next })}
+                            options={tagVocabulary}
+                            placeholder="No tags"
+                            aria-label="Tags"
+                          />
+                          <p className="vt-help">
+                            Agents can only read credentials whose tags they are granted.
+                          </p>
+                        </div>
                       </div>
                       <div className="vt-actions">
                         <button
@@ -666,6 +748,16 @@ export function VaultPage() {
                     <b>{item.title}</b>
                     {desc && <span title={desc}>{desc}</span>}
                   </div>
+
+                  {(item.tags ?? []).length > 0 && (
+                    <div className="vt-tags">
+                      {(item.tags ?? []).map((tag) => (
+                        <span key={tag} className="vt-tag" title={tag}>
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="vt-passrow">
                     <span className="vt-pass">

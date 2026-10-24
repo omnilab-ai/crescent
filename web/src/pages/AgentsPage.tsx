@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
 import { SECTIONS, type Agent, type Section, type ScopeFlags, type ScopeMode } from "../types";
 
 /* ---------------------------------------------------------------------------
@@ -277,6 +278,78 @@ const AGENTS_CSS = `
   margin-top: 12px;
 }
 
+/* ---------- vault access (tag grants) ---------- */
+.ag-vault {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px dashed var(--ag-line-soft);
+  display: grid;
+  gap: 8px;
+}
+.ag-vault-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.ag-vault-k {
+  font-family: var(--ag-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ag-ink-3);
+}
+.ag-vault-count {
+  font-family: var(--ag-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--ag-ink-3);
+}
+.ag-vault-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ag-ink-3);
+}
+.ag-vault-none {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ag-ink-3);
+  opacity: 0.85;
+}
+.ag-vault-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ag-vault-chip {
+  display: inline-block;
+  max-width: 160px;
+  padding: 2px 8px;
+  border: 1px solid rgba(14, 165, 233, 0.30);
+  border-radius: 999px;
+  background: var(--frost-ice-wash);
+  color: var(--ag-ice-deep);
+  font-family: var(--ag-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ag-vault-err {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #9f1239;
+}
+.ag-vault-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* ---------- empty state ---------- */
 .ag-empty-body {
   display: grid;
@@ -384,6 +457,17 @@ export function AgentsPage() {
     admin: "none",
   });
   const [busy, setBusy] = useState(false);
+  /**
+   * Vault access for the agent whose scope editor is open: the tags granted to
+   * it (draft + last saved), every tag currently used in the vault as the
+   * picker vocabulary, and its own inline error line.
+   */
+  const [grantTags, setGrantTags] = useState<string[]>([]);
+  const [savedGrants, setSavedGrants] = useState<string[]>([]);
+  const [vaultTags, setVaultTags] = useState<string[]>([]);
+  const [grantsLoading, setGrantsLoading] = useState(false);
+  const [grantsSaving, setGrantsSaving] = useState(false);
+  const [grantsError, setGrantsError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -467,6 +551,62 @@ export function AgentsPage() {
     for (const s of agent.scopes) next[s.section] = modeOf(s);
     setDraftScopes(next);
     setEditingId(agent.id);
+    // clear the previous agent's grants before the new ones land
+    setGrantTags([]);
+    setSavedGrants([]);
+    setGrantsError(null);
+    void loadVaultAccess(agent.id);
+  }
+
+  function closeScopeEditor() {
+    setEditingId(null);
+    setGrantTags([]);
+    setSavedGrants([]);
+    setGrantsError(null);
+  }
+
+  /** Current grants for an agent plus the tag vocabulary in use across the vault. */
+  async function loadVaultAccess(agentId: string) {
+    setGrantsLoading(true);
+    setGrantsError(null);
+    try {
+      const [grants, vault] = await Promise.all([
+        api<{ tags: string[] }>(`/api/user/agents/${agentId}/vault-grants`),
+        api<{ items: Array<{ tags?: string[] }> }>("/api/user/vault"),
+      ]);
+      const granted = Array.isArray(grants.tags) ? grants.tags : [];
+      setGrantTags(granted);
+      setSavedGrants(granted);
+      const seen = new Set<string>();
+      for (const item of vault.items ?? []) {
+        for (const tag of item.tags ?? []) if (tag) seen.add(tag);
+      }
+      setVaultTags([...seen].sort((a, b) => a.localeCompare(b)));
+    } catch (err) {
+      setGrantsError(err instanceof Error ? err.message : "Failed to load vault access.");
+    } finally {
+      setGrantsLoading(false);
+    }
+  }
+
+  /** PUT replaces the whole grant set, so an empty list means full revocation. */
+  async function saveGrants() {
+    if (!editingId) return;
+    setGrantsSaving(true);
+    setGrantsError(null);
+    try {
+      const res = await api<{ tags: string[] }>(`/api/user/agents/${editingId}/vault-grants`, {
+        method: "PUT",
+        body: JSON.stringify({ tags: grantTags }),
+      });
+      const next = Array.isArray(res.tags) ? res.tags : grantTags;
+      setGrantTags(next);
+      setSavedGrants(next);
+    } catch (err) {
+      setGrantsError(err instanceof Error ? err.message : "Failed to save vault access.");
+    } finally {
+      setGrantsSaving(false);
+    }
   }
 
   async function saveScopes() {
@@ -481,7 +621,7 @@ export function AgentsPage() {
         method: "PUT",
         body: JSON.stringify(payload),
       });
-      setEditingId(null);
+      closeScopeEditor();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save scopes.");
@@ -500,6 +640,17 @@ export function AgentsPage() {
   }
 
   const activeCount = agents.filter((a) => a.active).length;
+
+  /** Picker choices: vault tags in use, plus anything already granted. */
+  const grantOptions: SelectSheetOption[] = (() => {
+    const seen = new Set<string>();
+    for (const tag of vaultTags) if (tag) seen.add(tag);
+    for (const tag of grantTags) if (tag) seen.add(tag);
+    return [...seen].sort((a, b) => a.localeCompare(b)).map((tag) => ({ id: tag, label: tag }));
+  })();
+  const grantsDirty =
+    grantTags.length !== savedGrants.length ||
+    grantTags.some((tag) => !savedGrants.includes(tag));
 
   return (
     <div className="fc-page ag-page">
@@ -629,8 +780,68 @@ export function AgentsPage() {
                         </button>
                       ))}
                     </div>
+                    <div className="ag-vault">
+                      <div className="ag-vault-head">
+                        <span className="ag-vault-k">Vault access</span>
+                        {draftScopes.vault !== "none" && !grantsLoading && (
+                          <span className="ag-vault-count">
+                            {grantTags.length === 0
+                              ? "no tags granted"
+                              : `${grantTags.length} tag${grantTags.length === 1 ? "" : "s"} granted`}
+                          </span>
+                        )}
+                      </div>
+
+                      {draftScopes.vault === "none" ? (
+                        <p className="ag-vault-note">Enable Vault read scope first.</p>
+                      ) : grantsLoading ? (
+                        <p className="ag-vault-note">Loading vault access…</p>
+                      ) : (
+                        <>
+                          <SelectSheet
+                            mode="multi"
+                            creatable
+                            clearable
+                            value={grantTags}
+                            onChange={setGrantTags}
+                            options={grantOptions}
+                            placeholder="No tags granted"
+                            aria-label="Vault credential tags"
+                            disabled={grantsSaving}
+                          />
+                          <p className="ag-vault-note">
+                            Agents can only read credentials whose tags they are granted.
+                          </p>
+                          {grantTags.length === 0 ? (
+                            <p className="ag-vault-none">
+                              No vault access. This agent cannot read any credential.
+                            </p>
+                          ) : (
+                            <div className="ag-vault-chips">
+                              {grantTags.map((tag) => (
+                                <span key={tag} className="ag-vault-chip" title={tag}>
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="ag-vault-actions">
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => void saveGrants()}
+                              disabled={grantsSaving || !grantsDirty}
+                            >
+                              {grantsSaving ? "Saving…" : "Save access"}
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      {grantsError && <p className="ag-vault-err">{grantsError}</p>}
+                    </div>
+
                     <div className="ag-editor-actions">
-                      <button className="btn" onClick={() => setEditingId(null)} disabled={busy}>
+                      <button className="btn" onClick={closeScopeEditor} disabled={busy}>
                         Cancel
                       </button>
                       <button
