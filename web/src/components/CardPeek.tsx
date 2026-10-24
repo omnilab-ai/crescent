@@ -11,7 +11,7 @@ import type {
   CardLink,
   WorkspacePageRef,
 } from "../types";
-import { SelectSheet, optionTone } from "./SelectSheet";
+import { SelectSheet } from "./SelectSheet";
 import type { SelectSheetOption } from "./SelectSheet";
 
 /* ---------------------------------------------------------------------------
@@ -593,6 +593,57 @@ const PEEK_CSS = `
 }
 .pk-meta b { font-weight: 600; color: var(--pk-ink-3); letter-spacing: 0.04em; }
 
+/* delete: a labelled 40px target at the foot of the brief, a whole pane away
+   from Close instead of 6px beside it */
+.pk-dangerrow {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--pk-hair-2);
+}
+.pk-danger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 13px;
+  border: 1px solid var(--pk-hair);
+  border-radius: 8px;
+  background: var(--pk-panel);
+  color: var(--pk-ink-3);
+  font-family: var(--pk-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+.pk-danger svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pk-danger:hover {
+  color: var(--pk-rose);
+  border-color: var(--pk-rose);
+  background: var(--pk-panel-3);
+}
+.pk-danger:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
+/* the second click confirms — same arm-and-confirm contract as before */
+.pk-danger.armed {
+  color: var(--pk-rose);
+  border-color: var(--pk-rose);
+  background: var(--pk-panel-3);
+}
+
 /* ---------------- right instrument dock ---------------- */
 .pk-dock {
   display: flex;
@@ -1004,6 +1055,10 @@ const PEEK_CSS = `
   .pk-overlay { padding: 0; align-items: stretch; }
   .pk-pane { width: 100%; max-height: 100dvh; height: 100%; border-radius: 0; border-left: none; border-right: none; overflow-y: auto; }
   .pk-head { flex: none; padding: 14px 14px 12px; gap: 10px; }
+  /* Close is the only icon left in the header, so it can afford a 40px box */
+  .pk-tool { height: 40px; }
+  .pk-tool.x { width: 40px; }
+  .pk-tool-txt { width: auto; padding: 0 12px; }
   .pk-title, .pk-title-in { font-size: 19px; }
   .pk-body { display: block; flex: none; overflow: visible; }
   .pk-brief { overflow: visible; padding: 14px 16px 18px; }
@@ -1521,23 +1576,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                 Edit
               </button>
             )}
-            {card && (
-              <button
-                type="button"
-                className={`pk-tool${armedDelete ? " armed" : ""}`}
-                aria-label={armedDelete ? "Confirm delete task" : "Delete task"}
-                title={armedDelete ? "Click again to delete" : "Delete task"}
-                onClick={() => void deleteCard()}
-              >
-                {armedDelete ? (
-                  "Confirm"
-                ) : (
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M4 7h16M10 7V5h4v2m-7 0 1 13h8l1-13M10 11v6m4-6v6" />
-                  </svg>
-                )}
-              </button>
-            )}
             <button
               type="button"
               className="pk-tool x"
@@ -1612,16 +1650,8 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                       placeholder="No tags"
                       aria-label="Tags"
                     />
-                    {(card.tags ?? []).length > 0 && (
-                      <div className="pk-chips">
-                        {(card.tags ?? []).map((tag) => (
-                          <span key={tag} className="pk-tag">
-                            <i style={{ background: optionTone(tag) }} aria-hidden="true" />
-                            <span>{tag}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {/* SelectSheet already renders the selected tags as removable
+                        chips; a second .pk-chips row below duplicated every tag. */}
                   </div>
 
                   <div className="pk-rel-row">
@@ -1869,6 +1899,24 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                   <span>
                     Lane <b>{COLUMN_LABELS[card.column]}</b>
                   </span>
+                </div>
+
+                {/* Destructive action lives at the foot of the brief, not in the
+                    header: beside Close on a 390px pane the two 30px buttons sat
+                    6px apart, one mis-tap from losing the card. */}
+                <div className="pk-dangerrow">
+                  <button
+                    type="button"
+                    className={`pk-danger${armedDelete ? " armed" : ""}`}
+                    aria-label={armedDelete ? "Confirm delete task" : "Delete task"}
+                    title={armedDelete ? "Click again to delete" : "Delete task"}
+                    onClick={() => void deleteCard()}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 7h16M10 7V5h4v2m-7 0 1 13h8l1-13M10 11v6m4-6v6" />
+                    </svg>
+                    <span>{armedDelete ? "Confirm delete" : "Delete task"}</span>
+                  </button>
                 </div>
               </div>
 

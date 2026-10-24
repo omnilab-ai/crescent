@@ -686,6 +686,7 @@ const PAGE_CSS = `
 }
 .kb-tbtn {
   appearance: none;
+  position: relative;
   flex: none;
   width: 30px;
   height: 30px;
@@ -704,6 +705,33 @@ const PAGE_CSS = `
   border-color: var(--kb-ice);
   color: var(--kb-ice-deep);
   background: #f0faff;
+}
+/* a saved sort/filter is in force on this tab: the button keeps an accent
+   frame and carries the number of rules, so a narrowed board never looks
+   broken after a reload */
+.kb-tbtn.kb-armed {
+  border-color: var(--kb-ice);
+  color: var(--kb-ice-deep);
+  background: var(--kb-panel-4);
+  box-shadow: inset 0 0 0 1px var(--kb-ice);
+}
+.kb-tbtn-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--kb-ice);
+  box-shadow: 0 0 0 2px var(--kb-panel);
+  color: var(--kb-panel);
+  font-family: var(--kb-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
 }
 .kb-tbtn--wide {
   width: auto;
@@ -2769,6 +2797,16 @@ export function KanbanPage() {
   }
 
   /**
+   * Applied-state cues for the toolbar: counts come from the SAVED view config
+   * (db-backed), never from the popover drafts, so a filtered/sorted board is
+   * labelled on a cold load and the cue clears when the rules are cleared.
+   */
+  const activeFilterCount = (viewConfig.filters ?? []).filter((rule) =>
+    ruleComplete(rule, filtAttrs)
+  ).length;
+  const activeSortCount = (viewConfig.sorts ?? []).filter((s) => s.attr).length;
+
+  /**
    * Lanes hold `visibleCards` in its own order: `applySorts` has already
    * ordered it (and falls back to `position` inside its tie-break), so an
    * active sort must not be re-sorted away. With no active sort we order by
@@ -3276,31 +3314,63 @@ export function KanbanPage() {
             <div className="kb-mutators">
               <button
                 type="button"
-                className={`kb-tbtn${popover === "filter" ? " kb-open" : ""}`}
+                className={`kb-tbtn${popover === "filter" ? " kb-open" : ""}${
+                  activeFilterCount > 0 ? " kb-armed" : ""
+                }`}
                 onClick={() =>
                   popover === "filter" ? setPopover(null) : openPopover("filter")
                 }
-                aria-label="Filter"
-                title="Filter"
+                aria-label={
+                  activeFilterCount > 0
+                    ? `Filter, ${activeFilterCount} rule${activeFilterCount === 1 ? "" : "s"} applied`
+                    : "Filter"
+                }
+                aria-pressed={activeFilterCount > 0}
+                title={
+                  activeFilterCount > 0
+                    ? `Filter · ${activeFilterCount} rule${activeFilterCount === 1 ? "" : "s"} applied`
+                    : "Filter"
+                }
                 aria-expanded={popover === "filter"}
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
                   <path d="M4 5h16l-6 8v6l-4-2v-4z" />
                 </svg>
+                {activeFilterCount > 0 && (
+                  <span className="kb-tbtn-count" aria-hidden="true">
+                    {activeFilterCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
-                className={`kb-tbtn${popover === "sort" ? " kb-open" : ""}`}
+                className={`kb-tbtn${popover === "sort" ? " kb-open" : ""}${
+                  activeSortCount > 0 ? " kb-armed" : ""
+                }`}
                 onClick={() =>
                   popover === "sort" ? setPopover(null) : openPopover("sort")
                 }
-                aria-label="Sort"
-                title="Sort"
+                aria-label={
+                  activeSortCount > 0
+                    ? `Sort, ${activeSortCount} rule${activeSortCount === 1 ? "" : "s"} applied`
+                    : "Sort"
+                }
+                aria-pressed={activeSortCount > 0}
+                title={
+                  activeSortCount > 0
+                    ? `Sort · ${activeSortCount} rule${activeSortCount === 1 ? "" : "s"} applied`
+                    : "Sort"
+                }
                 aria-expanded={popover === "sort"}
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" />
                 </svg>
+                {activeSortCount > 0 && (
+                  <span className="kb-tbtn-count" aria-hidden="true">
+                    {activeSortCount}
+                  </span>
+                )}
               </button>
               {(viewConfig.filters?.length || viewConfig.sorts?.length) ? (
                 <button
