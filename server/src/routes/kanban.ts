@@ -118,6 +118,8 @@ const viewConfigSchema = z
     sort: z.enum(["position", "priority", "due", "created"]).optional(),
     filters: z.array(viewFilterSchema).max(20).optional(),
     sorts: z.array(viewSortSchema).max(2).optional(),
+    /** how filters combine; omitted means "and" (the historic behaviour) */
+    filterLogic: z.enum(["and", "or"]).optional(),
   })
   .optional();
 

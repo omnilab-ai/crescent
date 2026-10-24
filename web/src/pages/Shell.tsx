@@ -227,7 +227,10 @@ export function Shell() {
       .then((res) => {
         if (cancelled) return;
         const root = document.documentElement;
-        if (res.ok) {
+        // 200 = an image is stored; 204 = none (the probe uses 204 rather than
+        // 404 so a user without a background doesn't log a failed request on
+        // every page load). Both are `ok`, so test the status, not res.ok.
+        if (res.status === 200) {
           root.style.setProperty("--bg-image", 'url("/api/user/background-image")');
           root.style.setProperty("--bg-image-size", "cover");
           root.style.setProperty("--bg-image-position", "center");

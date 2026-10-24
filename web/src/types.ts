@@ -185,6 +185,9 @@ export type Message = {
   read?: boolean;
 };
 
+/** How a saved view's filter rules combine: all of them, or any of them. */
+export type ViewFilterLogic = "and" | "or";
+
 /** A saved kanban view (tab). `kind` picks the lanes or the table layout. */
 export type View = {
   id: string;

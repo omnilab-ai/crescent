@@ -66,6 +66,21 @@ backgroundRoutes.use("*", requireUserSession);
 backgroundRoutes.get("/background-image", async (c) => {
   const user = c.get("user");
   const found = await findUpload(user.id);
+  // The shell probes with HEAD at boot to ask "is there a background?" without
+  // downloading it. HEAD is routed here (Hono matches it against GET), so it has
+  // to be answered here: 204 when nothing is stored, 200 when something is.
+  // A 404 would make the browser log a failed request on every page load for
+  // every user with no upload — noise that buries real console errors in QA.
+  if (c.req.method === "HEAD") {
+    if (!found) return c.body(null, 204);
+    const stat = await fs.stat(found.file).catch(() => null);
+    if (!stat) return c.body(null, 204);
+    return c.body(null, 200, {
+      "Content-Type": MIME_BY_EXT[found.ext] ?? "application/octet-stream",
+      "Content-Length": String(stat.size),
+      "Cache-Control": "no-store",
+    });
+  }
   if (!found) {
     return c.json(
       { error: "not_found", message: "No cabin background has been uploaded." },

@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CardPeek } from "../components/CardPeek";
 import { FieldManager } from "../components/FieldManager";
 import { SelectSheet } from "../components/SelectSheet";
+import { DatePicker } from "../components/DatePicker";
 import {
   CARD_COLUMNS,
   type Agent,
   type Board,
   type Card,
   type CardColumn,
+  type ViewFilterLogic,
 } from "../types";
 
 const PRIORITY_LABELS = ["None", "Low", "Medium", "High"];
@@ -31,6 +34,9 @@ const COLUMN_CAPS: Record<CardColumn, string> = {
   review: "awaiting sign-off",
   done: "this week · shipped",
 };
+
+/** said once when a /kanban?card=<id> link no longer resolves */
+const LINK_CARD_NOTICE = "That card could not be found";
 
 
 const MONTH_SHORT = [
@@ -97,7 +103,8 @@ function viewKindOf(view: { kind?: "board" | "table"; viewType: "kanban" | "tabl
 
 /* ===========================================================================
    TAB CONFIG — filters + sorts stored on the saved view row (db-backed).
-   Filters are AND-combined; at most two sorts. Applied client-side.
+   Filter rules combine with AND (default) or OR, per view; at most two sorts.
+   Applied client-side.
    =========================================================================== */
 
 type FilterOp = "is" | "is_not" | "before" | "after" | "contains" | "is_empty";
@@ -110,6 +117,8 @@ type ViewConfigBag = {
   filters?: ViewFilter[];
   sorts?: ViewSort[];
   column?: string;
+  /** "and" (default) requires every rule to match; "or" requires any one. */
+  filterLogic?: ViewFilterLogic;
 };
 
 /** Building blocks the filter/sort popovers can talk about. */
@@ -122,6 +131,9 @@ type FiltAttr = {
   /** for kind "text": attr is a field:<id> custom field */
   fieldId?: string;
   fieldType?: CardField["type"];
+  /** raw stored value -> the label people see and type (select option ids,
+   *  agent/member ids); identity when absent */
+  labelOf?: (raw: string) => string;
 };
 
 const OPS: { value: FilterOp; label: string }[] = [
@@ -187,71 +199,98 @@ function cardMs(value: unknown): number | null {
   return Number.isNaN(d.getTime()) ? null : d.getTime();
 }
 
-function matchFilter(card: WorkingCard, rule: ViewFilter, attr: FiltAttr | undefined): boolean {
-  if (!attr) return true;
+/**
+ * Raw value as comparable text. Select / multi-select fields store option ids
+ * and agent / member fields store agent ids, while the filter editor has people
+ * typing labels — comparing ids to labels is why those rules never matched, so
+ * every id goes through `labelOf` first.
+ */
+function attrText(card: WorkingCard, attr: FiltAttr): string {
   const raw = rawAttrValue(card, attr);
-  const empty = raw === null || raw === undefined || raw === "";
-  if (rule.op === "is_empty") return empty;
-  if (rule.op === "before" || rule.op === "after") {
-    const cardTime =
-      attr.kind === "date" || (attr.cardKey === "dueDate" && attr.kind === "datetime")
-        ? dayMs(raw)
-        : cardMs(raw);
-    const ruleTime = cardMs(rule.value ?? "");
-    if (ruleTime === null) return true;
-    if (cardTime === null) return false;
-    return rule.op === "before" ? cardTime < ruleTime : cardTime > ruleTime;
+  const one = (v: unknown) => {
+    const s = String(v ?? "");
+    return s && attr.labelOf ? attr.labelOf(s) : s;
+  };
+  if (Array.isArray(raw)) return raw.map(one).join(", ");
+  return one(raw);
+}
+
+/**
+ * A rule can only run when it names an attribute and (unless it is `is_empty`)
+ * carries a value. Incomplete rules are skipped rather than silently matching
+ * nothing — an empty value used to AND the whole view down to zero cards.
+ */
+function ruleComplete(rule: ViewFilter, attrs: FiltAttr[]): boolean {
+  const attr = attrs.find((a) => a.code === rule.attr);
+  if (!attr) return false;
+  if (rule.op === "is_empty") return true;
+  return (rule.value ?? "") !== "";
+}
+
+/**
+ * One rule against one card, resolved against the card's real value:
+ *   priority  compares the numeric rank (the editor stores "0".."3", so
+ *             comparing the label was why priority filters never matched);
+ *   assigned  reads the whole assignee list, so a multi-assigned card matches
+ *             any of its people;
+ *   date/time compares whole calendar days — the editor has no time picker,
+ *             so "is 2 Nov" / "after 2 Nov" means days, not instants;
+ *   text      case-insensitive compare; `contains` is a substring test.
+ */
+function ruleMatches(card: WorkingCard, rule: ViewFilter, attr: FiltAttr): boolean {
+  const raw = rawAttrValue(card, attr);
+
+  if (rule.op === "is_empty") {
+    if (attr.kind === "assigned") return assigneesFor(card).length === 0;
+    if (attr.kind === "priority") return card.priority === 0;
+    if (Array.isArray(raw)) return raw.length === 0;
+    return raw === null || raw === undefined || raw === "";
   }
-  const left =
-    typeof raw === "number"
-      ? PRIORITY_LABELS[raw] ?? String(raw)
-      : String(raw ?? "");
-  const right = rule.value ?? "";
-  const hit = left.localeCompare(right, undefined, { sensitivity: "base" }) === 0;
+
+  if (attr.kind === "date" || attr.kind === "datetime") {
+    const cardDay = dayMs(raw);
+    const ruleDay = dayMs(rule.value ?? "");
+    if (ruleDay === null) return true; // incomplete rule: never hide cards
+    if (rule.op === "before") return cardDay !== null && cardDay < ruleDay;
+    if (rule.op === "after") return cardDay !== null && cardDay > ruleDay;
+    const hit = cardDay !== null && cardDay === ruleDay;
+    return rule.op === "is" ? hit : !hit;
+  }
+
+  if (attr.kind === "priority") {
+    const hit = card.priority === Number(rule.value);
+    return rule.op === "is" ? hit : !hit;
+  }
+
+  if (attr.kind === "assigned") {
+    const ids = assigneesFor(card);
+    const hit = rule.value ? ids.includes(rule.value) : ids.length === 0;
+    return rule.op === "is" ? hit : !hit;
+  }
+
+  const left = attrText(card, attr);
+  if (rule.op === "contains") {
+    return left.toLowerCase().includes((rule.value ?? "").toLowerCase());
+  }
+  const hit = left.localeCompare(rule.value ?? "", undefined, { sensitivity: "base" }) === 0;
   return rule.op === "is" ? hit : !hit;
 }
 
-function containsHit(card: WorkingCard, rule: ViewFilter, attr: FiltAttr | undefined): boolean {
-  if (!attr) return true;
-  const raw = rawAttrValue(card, attr);
-  const left = typeof raw === "number" ? PRIORITY_LABELS[raw] ?? "" : String(raw ?? "");
-  return left.toLowerCase().includes((rule.value ?? "").toLowerCase());
-}
-
-function applyFilters(cards: WorkingCard[], filters: ViewFilter[], attrs: FiltAttr[]): WorkingCard[] {
-  const active = filters.filter((f) => f.attr);
+function applyFilters(
+  cards: WorkingCard[],
+  filters: ViewFilter[],
+  attrs: FiltAttr[],
+  logic: ViewFilterLogic = "and"
+): WorkingCard[] {
+  const active = filters.filter((rule) => ruleComplete(rule, attrs));
   if (!active.length) return cards;
-  return cards.filter((card) =>
-    active.every((rule) => {
+  return cards.filter((card) => {
+    const test = (rule: ViewFilter) => {
       const attr = attrs.find((a) => a.code === rule.attr);
-      switch (rule.op) {
-        case "is_empty":
-          return matchFilter(card, rule, attr);
-        case "before":
-        case "after":
-          return matchFilter(card, rule, attr);
-        case "contains":
-          return containsHit(card, rule, attr);
-        default: {
-          const raw = attr ? rawAttrValue(card, attr) : "";
-          if (attr && (attr.kind === "date" || attr.kind === "datetime")) {
-            const a = dayMs(raw);
-            const b = dayMs(rule.value ?? "");
-            if (a === null && b === null) return true;
-            if (a === null || b === null) return false;
-            return rule.op === "is" ? a === b : a !== b;
-          }
-          const hit =
-            typeof raw === "number"
-              ? (PRIORITY_LABELS[raw] ?? String(raw))
-                  .localeCompare(rule.value ?? "", undefined, { sensitivity: "base" }) === 0
-              : String(raw ?? "")
-                  .localeCompare(rule.value ?? "", undefined, { sensitivity: "base" }) === 0;
-          return rule.op === "is" ? hit : !hit;
-        }
-      }
-    })
-  );
+      return attr ? ruleMatches(card, rule, attr) : false;
+    };
+    return logic === "or" ? active.some(test) : active.every(test);
+  });
 }
 
 function compareBy(attr: FiltAttr, a: WorkingCard, b: WorkingCard): number {
@@ -287,12 +326,15 @@ function applySorts(cards: WorkingCard[], sorts: ViewSort[], attrs: FiltAttr[]):
 /** human mono summary of a view config: "status=DOING · DUE ASC". */
 function configSummary(config: ViewConfigBag, attrs: FiltAttr[]): string {
   const parts: string[] = [];
+  const joiner = config.filterLogic === "or" ? " or " : " · ";
+  const rules: string[] = [];
   for (const f of config.filters ?? []) {
     const label = attrs.find((a) => a.code === f.attr)?.label ?? f.attr;
     const op = OPS.find((o) => o.value === f.op)?.label ?? f.op;
     const val = f.value ? `=${f.value}` : "";
-    parts.push(`${label} ${op}${val}`);
+    rules.push(`${label} ${op}${val}`);
   }
+  if (rules.length) parts.push(rules.join(joiner));
   for (const s of config.sorts ?? []) {
     const label = attrs.find((a) => a.code === s.attr)?.label ?? s.attr;
     parts.push(`${label} ${s.dir}`);
@@ -305,21 +347,6 @@ const SORT_PRESETS: { label: string; sorts: ViewSort[] }[] = [
   { label: "Priority", sorts: [{ attr: "priority", dir: "desc" }] },
   { label: "Updated", sorts: [{ attr: "updatedAt", dir: "desc" }] },
 ];
-
-/** datetime-local <-> ISO for the remind input. */
-function toLocalInput(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function fromLocalInput(value: string): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
 
 /* ===========================================================================
    FROST CONSOLE — TASK BOARD
@@ -925,16 +952,28 @@ const PAGE_CSS = `
 
 /* ---------- board ---------- */
 
-.kb-board {
+/* One fixed-height deck. The single implicit row is pinned to the board's
+   height (grid-auto-rows: minmax(0, 1fr)), so a lane can never grow to its
+   content: .kb-col shrinks to the row, .kb-col-body scrolls inside it.
+   Without that row constraint every lane grew to its tallest column, and
+   everything past the board's box was clipped by overflow-y: hidden.
+   grid-template-columns: none clears the legacy 5-up/3-up track rules that
+   squeezed lanes below their 216px minimum.
+   .kb-page raises the specificity above those legacy .kb-board rules. */
+.kb-page .kb-board {
   position: relative;
   z-index: 1;
   display: grid;
+  grid-template-columns: none;
   grid-auto-flow: column;
   grid-auto-columns: minmax(216px, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
   align-items: stretch;
   gap: 16px;
   flex: 1 1 auto;
-  min-height: 430px;
+  /* min-height can never beat max-height: same 72vh basis, so a short
+     viewport shrinks the deck instead of forcing it past its own clip */
+  min-height: min(430px, 72vh);
   max-height: min(72vh, 800px);
   overflow-x: auto;
   overflow-y: hidden;
@@ -951,12 +990,15 @@ const PAGE_CSS = `
 
 /* ---------- lane ---------- */
 
-.kb-col {
+.kb-page .kb-col {
   position: relative;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* the lane is exactly one grid row tall; its body scrolls, the lane does not */
   min-height: 0;
+  overflow: hidden;
+  padding: 0;
   border: 1px solid rgba(163, 190, 215, 0.55);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.78);
@@ -1077,7 +1119,7 @@ const PAGE_CSS = `
   color: var(--kb-ice-deep);
 }
 
-.kb-col-body {
+.kb-page .kb-col-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -1480,6 +1522,41 @@ const PAGE_CSS = `
 .kb-table tbody tr.kb-row--blocked:hover td { background: #fdf7ea; }
 .kb-rowid-block { margin-left: 6px; font-size: 7.5px; padding: 1px 4px; }
 
+/* date cells: the DatePicker chip reads as a quiet cell until hovered, and an
+   empty value renders as the muted "Not set" tag instead of a dead input */
+.kb-table .kb-cell-date { min-width: 112px; }
+.kb-table .kb-cell-date .dp-trigger { padding: 4px 8px; }
+.kb-table .kb-cell-date .dp-value { font-size: 10px; }
+
+/* row delete: a quiet 30px icon button, rose only on hover/focus */
+.kb-row-del {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--kb-hair);
+  border-radius: 7px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-3);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.kb-row-del:hover {
+  border-color: rgba(225, 29, 72, 0.45);
+  background: rgba(225, 29, 72, 0.07);
+  color: var(--kb-rose);
+}
+.kb-row-del:active { background: rgba(225, 29, 72, 0.12); }
+.kb-row-del:focus-visible {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.6);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+.kb-row-del svg { display: block; }
+
 /* table cells: the sheet trigger reads as a quiet cell until hovered */
 .kb-table .kb-cell-ss { min-width: 116px; }
 .kb-table .kb-cell-ss .ss-trigger {
@@ -1503,6 +1580,37 @@ const PAGE_CSS = `
 }
 .kb-table .kb-cell-ss .ss-value { font-size: 10px; }
 .kb-table .kb-cell-ss .ss-value.ss-chips { gap: 3px; }
+
+/* quiet inline notice for a ?card= link that no longer resolves — mono
+   small-caps on a hairline pill, the same weight as the frost note on the
+   workspace page. Fixed, like the toast, so it never moves the board. */
+.kb-link-note {
+  position: fixed;
+  left: 50%;
+  bottom: 62px;
+  transform: translateX(-50%);
+  z-index: 91;
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100vw - 28px);
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 30px -22px rgba(14, 42, 70, 0.5);
+}
 
 /* spawned recurrence toast */
 .kb-toast {
@@ -1801,13 +1909,63 @@ const PAGE_CSS = `
   color: var(--kb-ice-deep);
   background: #eaf6fd;
 }
-.kb-and-note {
+/* filter logic: a small AND / OR segmented control above the rules */
+.kb-logic-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.kb-logic-label,
+.kb-logic-note {
   font-family: var(--kb-mono);
   font-size: 9px;
-  letter-spacing: 0.12em;
+  font-weight: 600;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--kb-ink-3);
 }
+.kb-logic-note { letter-spacing: 0.08em; color: var(--kb-ink-4); }
+.kb-seg {
+  display: inline-flex;
+  border: 1px solid var(--kb-hair);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--kb-panel-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+.kb-seg-btn {
+  appearance: none;
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--kb-ink-3);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.kb-seg-btn + .kb-seg-btn { border-left: 1px solid var(--kb-hair); }
+.kb-seg-btn:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-seg-btn.is-on {
+  background: rgba(14, 165, 233, 0.14);
+  color: var(--kb-ice-deep);
+  box-shadow: inset 0 -2px 0 var(--kb-ice);
+}
+.kb-seg-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.35); }
+
+/* a rule's date value is a DatePicker chip, sized like the other rule fields */
+.kb-rule-row .dp-root.kb-rule-date { flex: 1 1 118px; min-width: 104px; }
+.kb-rule-row .kb-rule-date .dp-trigger {
+  min-height: 30px;
+  padding: 5px 8px;
+  border-color: var(--kb-hair);
+  background: var(--kb-panel);
+}
+.kb-rule-row .kb-rule-date .dp-trigger:hover { border-color: rgba(14, 165, 233, 0.45); }
 
 
 /* ---------- narrow screens ---------- */
@@ -1840,7 +1998,7 @@ const PAGE_CSS = `
   .kb-ticker { grid-template-columns: 1fr 1fr; }
   .kb-tick:first-child { grid-column: 1 / -1; }
   .kb-arcs { display: none; }
-  .kb-board {
+  .kb-page .kb-board {
     grid-auto-flow: column;
     grid-auto-columns: 84vw;
     gap: 12px;
@@ -1848,7 +2006,7 @@ const PAGE_CSS = `
     -webkit-overflow-scrolling: touch;
     padding-bottom: 10px;
   }
-  .kb-col {
+  .kb-page .kb-col {
     width: 84vw;
     max-width: 84vw;
     scroll-snap-align: start;
@@ -2040,6 +2198,46 @@ export function KanbanPage() {
     Record<string, { title: string; description: string }>
   >({});
 
+  /* ---------- deep links: /kanban?card=<uuid> ----------
+     The links API composes this href (server/src/routes/links.ts) so a related
+     card can be opened from a page, an event or another card. The id is
+     honoured on first load, on every later param change and on back/forward;
+     it is never resolved before the board's cards are in, so an id is never
+     judged against an empty board. `appliedCardRef` holds the last id this
+     page acted on — the same guard WorkspacePage keeps in appliedPageRef, so a
+     param already honoured can never be re-applied over the user's own work. */
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
+  /* A resolved link waiting for its own board's cards to arrive. */
+  const [pendingCard, setPendingCard] = useState<{ id: string; boardId: string } | null>(null);
+  /* True from the moment a ?card= id starts resolving until it is opened or
+     dropped: the lanes stay hidden so a link never flashes the plain board.
+     A link URL starts hidden from the very first render. */
+  const [linkBusy, setLinkBusy] = useState<boolean>(() => !!searchParams.get("card"));
+  /* The linked card, while the dock shows it: a saved view's filter may not
+     hide the very card the link asked for. Cleared when the dock closes. */
+  const [linkReveal, setLinkReveal] = useState<string | null>(null);
+  const [scrollToCard, setScrollToCard] = useState<string | null>(null);
+  /* Which board the `cards` array in state actually belongs to. A link is
+     never judged against a window that has not arrived yet. */
+  const [cardsBoardId, setCardsBoardId] = useState<string | null>(null);
+  const appliedCardRef = useRef<string | null>(null);
+  const probingCardRef = useRef<string | null>(null);
+  const linkWatchdogRef = useRef<number | null>(null);
+  const cardParamRef = useRef<string | null>(searchParams.get("card"));
+  useEffect(() => {
+    cardParamRef.current = searchParams.get("card");
+    if (!cardParamRef.current) {
+      /* Nothing to honour: the next ?card= is a fresh link, not a replay. */
+      appliedCardRef.current = null;
+      probingCardRef.current = null;
+      if (linkWatchdogRef.current !== null) {
+        window.clearTimeout(linkWatchdogRef.current);
+        linkWatchdogRef.current = null;
+      }
+    }
+  }, [searchParams]);
+
   const activeAgents = useMemo(() => agents.filter((a) => a.active), [agents]);
 
   const loadBoards = useCallback(async (): Promise<Board[]> => {
@@ -2056,6 +2254,9 @@ export function KanbanPage() {
     const res = await api<BoardResponse>(`/api/user/boards/${id}`);
     setBoardName(res.board?.name ?? "");
     setCards(res.cards ?? []);
+    /* Stamped with the board the rows belong to: a deep link waits for this to
+       match the board on screen before it judges — or focuses — a card id. */
+    setCardsBoardId(id);
     setFields(res.fields ?? []);
     setViews(res.views ?? []);
     setActiveViewId((prev) => {
@@ -2092,6 +2293,7 @@ export function KanbanPage() {
     if (!boardId) return;
     void loadBoard(boardId).catch((err) => {
       setCards([]);
+      setCardsBoardId(null);
       setFields([]);
       setViews([]);
       setError(err instanceof Error ? err.message : "Failed to load board.");
@@ -2102,6 +2304,76 @@ export function KanbanPage() {
     () => views.find((v) => v.id === activeViewId) ?? null,
     [views, activeViewId]
   );
+
+  /* ---------- ?card=<id>: find the card's board, after the list is in ------
+     A link carries a card id and nothing else, so the board that holds it has
+     to be found first. The board on screen is checked against the rows already
+     in state; any other board is asked for by id. Nothing here writes to the
+     board — the card is only read, then focused through the same dock a click
+     opens. */
+  useEffect(() => {
+    const wanted = searchParams.get("card");
+    if (!wanted) return;
+    if (appliedCardRef.current === wanted) return;
+    if (pendingCard?.id === wanted) return; // resolved, waiting on its board
+    if (loading) return; // the board list is still in flight
+    if (probingCardRef.current === wanted) return;
+    probingCardRef.current = wanted;
+    setLinkBusy(true);
+
+    const stillWanted = () => cardParamRef.current === wanted;
+
+    /* Safety net: a link that never reaches a verdict (a stalled request, a
+       board that never answers) must not leave the lanes hidden behind it. Ten
+       seconds is far past any healthy load; the timer no-ops once the id has
+       been applied or dropped. */
+    if (linkWatchdogRef.current !== null) window.clearTimeout(linkWatchdogRef.current);
+    linkWatchdogRef.current = window.setTimeout(() => {
+      if (!stillWanted() || appliedCardRef.current === wanted) return;
+      appliedCardRef.current = wanted;
+      setPendingCard(null);
+      setLinkBusy(false);
+      dropCardParam();
+      setLinkNotice(LINK_CARD_NOTICE);
+    }, 10_000);
+
+    void (async () => {
+      try {
+        /* 1. The board on screen — its cards may already be the ones in state. */
+        if (boardId && cardsBoardId === boardId && cards.some((c) => c.id === wanted)) {
+          if (stillWanted()) setPendingCard({ id: wanted, boardId });
+          return;
+        }
+        /* 2. Any other board: a link can point at a card on a board this page
+              is not showing, and the board still has to be switched to. */
+        for (const board of boards) {
+          if (board.id === boardId && cardsBoardId === boardId) continue;
+          try {
+            const detail = await api<BoardResponse>(`/api/user/boards/${board.id}`);
+            if (!stillWanted()) return;
+            if ((detail.cards ?? []).some((c) => c.id === wanted)) {
+              setPendingCard({ id: wanted, boardId: board.id });
+              setBoardId(board.id);
+              return;
+            }
+          } catch {
+            /* one unreadable board must not stop the walk */
+          }
+        }
+        if (!stillWanted()) return;
+        /* 3. Unknown or deleted: the board stays exactly as it was, the bad
+              param is dropped and the notice is said once. */
+        appliedCardRef.current = wanted;
+        setLinkBusy(false);
+        dropCardParam();
+        setLinkNotice(LINK_CARD_NOTICE);
+      } finally {
+        if (stillWanted() && probingCardRef.current === wanted) probingCardRef.current = null;
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dropCardParam only calls setters
+  }, [searchParams, loading, boards, boardId, cardsBoardId, cards, pendingCard]);
+
   const activeKind = activeView ? viewKindOf(activeView) : "board";
   const tableMode = activeKind === "table";
 
@@ -2109,6 +2381,7 @@ export function KanbanPage() {
 
   const [popover, setPopover] = useState<"filter" | "sort" | null>(null);
   const [ruleDrafts, setRuleDrafts] = useState<ViewFilter[]>([]);
+  const [filterLogicDraft, setFilterLogicDraft] = useState<ViewFilterLogic>("and");
   const [sortDrafts, setSortDrafts] = useState<ViewSort[]>([]);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
@@ -2216,16 +2489,26 @@ export function KanbanPage() {
       { code: "updatedAt", label: "Updated", kind: "datetime" },
     ];
     for (const field of fields) {
+      const options = field.options ?? [];
       list.push({
         code: `field:${field.id}`,
         label: field.name,
         kind: field.type === "date" || field.type === "time" ? "date" : "text",
         fieldId: field.id,
         fieldType: field.type,
+        labelOf: (raw) => {
+          if (field.type === "agent" || field.type === "member") {
+            if (raw === "user") return "Me";
+            return options.find((o) => o.id === raw)?.label
+              ?? agents.find((a) => a.id === raw)?.name
+              ?? raw;
+          }
+          return options.find((o) => o.id === raw)?.label ?? raw;
+        },
       });
     }
     return list;
-  }, [fields]);
+  }, [fields, agents]);
 
   const assignedName = useCallback(
     (value: string | null | undefined): string => {
@@ -2238,10 +2521,18 @@ export function KanbanPage() {
 
   /* free-text search: title, description, assignee — narrows both views alike */
   const searchTerm = search.trim().toLowerCase();
+  const filterLogic: ViewFilterLogic = viewConfig.filterLogic === "or" ? "or" : "and";
   const visibleCards = useMemo(() => {
-    const filtered = applyFilters(cards, viewConfig.filters ?? [], filtAttrs);
+    const filtered = applyFilters(cards, viewConfig.filters ?? [], filtAttrs, filterLogic);
+    /* A linked card is forced past the view's filter for as long as its dock is
+       open — a deep link must never land on a board that hides it. Only that
+       one card is added, so the view's filter still governs everything else. */
+    const revealed =
+      linkReveal && !filtered.some((c) => c.id === linkReveal)
+        ? [...filtered, ...cards.filter((c) => c.id === linkReveal)]
+        : filtered;
     const searched = searchTerm
-      ? filtered.filter((card) => {
+      ? revealed.filter((card) => {
           const hay = [
             card.title,
             card.description ?? "",
@@ -2256,19 +2547,110 @@ export function KanbanPage() {
             .toLowerCase();
           return hay.includes(searchTerm);
         })
-      : filtered;
+      : revealed;
     return applySorts(searched, viewConfig.sorts ?? [], filtAttrs);
-  }, [cards, viewConfig, filtAttrs, searchTerm, assignedName]);
+  }, [cards, viewConfig, filtAttrs, filterLogic, searchTerm, assignedName, linkReveal]);
 
-  /** card count per saved view tab (each view keeps its own filters). */
+  /** card count per saved view tab (each view keeps its own filters + logic). */
   const viewCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const view of views) {
       const cfg = (view.config as ViewConfigBag | undefined) ?? {};
-      map.set(view.id, applyFilters(cards, cfg.filters ?? [], filtAttrs).length);
+      const logic: ViewFilterLogic = cfg.filterLogic === "or" ? "or" : "and";
+      map.set(view.id, applyFilters(cards, cfg.filters ?? [], filtAttrs, logic).length);
     }
     return map;
   }, [views, cards, filtAttrs]);
+
+  /* ---------- ?card=<id>: focus it once its board's cards are in ----------
+     Runs only when the rows in state are the ones of the linked card's board:
+     an id is never judged — or opened — against a board it may not be on. */
+  useEffect(() => {
+    if (!pendingCard) return;
+    /* A board that failed to load can never answer for the id: release the
+       lanes and say so the same quiet way instead of hiding the board behind a
+       link that cannot resolve. */
+    if (error) {
+      appliedCardRef.current = pendingCard.id;
+      setPendingCard(null);
+      setLinkBusy(false);
+      dropCardParam();
+      setLinkNotice(LINK_CARD_NOTICE);
+      return;
+    }
+    if (boardId !== pendingCard.boardId || cardsBoardId !== boardId) return;
+    const card = cards.find((c) => c.id === pendingCard.id);
+    if (!card) {
+      /* Deleted between the probe and this load: the same quiet outcome. */
+      appliedCardRef.current = pendingCard.id;
+      setPendingCard(null);
+      setLinkBusy(false);
+      dropCardParam();
+      setLinkNotice(LINK_CARD_NOTICE);
+      return;
+    }
+    /* A saved view's filter must never hide the card the link asked for. A view
+       that holds it is switched to (board kind first, so the lane the card
+       lives in is the thing on screen); if no saved view holds it, the card is
+       forced past the current view's filter instead — the view rows stay read
+       only, nothing is written back. */
+    const holds = (view: BoardView | null): boolean => {
+      const cfg = (view?.config as ViewConfigBag | undefined) ?? {};
+      const logic: ViewFilterLogic = cfg.filterLogic === "or" ? "or" : "and";
+      return applyFilters([card], cfg.filters ?? [], filtAttrs, logic).length > 0;
+    };
+    if (holds(activeView)) {
+      setLinkReveal(null);
+    } else {
+      const fit =
+        views.find((v) => viewKindOf(v) === "board" && holds(v)) ??
+        views.find((v) => holds(v)) ??
+        null;
+      if (fit) {
+        setLinkReveal(null);
+        setActiveViewId(fit.id);
+      } else {
+        setLinkReveal(card.id);
+      }
+    }
+    /* Free-text search is a UI narrowing, not the view: it must not hide the
+       linked card either. */
+    setSearch("");
+    setLinkNotice(null);
+    /* The dock a click opens, plus the lane scroll the click lands on anyway. */
+    setPeekId(card.id);
+    setScrollToCard(card.id);
+    appliedCardRef.current = pendingCard.id;
+    setPendingCard(null);
+    setLinkBusy(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dropCardParam only calls setters
+  }, [pendingCard, boardId, cardsBoardId, cards, activeView, views, filtAttrs, error]);
+
+  /* The card only exists in the DOM after the commit that switched the view and
+     let the lanes in. The first attempt runs right here — by the time an effect
+     runs the commit is already in the DOM — and a few timed retries cover a
+     board that arrives a frame later. */
+  useEffect(() => {
+    if (!scrollToCard) return;
+    const id = scrollToCard;
+    let tries = 0;
+    let timer: number | null = null;
+    const run = () => {
+      const el = document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"]`);
+      if (el) {
+        el.scrollIntoView({ block: "nearest", inline: "nearest" });
+        setScrollToCard(null);
+        return;
+      }
+      tries += 1;
+      if (tries < 12) timer = window.setTimeout(run, 40);
+      else setScrollToCard(null);
+    };
+    run();
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [scrollToCard]);
 
   /* ---------- stat strip (meta ticker): open · due 48h · overdue ---------- */
 
@@ -2349,7 +2731,10 @@ export function KanbanPage() {
   const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 
   function openPopover(kind: "filter" | "sort") {
-    if (kind === "filter") setRuleDrafts((viewConfig.filters ?? []).map((f) => ({ ...f })));
+    if (kind === "filter") {
+      setRuleDrafts((viewConfig.filters ?? []).map((f) => ({ ...f })));
+      setFilterLogicDraft(viewConfig.filterLogic === "or" ? "or" : "and");
+    }
     if (kind === "sort") setSortDrafts((viewConfig.sorts ?? []).map((s) => ({ ...s })));
     setPopover(kind);
   }
@@ -2357,6 +2742,7 @@ export function KanbanPage() {
   async function saveConfig(next: {
     filters?: ViewFilter[];
     sorts?: ViewSort[];
+    filterLogic?: ViewFilterLogic;
     clearFilters?: boolean;
   }) {
     if (!boardId || !activeView) return;
@@ -2364,6 +2750,9 @@ export function KanbanPage() {
       ...(activeView.config ?? {}),
       filters: next.clearFilters ? [] : next.filters ?? viewConfig.filters ?? [],
       sorts: next.sorts ?? viewConfig.sorts ?? [],
+      filterLogic: next.clearFilters
+        ? "and"
+        : next.filterLogic ?? viewConfig.filterLogic ?? "and",
     };
     try {
       const res = await api<{ view: { id: string; config: Record<string, unknown> } }>(
@@ -2379,14 +2768,23 @@ export function KanbanPage() {
     setPopover(null);
   }
 
+  /**
+   * Lanes hold `visibleCards` in its own order: `applySorts` has already
+   * ordered it (and falls back to `position` inside its tie-break), so an
+   * active sort must not be re-sorted away. With no active sort we order by
+   * `position`, which is what manual drag ordering writes.
+   */
+  const hasActiveSort = (viewConfig.sorts ?? []).some((s) => s.attr);
   const byColumn = useMemo(() => {
     const map = new Map<CardColumn, WorkingCard[]>();
     for (const col of CARD_COLUMNS) map.set(col, []);
     for (const card of visibleCards) map.get(card.column)?.push(card);
-    for (const list of map.values())
-      list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+    if (!hasActiveSort) {
+      for (const list of map.values())
+        list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+    }
     return map;
-  }, [visibleCards]);
+  }, [visibleCards, hasActiveSort]);
 
   async function createBoard(e: FormEvent) {
     e.preventDefault();
@@ -2441,6 +2839,35 @@ export function KanbanPage() {
     void createAndPeek(column);
   }
 
+  /** Drop ?card= without adding a history entry (dock closed, or id gone). */
+  function dropCardParam() {
+    if (!searchParams.has("card")) return;
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("card")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("card");
+        return next;
+      },
+      { replace: true }
+    );
+  }
+
+  /**
+   * Open a card exactly the way a click does, and drop any ?card= left over
+   * from a link: after a deliberate pick the URL must never keep claiming the
+   * card the link named. With no param this is only setPeekId.
+   */
+  function openCard(id: string) {
+    setPeekId(id);
+    setLinkNotice(null);
+    setLinkReveal(null);
+    if (searchParams.has("card")) {
+      appliedCardRef.current = null;
+      dropCardParam();
+    }
+  }
+
   async function createAndPeek(column: CardColumn) {
     if (!boardId) return;
     try {
@@ -2449,7 +2876,7 @@ export function KanbanPage() {
         { method: "POST", body: JSON.stringify({ title: "Untitled task", column }) }
       );
       await loadBoard(boardId);
-      setPeekId(res.card.id);
+      openCard(res.card.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create card.");
     }
@@ -2665,11 +3092,6 @@ export function KanbanPage() {
   function assigneeLabel(card: WorkingCard, id: string): string {
     if (id === "user") return "Me";
     return card.assigneeNames?.[id] || assignedName(id) || id;
-  }
-
-  /** The first effective assignee — what the table cell displays and writes. */
-  function primaryAssigneeOf(card: WorkingCard): string {
-    return assigneesOf(card)[0] ?? "";
   }
 
   /**
@@ -2907,6 +3329,30 @@ export function KanbanPage() {
                     esc
                   </button>
                 </div>
+                <div className="kb-logic-row">
+                  <span className="kb-logic-label">rules</span>
+                  <div className="kb-seg" role="group" aria-label="Combine filter rules with">
+                    <button
+                      type="button"
+                      className={`kb-seg-btn${filterLogicDraft === "and" ? " is-on" : ""}`}
+                      aria-pressed={filterLogicDraft === "and"}
+                      onClick={() => setFilterLogicDraft("and")}
+                    >
+                      and
+                    </button>
+                    <button
+                      type="button"
+                      className={`kb-seg-btn${filterLogicDraft === "or" ? " is-on" : ""}`}
+                      aria-pressed={filterLogicDraft === "or"}
+                      onClick={() => setFilterLogicDraft("or")}
+                    >
+                      or
+                    </button>
+                  </div>
+                  <span className="kb-logic-note">
+                    {filterLogicDraft === "or" ? "any rule may match" : "every rule must match"}
+                  </span>
+                </div>
                 {ruleDrafts.map((rule, i) => {
                   const attr = filtAttrs.find((a) => a.code === rule.attr);
                   const opsAllowed =
@@ -3006,10 +3452,23 @@ export function KanbanPage() {
                                 </option>
                               ))}
                             </select>
+                          ) : attr?.kind === "date" || attr?.kind === "datetime" ? (
+                            <DatePicker
+                              mode="date"
+                              className="kb-rule-date"
+                              aria-label={`${attr.label} value`}
+                              placeholder="any date"
+                              value={rule.value ?? ""}
+                              onChange={(next) =>
+                                setRuleDrafts((prev) =>
+                                  prev.map((r, j) => (j === i ? { ...r, value: next ?? "" } : r))
+                                )
+                              }
+                            />
                           ) : (
                             <input
                               className="kb-rule-value"
-                              type={attr?.kind === "date" || attr?.kind === "datetime" ? "date" : "text"}
+                              type="text"
                               value={rule.value ?? ""}
                               onChange={(e) =>
                                 setRuleDrafts((prev) =>
@@ -3031,9 +3490,6 @@ export function KanbanPage() {
                     </div>
                   );
                 })}
-                {ruleDrafts.length > 0 && (
-                  <span className="kb-and-note">rules combine with AND</span>
-                )}
                 <div className="kb-popover-foot">
                   <button
                     type="button"
@@ -3053,7 +3509,9 @@ export function KanbanPage() {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() => void saveConfig({ filters: ruleDrafts })}
+                    onClick={() =>
+                      void saveConfig({ filters: ruleDrafts, filterLogic: filterLogicDraft })
+                    }
                   >
                     Apply
                   </button>
@@ -3274,6 +3732,7 @@ export function KanbanPage() {
         )}
 
         {loading && canShowBoard && <p className="kb-loading">Loading board…</p>}
+        {linkBusy && canShowBoard && <p className="kb-loading">Focusing task…</p>}
 
         {!loading && boards.length === 0 && (
           <div className="empty-state">
@@ -3288,7 +3747,7 @@ export function KanbanPage() {
           </div>
         )}
 
-        {canShowBoard && !tableMode && (
+        {canShowBoard && !tableMode && !linkBusy && (
           <div className="kb-bay">
             <div className="kb-note">
               <span className="kb-note-tick" aria-hidden="true" />
@@ -3360,6 +3819,7 @@ export function KanbanPage() {
                     {(byColumn.get(column) ?? []).map((card) => (
                       <article
                         key={card.id}
+                        data-card-id={card.id}
                         className={`kb-card ${
                           dragCardId === card.id ? "is-dragging" : ""
                         }${card.blocked ? " is-blocked" : ""}`}
@@ -3373,7 +3833,7 @@ export function KanbanPage() {
                           setDragCardId(null);
                           setDropColumn(null);
                         }}
-                        onClick={() => setPeekId(card.id)}
+                        onClick={() => openCard(card.id)}
                       >
                         <div className="kb-card-top">
                           {card.blocked && (
@@ -3515,7 +3975,7 @@ export function KanbanPage() {
           </div>
         )}
 
-        {canShowBoard && tableMode && (
+        {canShowBoard && tableMode && !linkBusy && (
           <div className="kb-bay">
             <div className="kb-note">
               <span className="kb-note-tick" aria-hidden="true" />
@@ -3565,7 +4025,7 @@ export function KanbanPage() {
                     td.title !== card.title ||
                     td.description !== (card.description ?? "");
                   return (
-                    <tr key={card.id} className={card.blocked ? "kb-row--blocked" : undefined}>
+                    <tr key={card.id} data-card-id={card.id} className={card.blocked ? "kb-row--blocked" : undefined}>
                       <td className="kb-rowid" title={`Card ${cardTag(card.id)}`}>
                         {cardTag(card.id)}
                         {card.blocked && (
@@ -3660,51 +4120,58 @@ export function KanbanPage() {
                         />
                       </td>
                       <td>
-                        <input
-                          type="date"
-                          className="cell-input"
+                        <DatePicker
+                          mode="date"
+                          className="kb-cell-date"
+                          aria-label="Due date"
                           value={card.dueDate ? card.dueDate.slice(0, 10) : ""}
-                          onChange={(e) =>
+                          onChange={(next) =>
                             void patchCard(card, {
-                              dueDate: e.target.value
-                                ? new Date(`${e.target.value}T00:00:00Z`).toISOString()
+                              dueDate: next
+                                ? new Date(`${next}T00:00:00Z`).toISOString()
                                 : null,
                             })
                           }
                         />
                       </td>
                       <td>
-                        <input
-                          type="datetime-local"
-                          className="cell-input"
-                          value={toLocalInput(card.remindAt)}
-                          onChange={(e) =>
-                            void patchCard(card, { remindAt: fromLocalInput(e.target.value) })
-                          }
+                        <DatePicker
+                          mode="datetime"
+                          className="kb-cell-date"
+                          aria-label="Remind at"
+                          value={card.remindAt ?? ""}
+                          onChange={(next) => void patchCard(card, { remindAt: next })}
                         />
                       </td>
                       <td>
                         <SelectSheet
-                          mode="single"
+                          mode="multi"
                           className="kb-cell-ss"
                           aria-label="Assigned"
-                          placeholder="—"
+                          placeholder="Not set"
                           clearable
-                          value={primaryAssigneeOf(card)}
+                          value={assigneesFor(card)}
                           options={[
                             { id: "user", label: "Me" },
                             ...activeAgents.map((a) => ({ id: a.id, label: a.name })),
                           ]}
                           onChange={(next) => {
-                            /* The effective assignee (assignees[0], else
-                               assignedTo) is what the cell shows and every
-                               reader uses, so write both in sync: an empty pick
-                               must clear the array too, or the old value keeps
-                               winning on the server. */
-                            if (next === primaryAssigneeOf(card)) return;
+                            /* The cell writes the whole list plus the legacy
+                               single column: `assignedTo` is the first pick
+                               (or null when the list empties), because every
+                               reader — search haystack, blocked tooltip,
+                               filters — resolves assignees[0] first and falls
+                               back to assignedTo only when the array is empty. */
+                            const current = assigneesFor(card);
+                            if (
+                              next.length === current.length &&
+                              next.every((id, i) => id === current[i])
+                            ) {
+                              return;
+                            }
                             void patchCard(card, {
-                              assignees: next ? [next] : [],
-                              assignedTo: next || null,
+                              assignees: next,
+                              assignedTo: next[0] ?? null,
                             });
                           }}
                         />
@@ -3768,15 +4235,30 @@ export function KanbanPage() {
                         );
                       })}
                       <td>
+                        {dirty && <span className="muted"> •</span>}
                         <button
                           type="button"
-                          className="btn btn-danger btn-sm"
+                          className="kb-row-del"
                           onClick={() => setDeleteTarget(card)}
-                          aria-label={`Delete ${card.title}`}
+                          aria-label="Delete card"
+                          title="Delete card"
                         >
-                          Delete
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M3.2 4.6h9.6M6.3 4.6V3.4a1 1 0 0 1 1-1h1.4a1 1 0 0 1 1 1v1.2" />
+                            <path d="M4.4 4.6l.6 8a1.2 1.2 0 0 0 1.2 1.1h3.6a1.2 1.2 0 0 0 1.2-1.1l.6-8" />
+                            <path d="M6.7 7.2v4M9.3 7.2v4" />
+                          </svg>
                         </button>
-                        {dirty && <span className="muted"> •</span>}
                       </td>
                     </tr>
                   );
@@ -3828,6 +4310,10 @@ export function KanbanPage() {
           cardId={peekId}
           onClose={() => {
             setPeekId(null);
+            /* Closing the dock drops the link: the URL must not keep pointing
+               at a card nobody is looking at. */
+            setLinkReveal(null);
+            dropCardParam();
             if (boardId) void loadBoard(boardId);
           }}
           onChanged={() => {
@@ -3890,6 +4376,15 @@ export function KanbanPage() {
           onConfirm={() => void confirmDelete()}
           onCancel={() => setDeleteTarget(null)}
         />
+      )}
+
+      {/* A ?card= id that no longer resolves — one quiet line, said once. It is
+          fixed to the viewport, like the toast below it, so it can never push
+          or narrow the board at any width. */}
+      {linkNotice && (
+        <p className="kb-link-note" role="status">
+          {linkNotice}
+        </p>
       )}
 
       {toast && (
