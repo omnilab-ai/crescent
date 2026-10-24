@@ -3,14 +3,6 @@ import { api } from "../api/client";
 import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
 import type { VaultItem } from "../types";
 
-/**
- * The vault API returns `tags` on every credential; the shared VaultItem type
- * predates tag-gated agent access, so it is widened here instead of touching a
- * file this change does not own. Optional, so it stays assignable both before
- * and after that field lands in types.ts.
- */
-type VaultEntry = VaultItem & { tags?: string[] };
-
 /* ---------------------------------------------------------------------------
    Crescent Vault — sealed credentials.
 
@@ -271,6 +263,18 @@ const VAULT_CSS = `
 }
 @media (max-width: 760px) {
   .vt-page { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+  /* Mobile tap targets: 21px tall actions are unusable with a thumb and
+     Delete is destructive, so grow every credential action to 36px. Widths are
+     deliberately left alone (41-63px already) — extra horizontal padding would
+     eat the password strip's only content at 390px — and the separation that
+     matters (Edit next to Delete) goes from 2px to 6px instead. */
+  .vt-passrow .vt-btn {
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .vt-passrow .vt-right { gap: 6px; }
 }
 `;
 
@@ -305,7 +309,7 @@ type Draft = {
 const EMPTY_DRAFT: Draft = { title: "", url: "", username: "", password: "", notes: "", tags: [] };
 
 export function VaultPage() {
-  const [items, setItems] = useState<VaultEntry[]>([]);
+  const [items, setItems] = useState<VaultItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -321,7 +325,7 @@ export function VaultPage() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ items: VaultEntry[] }>("/api/user/vault");
+      const data = await api<{ items: VaultItem[] }>("/api/user/vault");
       setItems(data.items);
       setError(null);
     } catch {
@@ -344,7 +348,7 @@ export function VaultPage() {
   /** Every tag already in use — so re-using one is a single click. */
   const tagVocabulary: SelectSheetOption[] = useMemo(() => {
     const seen = new Set<string>();
-    for (const item of items) for (const tag of item.tags ?? []) if (tag) seen.add(tag);
+    for (const item of items) for (const tag of item.tags) if (tag) seen.add(tag);
     for (const tag of draft.tags) if (tag) seen.add(tag);
     for (const tag of editDraft.tags) if (tag) seen.add(tag);
     return [...seen].sort((a, b) => a.localeCompare(b)).map((tag) => ({ id: tag, label: tag }));
@@ -359,7 +363,7 @@ export function VaultPage() {
       if (draft.url) body.url = draft.url;
       if (draft.notes) body.notes = draft.notes;
       if (draft.password) body.password = draft.password;
-      await api<{ item: VaultEntry }>("/api/user/vault", {
+      await api<{ item: VaultItem }>("/api/user/vault", {
         method: "POST",
         body: JSON.stringify(body),
       });
@@ -373,7 +377,7 @@ export function VaultPage() {
     }
   }
 
-  function startEdit(item: VaultEntry) {
+  function startEdit(item: VaultItem) {
     setEditingId(item.id);
     setEditDraft({
       title: item.title,
@@ -381,7 +385,7 @@ export function VaultPage() {
       username: item.username ?? "",
       password: "",
       notes: item.notes ?? "",
-      tags: item.tags ?? [],
+      tags: item.tags,
     });
     // leave any revealed password visible while editing metadata
   }
@@ -398,7 +402,7 @@ export function VaultPage() {
       if (editDraft.url) body.url = editDraft.url;
       if (editDraft.notes) body.notes = editDraft.notes;
       if (editDraft.password) body.password = editDraft.password; // blank = unchanged
-      await api<{ item: VaultEntry }>(`/api/user/vault/${editingId}`, {
+      await api<{ item: VaultItem }>(`/api/user/vault/${editingId}`, {
         method: "PATCH",
         body: JSON.stringify(body),
       });
@@ -749,9 +753,9 @@ export function VaultPage() {
                     {desc && <span title={desc}>{desc}</span>}
                   </div>
 
-                  {(item.tags ?? []).length > 0 && (
+                  {item.tags.length > 0 && (
                     <div className="vt-tags">
-                      {(item.tags ?? []).map((tag) => (
+                      {item.tags.map((tag) => (
                         <span key={tag} className="vt-tag" title={tag}>
                           {tag}
                         </span>

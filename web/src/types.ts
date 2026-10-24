@@ -160,6 +160,9 @@ export type VaultItem = {
   username: string | null;
   url: string | null;
   notes: string | null;
+  /** Tag allowlist labels; agents may read an item when these intersect their
+   *  grants. jsonb NOT NULL default [] server-side, always present in responses. */
+  tags: string[];
   hasPassword: boolean;
   createdAt: string;
   updatedAt: string;
