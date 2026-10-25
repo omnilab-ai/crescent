@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "../db/index.js";
 import { cards, cardComments, cardLinks } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
+import { requireAgentScope, setAgentActivityDetail } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
 import type { AppEnv } from "../lib/types.js";
 
@@ -246,3 +247,92 @@ cardExtrasRoutes.delete("/card-links/:linkId", async (c) => {
   }
   return c.json({ deleted: true, id: deleted[0].id });
 });
+
+// --- agent card links -------------------------------------------------------
+//
+// The same three link endpoints for /api/agent/*: bearer token + kanban scope
+// instead of a user session, so an agent without kanban write gets the exact
+// 403 requireAgentScope hands the kanban routes. Validation, status codes and
+// the publicLink payload are identical to the user handlers above; the only
+// difference is the actor — the guard writes the one api_call activity row
+// (actorType "agent", agentId set) and the POST attaches its human detail.
+
+export const agentCardLinkRoutes = new Hono<AppEnv>();
+
+agentCardLinkRoutes.get(
+  "/cards/:cardId/links",
+  requireAgentScope("kanban", "read"),
+  async (c) => {
+    const parsed = cardIdSchema.safeParse(c.req.param("cardId"));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_id", message: "Card id must be a uuid." }, 400);
+    }
+    const card = await findCard(parsed.data);
+    if (!card) {
+      return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    const rows = await db
+      .select()
+      .from(cardLinks)
+      .where(eq(cardLinks.cardId, card.id))
+      .orderBy(asc(cardLinks.createdAt));
+    return c.json({ links: rows.map(publicLink) });
+  }
+);
+
+agentCardLinkRoutes.post(
+  "/cards/:cardId/links",
+  requireAgentScope("kanban", "write"),
+  async (c) => {
+    const parsedCard = cardIdSchema.safeParse(c.req.param("cardId"));
+    if (!parsedCard.success) {
+      return c.json({ error: "invalid_id", message: "Card id must be a uuid." }, 400);
+    }
+    const card = await findCard(parsedCard.data);
+    if (!card) {
+      return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    const parsed = createLinkSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        { error: "invalid_body", message: "label and href are required.", issues: parsed.error.issues },
+        400
+      );
+    }
+    const body = parsed.data;
+    // A "page:" href must reference a workspace page id; infer the kind from it.
+    const kind =
+      body.kind ?? (PAGE_HREF.test(body.href) ? "page" : "url");
+    if (kind === "page" && !PAGE_HREF.test(body.href)) {
+      return c.json(
+        { error: "invalid_href", message: 'A page link href must be "page:<pageId>".' },
+        400
+      );
+    }
+    const [link] = await db
+      .insert(cardLinks)
+      .values({ cardId: card.id, label: body.label, href: body.href, kind })
+      .returning();
+    setAgentActivityDetail(c, `link "${link.label}" on card "${card.title}"`);
+    return c.json({ link: publicLink(link) }, 201);
+  }
+);
+
+agentCardLinkRoutes.delete(
+  "/card-links/:linkId",
+  requireAgentScope("kanban", "write"),
+  async (c) => {
+    const parsed = z.string().uuid().safeParse(c.req.param("linkId"));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_id", message: "Link id must be a uuid." }, 400);
+    }
+    const deleted = await db
+      .delete(cardLinks)
+      .where(eq(cardLinks.id, parsed.data))
+      .returning({ id: cardLinks.id, label: cardLinks.label });
+    if (!deleted.length) {
+      return c.json({ error: "not_found", message: "No link with that id." }, 404);
+    }
+    return c.json({ deleted: true, id: deleted[0].id });
+  }
+);

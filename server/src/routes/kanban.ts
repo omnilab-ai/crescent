@@ -2,9 +2,9 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import crypto from "node:crypto";
-import { and, eq, gte, inArray, lte, max } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, max } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { agents, boards, cards, cardFieldValues, boardViews, fieldDefs } from "../db/schema.js";
+import { agents, boards, cards, cardFieldValues, cardLinks, boardViews, fieldDefs } from "../db/schema.js";
 import {
   CARD_COLUMNS,
   FIELD_TYPES,
@@ -553,6 +553,50 @@ async function loadCustomFields(
   return grouped;
 }
 
+/** The shape a card's link pills take on the board payload. */
+type CardLinkPublic = {
+  id: string;
+  label: string;
+  href: string;
+  kind: "url" | "page" | "workspace";
+  createdAt: Date;
+};
+
+/**
+ * Link pills (card_links) for a whole batch of cards: ONE inArray query
+ * (card_links_card_idx), grouped by card — never one query per card. Cards
+ * with no links are absent from the map; callers default them to [].
+ */
+async function loadCardLinksForCards(cardIds: string[]): Promise<Map<string, CardLinkPublic[]>> {
+  const unique = [...new Set(cardIds)];
+  const grouped = new Map<string, CardLinkPublic[]>();
+  if (!unique.length) return grouped;
+  const rows = await db
+    .select({
+      id: cardLinks.id,
+      cardId: cardLinks.cardId,
+      label: cardLinks.label,
+      href: cardLinks.href,
+      kind: cardLinks.kind,
+      createdAt: cardLinks.createdAt,
+    })
+    .from(cardLinks)
+    .where(inArray(cardLinks.cardId, unique))
+    .orderBy(asc(cardLinks.createdAt));
+  for (const row of rows) {
+    const list = grouped.get(row.cardId) ?? [];
+    list.push({
+      id: row.id,
+      label: row.label,
+      href: row.href,
+      kind: row.kind,
+      createdAt: row.createdAt,
+    });
+    grouped.set(row.cardId, list);
+  }
+  return grouped;
+}
+
 /** Custom field values of one card. */
 async function loadCardCustomFields(cardId: string): Promise<Record<string, unknown>> {
   const bag: Record<string, unknown> = {};
@@ -705,6 +749,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const names = await loadAssigneeNamesForCards(cardRows);
     const blockedIds = await loadBlockedCardIds(cardRows);
     const customFields = await loadCustomFields(cardRows.map((cd) => cd.id));
+    const linksByCard = await loadCardLinksForCards(cardRows.map((cd) => cd.id));
     const fieldRows = await db
       .select()
       .from(fieldDefs)
@@ -713,9 +758,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const viewRows = await ensureViews(boardId);
     return c.json({
       board,
-      cards: cardRows.map((cd) =>
-        publicCard(cd, names, customFields.get(cd.id) ?? {}, blockedIds.has(cd.id))
-      ),
+      cards: cardRows.map((cd) => ({
+        ...publicCard(cd, names, customFields.get(cd.id) ?? {}, blockedIds.has(cd.id)),
+        // Additive: every card carries its link pills, [] when it has none.
+        links: linksByCard.get(cd.id) ?? [],
+      })),
       fields: fieldRows,
       views: viewRows,
     });
