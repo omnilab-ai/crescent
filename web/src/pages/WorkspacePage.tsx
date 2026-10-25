@@ -1653,6 +1653,145 @@ const PAGE_CSS = `
   .fc-ws-title { font-size: 24px; }
   .fc-ws-path { max-width: 100%; }
 }
+
+/* ---------- attachments: documents on the open page ----------
+   Same grammar as the add-block row above: mono small-caps label, hairline
+   separator, pill actions. Everything below resolves --frost-* tokens. */
+
+.fc-ws-atts {
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--frost-hair-strong);
+  border-radius: 12px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.fc-ws-atts.is-over {
+  border-color: var(--frost-ice);
+  background: var(--frost-ice-wash);
+}
+
+.fc-ws-atts-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.fc-ws-atts-add {
+  appearance: none;
+  min-height: 40px;
+  padding: 0 15px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--frost-ink-2);
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-atts-add:hover:not(:disabled) {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.38);
+  background: var(--frost-ice-wash);
+}
+.fc-ws-atts-add:disabled { opacity: 0.45; cursor: default; }
+
+/* hidden picker: clicked programmatically, never laid out */
+.fc-ws-atts-file { display: none; }
+
+.fc-ws-atts-error {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: var(--frost-rose);
+  overflow-wrap: anywhere;
+}
+
+.fc-ws-atts-empty {
+  margin: 14px 0 0;
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+
+.fc-ws-atts-list { list-style: none; margin: 12px 0 0; padding: 0; }
+
+.fc-ws-att {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 40px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--frost-hair-soft);
+}
+.fc-ws-att:last-child { border-bottom: 0; }
+
+/* one line, always: a 40-char filename must never widen the sheet */
+.fc-ws-att-name {
+  flex: 1 1 150px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--frost-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-ws-att-size {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--frost-ink-3);
+}
+
+/* actions travel together: on a 390px sheet they wrap as one group instead
+   of leaving OPEN behind on the filename line */
+.fc-ws-att-actions {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fc-ws-att-btn {
+  flex: none;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--frost-hair);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--frost-ink-2);
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.fc-ws-att-btn:hover {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.38);
+  background: var(--frost-ice-wash);
+}
+.fc-ws-att-btn.is-danger { color: var(--frost-rose); }
+.fc-ws-att-btn.is-danger:hover { background: var(--frost-rose-wash); }
+/* armed = the next click confirms; the state itself carries the warning */
+.fc-ws-att-btn.is-danger.armed {
+  background: var(--frost-rose-wash);
+  border-color: var(--frost-rose);
+}
 `
 
 /* ------------------------------------------------------------- block model */
@@ -2984,6 +3123,8 @@ export function WorkspacePage() {
                   </div>
                 </div>
               )}
+              {/* documents ride the open page, below the block editor */}
+              <PageAttachments pageId={selected.id} />
             </article>
           )}
         </main>
@@ -3036,6 +3177,253 @@ export function WorkspacePage() {
 }
 
 type OnToggle = (id: string) => void;
+
+/* -------------------------------------------------------- attachments block
+   Documents attached to the open workspace page (/docs only — cards stay
+   links-only). Rows follow the fc-ws chrome: mono small-caps labels, hairline
+   separators, and arm-then-confirm removal (same contract as the card pane's
+   danger button: the first click arms, the second deletes, and the arm
+   expires on its own so a stray later click can't remove anything).
+   Server: routes/pageAttachments.ts. */
+
+type PageAttachment = {
+  id: string;
+  filename: string;
+  mime: string;
+  size: number;
+  createdAt: string;
+};
+
+const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
+
+/** Mirrors the server allowlist — checked here for instant feedback, and
+    always again server-side (svg/html/js are not here for a reason). */
+const ATTACH_EXT = [
+  "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "csv", "md", "json",
+  "zip", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+];
+const ATTACH_EXT_SET = new Set(ATTACH_EXT);
+const ATTACH_ACCEPT = ATTACH_EXT.map((e) => `.${e}`).join(",");
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+}
+
+function PageAttachments({ pageId }: { pageId: string }) {
+  const [items, setItems] = useState<PageAttachment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [armedId, setArmedId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepth = useRef(0);
+
+  /* Reload on every page change; a failed list is an inline error, not a
+     dead block — the ATTACH action still works and re-fetches on success. */
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    setArmedId(null);
+    setDragOver(false);
+    dragDepth.current = 0;
+    (async () => {
+      try {
+        const res = await fetch(`/api/user/pages/${pageId}/attachments`, {
+          credentials: "include",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json()) as { attachments?: PageAttachment[] };
+        if (alive) setItems(Array.isArray(body.attachments) ? body.attachments : []);
+      } catch (err) {
+        if (alive) setError(err instanceof Error ? err.message : "Could not load documents.");
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [pageId]);
+
+  /* An armed delete disarms itself, so a stray later click can't delete. */
+  useEffect(() => {
+    if (!armedId) return;
+    const timer = window.setTimeout(() => setArmedId(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [armedId]);
+
+  const refresh = async () => {
+    const res = await fetch(`/api/user/pages/${pageId}/attachments`, { credentials: "include" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as { attachments?: PageAttachment[] };
+    setItems(Array.isArray(body.attachments) ? body.attachments : []);
+  };
+
+  async function uploadFiles(files: File[]) {
+    if (!files.length || uploading) return;
+    setError(null);
+
+    const accepted: File[] = [];
+    for (const file of files) {
+      const parts = file.name.split(".");
+      const ext = parts.length > 1 ? (parts[parts.length - 1] ?? "").toLowerCase() : "";
+      if (file.size > ATTACH_MAX_BYTES) {
+        setError(`"${file.name}" is larger than 25 MB.`);
+      } else if (!ATTACH_EXT_SET.has(ext)) {
+        setError(`.${ext || "?"} files are not supported.`);
+      } else {
+        accepted.push(file);
+      }
+    }
+    if (!accepted.length) return;
+
+    setUploading(true);
+    try {
+      for (const file of accepted) {
+        const form = new FormData();
+        form.append("file", file, file.name);
+        const res = await fetch(`/api/user/pages/${pageId}/attachments`, {
+          method: "POST",
+          body: form,
+          credentials: "include",
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => null)) as { message?: string } | null;
+          throw new Error(body?.message ?? `Upload failed (HTTP ${res.status}).`);
+        }
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload failed. Try again.");
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  }
+
+  async function removeAttachment(id: string) {
+    if (armedId !== id) {
+      setArmedId(id);
+      return;
+    }
+    setArmedId(null);
+    try {
+      const res = await fetch(`/api/user/attachments/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove that document.");
+    }
+  }
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragOver(false);
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    void uploadFiles(dropped);
+  };
+
+  return (
+    <section
+      className={`fc-ws-atts${dragOver ? " is-over" : ""}`}
+      aria-label="Attachments"
+      onDragEnter={(e) => {
+        e.preventDefault();
+        dragDepth.current += 1;
+        setDragOver(true);
+      }}
+      onDragOver={(e) => e.preventDefault()}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDragOver(false);
+      }}
+      onDrop={onDrop}
+    >
+      <div className="fc-ws-atts-head">
+        <span className="fc-ws-cap">Attachments</span>
+        <button
+          type="button"
+          className="fc-ws-atts-add"
+          disabled={uploading}
+          onClick={() => inputRef.current?.click()}
+        >
+          {uploading ? "Uploading" : "+ Attach"}
+        </button>
+        <input
+          ref={inputRef}
+          className="fc-ws-atts-file"
+          type="file"
+          multiple
+          accept={ATTACH_ACCEPT}
+          aria-label="Choose documents to attach"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            void uploadFiles(picked);
+          }}
+        />
+      </div>
+
+      {error && (
+        <p className="fc-ws-atts-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {loading ? (
+        <p className="fc-ws-atts-empty">Loading documents</p>
+      ) : items.length === 0 ? (
+        <p className="fc-ws-atts-empty">No documents attached</p>
+      ) : (
+        <ul className="fc-ws-atts-list">
+          {items.map((att) => {
+            const armed = armedId === att.id;
+            return (
+              <li className="fc-ws-att" key={att.id}>
+                <span className="fc-ws-att-name" title={att.filename}>
+                  {att.filename}
+                </span>
+                <span className="fc-ws-att-size">{formatBytes(att.size)}</span>
+                <span className="fc-ws-att-actions">
+                  <a
+                    className="fc-ws-att-btn"
+                    href={`/api/user/attachments/${att.id}/file`}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={`Open ${att.filename}`}
+                  >
+                    Open
+                  </a>
+                  <button
+                    type="button"
+                    className={`fc-ws-att-btn is-danger${armed ? " armed" : ""}`}
+                    aria-label={armed ? `Confirm remove ${att.filename}` : `Remove ${att.filename}`}
+                    title={armed ? "Click again to remove" : "Remove"}
+                    onClick={() => void removeAttachment(att.id)}
+                  >
+                    {armed ? "Confirm" : "Remove"}
+                  </button>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 
 function toggleNode(id: string, set: React.Dispatch<React.SetStateAction<Set<string>>>) {
   set((prev) => {

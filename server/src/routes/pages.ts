@@ -8,6 +8,7 @@ import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
 import { deleteLinksForPageTree } from "./links.js";
+import { removeAttachmentsForPageTree } from "./pageAttachments.js";
 import type { AppEnv } from "../lib/types.js";
 
 const createPageSchema = z.object({
@@ -140,6 +141,9 @@ export function pageRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     // The pages tree cascades in Postgres (parent_id), so links to any
     // descendant have to go too — they carry no FK to lean on.
     await deleteLinksForPageTree(id);
+    // Attachment rows cascade with the pages, but the bytes on disk do not:
+    // the whole subtree's files are unlinked here, next to the row delete.
+    await removeAttachmentsForPageTree(id);
     await db.delete(pages).where(eq(pages.id, id));
     logWorkspace(c, "delete", logDetail(existing));
     return c.json({ ok: true });

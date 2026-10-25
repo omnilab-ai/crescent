@@ -359,6 +359,35 @@ export const pages = pgTable("pages", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/**
+ * Documents attached to a workspace page. `filename` is the original name and
+ * is display-only — it never reaches the filesystem (it travels back through
+ * Content-Disposition as a percent-encoded RFC 5987 value). The disk name is
+ * `storageKey`, a generated uuid plus a validated extension.
+ *
+ * The FK cascades the rows when a page (or a parent, or the whole subtree)
+ * goes; the bytes do not cascade, so routes/pageAttachments.ts unlinks them
+ * alongside the page delete.
+ */
+export const pageAttachments = pgTable(
+  "page_attachments",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    pageId: uuid("page_id")
+      .notNull()
+      .references((): AnyPgColumn => pages.id, { onDelete: "cascade" }),
+    /** Original client filename. Display only; never used as a disk path. */
+    filename: text("filename").notNull(),
+    mime: text("mime").notNull(),
+    /** Bytes on disk, so the list can render a size without a stat(). */
+    size: integer("size").notNull(),
+    /** `<uuid>.<ext>` under data/uploads/page-attachments. */
+    storageKey: text("storage_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("page_attachments_page_idx").on(t.pageId)]
+);
+
 export type UserPrefs = {
   /** URL served by GET /api/user/background-image, or null for the default texture. */
   backgroundImage?: string | null;

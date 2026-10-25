@@ -14,10 +14,11 @@ import { cockpitRoutes } from "./routes/cockpit.js";
 import { activityRoutes } from "./routes/activity.js";
 import { backgroundRoutes } from "./routes/background.js";
 import { pageRoutes, agentPageRoutes } from "./routes/pages.js";
+import { pageAttachmentRoutes } from "./routes/pageAttachments.js";
 import { vaultRoutes, agentVaultRoutes } from "./routes/vault.js";
 import { memoRoutes } from "./routes/memos.js";
 import { databaseRoutes } from "./routes/databases.js";
-import { cardExtrasRoutes, agentCardLinkRoutes } from "./routes/card_extras.js";
+import { cardExtrasRoutes, agentCardCommentRoutes, agentCardLinkRoutes } from "./routes/card_extras.js";
 import { messageRoutes } from "./routes/messages.js";
 import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks } from "./routes/links.js";
 
@@ -44,6 +45,8 @@ app.route("/api/user", cockpitRoutes);
 app.route("/api/user", activityRoutes);
 app.route("/api/user", backgroundRoutes);
 app.route("/api/user", pageRoutes);
+// Workspace documents (user-session only; cards stay links-only).
+app.route("/api/user", pageAttachmentRoutes);
 app.route("/api/user", vaultRoutes);
 app.route("/api/user", memoRoutes);
 app.route("/api/user", databaseRoutes);
@@ -65,6 +68,10 @@ app.route("/api/agent", agentLinkRoutes);
 // kanban-scoped like every other card write; mounted after the kanban routes
 // so their /cards/:cardId PATCH/DELETE keep winning for the bare card path.
 app.route("/api/agent", agentCardLinkRoutes);
+// Threaded card comments: the agent reads the owner's instructions, questions
+// and approvals off the thread and posts its own questions / progress reports
+// back into it (kanban scope). Mounted with the other card-extras routes.
+app.route("/api/agent", agentCardCommentRoutes);
 
 
 // Single-port mode: serve the built SPA from Hono so the tunnel only needs one
