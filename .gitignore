@@ -32,3 +32,6 @@ server/drizzle/meta/
 
 # Runtime data (uploaded cabin backgrounds)
 server/data/
+
+# user-dropped documents (never commit personal files)
+documents/
