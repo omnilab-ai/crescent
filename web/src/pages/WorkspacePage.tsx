@@ -622,6 +622,11 @@ const PAGE_CSS = `
   border-color: rgba(14, 165, 233, 0.38);
   background: var(--frost-ice-wash);
 }
+/* touch: the add-block pills are 28px tall and sit in a horizontal row, so
+   they grow vertically only (inset -6px top/bottom = 40px) to clear the
+   floor without side extensions stealing a neighbouring pill's tap. */
+.fc-ws-mtool { position: relative; }
+.fc-ws-mtool::after { content: ""; position: absolute; inset: -6px 0; }
 
 /* ---------- unified block row (W2): dots control + menu + selection ---------- */
 
@@ -682,6 +687,10 @@ const PAGE_CSS = `
 .fc-ws-brow:hover .fc-ws-dots,
 .fc-ws-dots:focus-visible,
 .fc-ws-brow.is-open .fc-ws-dots { opacity: 1; }
+/* touch: the grab handle stays a 20x22 hairline chip but carries a 40x42
+   hit area so it clears the 40px floor on phones */
+.fc-ws-dots { position: relative; }
+.fc-ws-dots::after { content: ""; position: absolute; inset: -10px; }
 .fc-ws-dots:hover {
   color: var(--frost-ice-deep);
   background: var(--frost-ice-wash);
@@ -1271,6 +1280,10 @@ const PAGE_CSS = `
 .fc-ws-attblock:hover .fc-ws-block-x,
 .fc-ws-block-x:focus-visible { opacity: 1; }
 .fc-ws-block-x:hover { color: #b91c1c; background: var(--frost-rose-wash); }
+/* touch: the block delete ✕ stays a 20x20 chip but carries a 40x40 hit area.
+   Vertical clearance from the row dots (22px tall at y284) is 14px, so the
+   two invisible boxes never meet. */
+.fc-ws-block-x::after { content: ""; position: absolute; inset: -10px; }
 .fc-ws-divider-x { font-family: var(--frost-mono); }
 .fc-ws-divider-row:hover .fc-ws-row-btn { opacity: 1; }
 
@@ -1625,6 +1638,19 @@ const PAGE_CSS = `
   .fc-ws-t-hctl .fc-ws-t-btn { opacity: 1; min-width: 40px; min-height: 40px; pointer-events: auto; }
   .fc-ws-t-rowctl,
   .fc-ws-t-hctl { top: 1px; right: 2px; padding: 1px; gap: 1px; }
+  /* The 320px floor widens even a 3-column table past the 270px row body, so
+     the add-column chip lands outside the scroller and is untappable until the
+     user first scrolls. Drop the floor on phones: a 3-col table (3 x 88px =
+     264px) then fits whole, and wider tables still scroll normally. */
+  .fc-ws-table { min-width: 0; }
+  /* The table is wider than a phone row and its always-visible header chips
+     park at the table's right edge, which is the same corner the block's own
+     delete ✕ sits in (absolute right:8px). Measured: block-x at (313,336),
+     "Delete column 3" chip at x291-331 with elementsFromPoint returning the
+     chip as topmost, so tapping delete-block deleted a column instead.
+     Park the table block's ✕ on the left edge instead: the row dots sit at
+     y284 (22px tall) and this lands at y336, so the two never collide. */
+  .fc-ws-twrap .fc-ws-block-x { top: 2px; right: auto; left: 2px; }
   /* columns stack vertically on phones — no horizontal overflow */
   .fc-ws-columns { flex-direction: column; padding: 2px 46px 2px 2px; align-items: stretch; }
   .fc-ws-lane + .fc-ws-lane { border-left: 0; border-top: 1px solid var(--frost-hair); }
