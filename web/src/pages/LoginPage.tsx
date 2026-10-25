@@ -179,9 +179,8 @@ export function LoginPage() {
       <LoginStrip />
       <form className="login-card" onSubmit={onSubmit}>
         <div className="login-brand">
-          <img src="/favicon.svg" alt="" width={40} height={40} />
           <h1>Project Crescent</h1>
-          <p className="muted">AI-agent mission control</p>
+          <p className="muted">Agent Native Mission Control</p>
         </div>
         {mode === "register" && (
           <p className="hint">

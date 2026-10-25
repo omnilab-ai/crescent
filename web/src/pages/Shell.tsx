@@ -278,9 +278,6 @@ export function Shell() {
   return (    <div className={`dashboard fc-shell${railed ? " fc-shell--rail" : ""}`}>
       <aside className="sidebar fc-sidebar" style={compact ? { display: "none" } : undefined}>
         <div className="fc-brand">
-          <span className="fc-brand-mark" aria-hidden="true">
-            <BrandMark size={28} />
-          </span>
           <span className="fc-brand-text">
             <b>Project Crescent</b>
             <span>Console</span>
@@ -337,9 +334,6 @@ export function Shell() {
       </aside>
 
       <header className="fc-topbar">
-        <span className="fc-topbar-mark" aria-hidden="true">
-          <BrandMark size={18} />
-        </span>
         <span className="fc-topbar-title">{pageTitle}</span>
         <span className="fc-topbar-path">{route}</span>
         <div className="fc-topbar-meta">
