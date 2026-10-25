@@ -248,6 +248,113 @@ cardExtrasRoutes.delete("/card-links/:linkId", async (c) => {
   return c.json({ deleted: true, id: deleted[0].id });
 });
 
+// --- agent card comments ----------------------------------------------------
+//
+// The conversation layer between the owner and an automation: the agent reads
+// the thread to pick up instructions, questions and approvals, and posts its
+// own questions / progress reports back into it. Same three handlers as the
+// user router above, guarded by the kanban scope instead of a session; the
+// actor is always the agent, so authorType defaults to "agent" here and
+// authorId/authorName fall back to the authenticated agent row. No logActivity
+// call — requireAgentScope already writes the single api_call row, and the
+// item-level detail rides on it through setAgentActivityDetail.
+
+export const agentCardCommentRoutes = new Hono<AppEnv>();
+
+agentCardCommentRoutes.get(
+  "/cards/:cardId/comments",
+  requireAgentScope("kanban", "read"),
+  async (c) => {
+    const parsed = cardIdSchema.safeParse(c.req.param("cardId"));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_id", message: "Card id must be a uuid." }, 400);
+    }
+    const card = await findCard(parsed.data);
+    if (!card) {
+      return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    const rows = await db
+      .select()
+      .from(cardComments)
+      .where(eq(cardComments.cardId, card.id))
+      .orderBy(asc(cardComments.createdAt));
+    return c.json({ comments: rows.map(publicComment) });
+  }
+);
+
+agentCardCommentRoutes.post(
+  "/cards/:cardId/comments",
+  requireAgentScope("kanban", "write"),
+  async (c) => {
+    const parsedCard = cardIdSchema.safeParse(c.req.param("cardId"));
+    if (!parsedCard.success) {
+      return c.json({ error: "invalid_id", message: "Card id must be a uuid." }, 400);
+    }
+    const card = await findCard(parsedCard.data);
+    if (!card) {
+      return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    const parsed = createCommentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        { error: "invalid_body", message: "body is required.", issues: parsed.error.issues },
+        400
+      );
+    }
+    const body = parsed.data;
+    let parentId: string | null = null;
+    if (body.parentId) {
+      const [parent] = await db
+        .select({ id: cardComments.id, cardId: cardComments.cardId })
+        .from(cardComments)
+        .where(eq(cardComments.id, body.parentId));
+      if (!parent || parent.cardId !== card.id) {
+        return c.json(
+          { error: "invalid_parent", message: "parentId is not a comment of this card." },
+          400
+        );
+      }
+      parentId = parent.id;
+    }
+    const agent = c.get("agent");
+    const [comment] = await db
+      .insert(cardComments)
+      .values({
+        cardId: card.id,
+        authorType: "agent",
+        authorId: body.authorId ?? agent?.id ?? null,
+        authorName: body.authorName ?? agent?.name ?? null,
+        body: body.body,
+        parentId,
+      })
+      .returning();
+    setAgentActivityDetail(c, `comment on card "${card.title}"`);
+    return c.json({ comment: publicComment(comment) }, 201);
+  }
+);
+
+agentCardCommentRoutes.delete(
+  "/card-comments/:commentId",
+  requireAgentScope("kanban", "write"),
+  async (c) => {
+    const parsed = z.string().uuid().safeParse(c.req.param("commentId"));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_id", message: "Comment id must be a uuid." }, 400);
+    }
+    const [owned] = await db
+      .select({ id: cardComments.id, cardId: cardComments.cardId })
+      .from(cardComments)
+      .where(eq(cardComments.id, parsed.data));
+    if (!owned) {
+      return c.json({ error: "not_found", message: "No comment with that id." }, 404);
+    }
+    const card = await findCard(owned.cardId);
+    await db.delete(cardComments).where(eq(cardComments.id, parsed.data));
+    setAgentActivityDetail(c, `deleted a comment${card ? ` on card "${card.title}"` : ""}`);
+    return c.json({ deleted: true, id: owned.id });
+  }
+);
+
 // --- agent card links -------------------------------------------------------
 //
 // The same three link endpoints for /api/agent/*: bearer token + kanban scope
