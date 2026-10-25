@@ -37,7 +37,7 @@ const VAULT_CSS = `
   color: #ffffff;
   font-weight: 600;
   border-radius: 10px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 8px 15px;
   font-size: 13px;
   cursor: pointer;
@@ -75,6 +75,7 @@ const VAULT_CSS = `
   padding: 8px 10px;
   font-size: 13px;
 }
+.vt-field input { min-height: 40px; }
 .vt-field textarea { min-height: 64px; resize: vertical; font-family: var(--frost-mono); font-size: 12px; }
 .vt-pwrow { display: flex; align-items: center; gap: 8px; }
 .vt-pwrow input { flex: 1; min-width: 0; }
@@ -87,7 +88,8 @@ const VAULT_CSS = `
   background: var(--frost-ice-wash);
   border: 1px solid var(--frost-hair);
   border-radius: var(--frost-radius-sm);
-  padding: 6px 8px;
+  min-height: 40px;
+  padding: 6px 10px;
   cursor: pointer;
 }
 .vt-gen:hover { background: var(--frost-ice-wash-2); }
@@ -139,10 +141,27 @@ const VAULT_CSS = `
   background: linear-gradient(120deg, rgba(255,255,255,.45), transparent 40%, rgba(3,105,161,.08));
 }
 
-/* HUD chips (top-left) */
+/* Card header — HUD chips left, title right.
+   ROOT CAUSE OF THE OLD OVERLAP: .vt-hud and .vt-title were position:absolute
+   at top:10px while the card's only in-flow children (.vt-tags, .vt-passrow)
+   were bottom-anchored with auto margins inside a min-height:148px box — the
+   78px-tall chip stack reached down into the tags row and the password strip
+   (and into the title at 390px, where 210px of chips + a 55% title cannot fit
+   side by side). Both are now normal flex children of .vt-top, so the three
+   regions share the column flow and cannot intersect at any width. */
+.vt-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px 0;
+}
 .vt-hud {
-  position: absolute; top: 10px; left: 10px; z-index: 2;
   display: flex; flex-direction: column; gap: 4px; align-items: flex-start;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
 }
 .vt-chip {
   display: inline-flex; align-items: baseline; gap: 5px;
@@ -151,7 +170,7 @@ const VAULT_CSS = `
   border-radius: 3px;
   padding: 3px 8px;
   box-shadow: 0 2px 6px -3px rgba(15,23,42,0.28);
-  max-width: 210px;
+  max-width: min(210px, 100%);
 }
 .vt-chip .k {
   font-family: var(--frost-mono);
@@ -163,10 +182,12 @@ const VAULT_CSS = `
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* Title block (top-right) */
+/* Title block (right half of the header row) */
 .vt-title {
-  position: absolute; top: 10px; right: 12px; z-index: 2;
-  text-align: right; max-width: 55%;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  text-align: right;
   display: flex; flex-direction: column; gap: 3px; align-items: flex-end;
 }
 .vt-title b { font-size: 15px; font-weight: 700; color: #123449; line-height: 1.2; }
@@ -256,6 +277,91 @@ const VAULT_CSS = `
 .vt-empty h2 { font-size: 14.5px; font-weight: 600; color: var(--frost-ink); }
 .vt-empty p { font-size: 12.5px; color: var(--frost-ink-2); max-width: 420px; margin: 0; }
 
+/* ------------------------------------------------- search + tag filtering */
+.vt-filters { display: flex; flex-direction: column; gap: 10px; }
+.vt-searchrow { display: flex; align-items: center; gap: 8px; }
+.vt-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+  appearance: none;
+  -webkit-appearance: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--frost-ink);
+  background: rgba(255,255,255,0.8);
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius-sm);
+  padding: 8px 12px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.6);
+}
+.vt-search::placeholder { color: var(--frost-ink-3); }
+.vt-search:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.vt-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.vt-clear {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 8px 14px;
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ice-deep);
+  background: var(--frost-ice-wash);
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vt-clear:hover { background: var(--frost-ice-wash-2); }
+.vt-clear:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
+.vt-frow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vt-flabel,
+.vt-fhint {
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+.vt-fhint { color: var(--frost-ice-deep); }
+.vt-fchip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  max-width: min(220px, 100%);
+  padding: 8px 13px;
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ink-2);
+  background: var(--frost-glass);
+  border: 1px solid var(--frost-hair);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.vt-fchip:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.vt-fchip:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
+.vt-fchip.is-on {
+  background: var(--frost-ice-wash-2);
+  border-color: var(--frost-ice-deep);
+  color: var(--frost-ice-deep);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.6);
+}
+.vt-nomatch {
+  font-family: var(--frost-mono);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+
 /* --------------------------------------------------------------- mobile */
 @media (max-width: 720px) {
   .vt-cards { grid-template-columns: 1fr; }
@@ -264,12 +370,12 @@ const VAULT_CSS = `
 @media (max-width: 760px) {
   .vt-page { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
   /* Mobile tap targets: 21px tall actions are unusable with a thumb and
-     Delete is destructive, so grow every credential action to 36px. Widths are
+     Delete is destructive, so grow every credential action to 40px. Widths are
      deliberately left alone (41-63px already) — extra horizontal padding would
      eat the password strip's only content at 390px — and the separation that
      matters (Edit next to Delete) goes from 2px to 6px instead. */
   .vt-passrow .vt-btn {
-    min-height: 36px;
+    min-height: 40px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -320,6 +426,9 @@ export function VaultPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const [query, setQuery] = useState("");
+  const [activeTags, setActiveTags] = useState<string[]>([]);
   const confirmTimer = useRef<number | null>(null);
   const copyTimer = useRef<number | null>(null);
 
@@ -344,6 +453,62 @@ export function VaultPage() {
   }, [load]);
 
   const draftValid = useMemo(() => draft.title.trim().length > 0, [draft.title]);
+
+  /* Debounce the query: the input stays controlled and live, but the filter
+     itself only re-runs 160ms after the last keystroke (and matching is purely
+     client-side over already-loaded items — the list never re-fetches). */
+  useEffect(() => {
+    const t = window.setTimeout(() => setQuery(searchInput.trim().toLowerCase()), 160);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+
+  /** Tags present on the loaded items — the filter vocabulary, no server calls. */
+  const filterTags = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of items) for (const tag of item.tags) if (tag) seen.add(tag);
+    return [...seen].sort((a, b) => a.localeCompare(b));
+  }, [items]);
+
+  /* Drop filter tags that no longer exist (item deleted / retagged). Depends on
+     filterTags only, so it cannot loop. */
+  useEffect(() => {
+    setActiveTags((prev) => (prev.length ? prev.filter((t) => filterTags.includes(t)) : prev));
+  }, [filterTags]);
+
+  const filtersActive = query.length > 0 || activeTags.length > 0;
+
+  const clearFilters = useCallback(() => {
+    setSearchInput("");
+    setQuery("");
+    setActiveTags([]);
+  }, []);
+
+  /** Search (title / url / username / tags, case-insensitive) AND tag filter
+   *  (an item must carry every selected tag). */
+  const filteredItems = useMemo(() => {
+    if (!filtersActive) return items;
+    return items.filter((item) => {
+      if (!activeTags.every((tag) => item.tags.includes(tag))) return false;
+      if (!query) return true;
+      const haystack = [
+        item.title,
+        item.url ?? "",
+        item.username ?? "",
+        item.tags.join("\n"),
+      ]
+        .join("\n")
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [items, query, activeTags, filtersActive]);
+
+  /* The card being edited stays rendered even if a filter would hide it, so an
+     in-progress edit is never yanked away mid-typing. */
+  const visibleItems = useMemo(() => {
+    if (!editingId || filteredItems.some((it) => it.id === editingId)) return filteredItems;
+    const editing = items.find((it) => it.id === editingId);
+    return editing ? [editing, ...filteredItems] : filteredItems;
+  }, [filteredItems, editingId, items]);
 
   /** Every tag already in use — so re-using one is a single click. */
   const tagVocabulary: SelectSheetOption[] = useMemo(() => {
@@ -481,7 +646,11 @@ export function VaultPage() {
             Sealed credentials
           </span>
         </h1>
-        <span className="vt-count">{items.length} sealed</span>
+        <span className="vt-count">
+          {filtersActive
+            ? `${filteredItems.length} / ${items.length} sealed`
+            : `${items.length} sealed`}
+        </span>
       </div>
 
       <div className="fc-body">
@@ -496,8 +665,57 @@ export function VaultPage() {
           >
             Add credential
           </button>
-          {error && <span style={{ color: "#b91c1c", fontSize: 12 }}>{error}</span>}
+          {error && (
+            <span style={{ color: "var(--frost-rose)", fontSize: 12 }}>{error}</span>
+          )}
         </div>
+
+        {!loading && items.length > 0 && (
+          <div className="vt-filters">
+            <div className="vt-searchrow">
+              <input
+                type="search"
+                className="vt-search"
+                placeholder="Search title, URL or tag"
+                aria-label="Search credentials"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+              />
+              {filtersActive && (
+                <button type="button" className="vt-clear" onClick={clearFilters}>
+                  Clear
+                </button>
+              )}
+            </div>
+            {filterTags.length > 0 && (
+              <div className="vt-frow" role="group" aria-label="Filter by tag">
+                <span className="vt-flabel">Tags</span>
+                {filterTags.map((tag) => {
+                  const on = activeTags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      className={`vt-fchip${on ? " is-on" : ""}`}
+                      aria-pressed={on}
+                      title={on ? `Remove tag filter: ${tag}` : `Filter by tag: ${tag}`}
+                      onClick={() =>
+                        setActiveTags((prev) =>
+                          on ? prev.filter((t) => t !== tag) : [...prev, tag],
+                        )
+                      }
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+                {activeTags.length > 1 && (
+                  <span className="vt-fhint">matches all</span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {sheetOpen && (
           <div className="fc-panel vt-sheet">
@@ -609,9 +827,21 @@ export function VaultPage() {
               Add credential
             </button>
           </div>
+        ) : visibleItems.length === 0 ? (
+          <div className="fc-panel vt-empty">
+            <span className="vt-nomatch">NO MATCHES</span>
+            <p>
+              {activeTags.length > 0
+                ? "No credential matches this search and tag filter."
+                : "No credential matches your search."}
+            </p>
+            <button type="button" className="vt-clear" onClick={clearFilters}>
+              Clear filters
+            </button>
+          </div>
         ) : (
           <div className="vt-cards">
-            {items.map((item) => {
+            {visibleItems.map((item) => {
               if (editingId === item.id) {
                 return (
                   <div key={item.id} className="vt-card">
@@ -733,24 +963,26 @@ export function VaultPage() {
                     <div className="vt-shade" />
                   </div>
 
-                  <div className="vt-hud">
-                    <span className="vt-chip">
-                      <span className="k">USER</span>
-                      <span className="v">{item.username || "\u2014"}</span>
-                    </span>
-                    <span className="vt-chip">
-                      <span className="k">PW</span>
-                      <span className="v">{isRevealed || item.hasPassword ? "SSH" : "-"}</span>
-                    </span>
-                    <span className="vt-chip">
-                      <span className="k">UPD</span>
-                      <span className="v">{shortDate(item.updatedAt)}</span>
-                    </span>
-                  </div>
+                  <div className="vt-top">
+                    <div className="vt-hud">
+                      <span className="vt-chip">
+                        <span className="k">USER</span>
+                        <span className="v">{item.username || "\u2014"}</span>
+                      </span>
+                      <span className="vt-chip">
+                        <span className="k">PW</span>
+                        <span className="v">{isRevealed || item.hasPassword ? "SSH" : "-"}</span>
+                      </span>
+                      <span className="vt-chip">
+                        <span className="k">UPD</span>
+                        <span className="v">{shortDate(item.updatedAt)}</span>
+                      </span>
+                    </div>
 
-                  <div className="vt-title">
-                    <b>{item.title}</b>
-                    {desc && <span title={desc}>{desc}</span>}
+                    <div className="vt-title">
+                      <b>{item.title}</b>
+                      {desc && <span title={desc}>{desc}</span>}
+                    </div>
                   </div>
 
                   {item.tags.length > 0 && (

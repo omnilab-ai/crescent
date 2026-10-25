@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ColumnsBlock, DatabaseBlock, ShortcutBlock, TableBlock } from "../types";
+import type { AttachmentBlock, ColumnsBlock, DatabaseBlock, ShortcutBlock, TableBlock } from "../types";
 
 /** W2: a block may be associated with a Kanban task (chip under the block). */
 export type TaskLink = { boardId: string; cardId: string; cardTitle: string };
@@ -20,6 +20,7 @@ export type PageBlock =
     | DatabaseBlock
     | ColumnsBlock
     | ShortcutBlock
+    | AttachmentBlock
   );
 
 export type PageNode = {

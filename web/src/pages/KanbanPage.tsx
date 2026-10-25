@@ -2203,6 +2203,41 @@ function CustomFieldInput({ field, value, onChange, agents }: CustomFieldInputPr
   }
 }
 
+/* --- account-scoped board state ------------------------------------------
+   Saved views themselves already live server-side (board_views.config holds
+   each view's filters/sorts, saved by saveConfig). What was device-local was
+   which view is active per board plus the free-text search, so both ride in
+   user_prefs under `kanbanRules` — same account, same board, any device. */
+const PREFS_PATH = "/api/user/prefs";
+const KANBAN_PREFS_KEY = "kanbanRules";
+const PREFS_SAVE_MS = 700;
+
+type KanbanPrefs = { activeViews: Record<string, string>; search: string };
+
+function sanitizeKanbanPrefs(raw: unknown): KanbanPrefs {
+  const empty: KanbanPrefs = { activeViews: {}, search: "" };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty;
+  const obj = raw as Record<string, unknown>;
+  const activeViews: Record<string, string> = {};
+  const views = obj.activeViews;
+  if (views && typeof views === "object" && !Array.isArray(views)) {
+    for (const [key, value] of Object.entries(views as Record<string, unknown>)) {
+      if (typeof value === "string" && value) activeViews[key] = value;
+    }
+  }
+  const search = typeof obj.search === "string" ? obj.search.slice(0, 200) : "";
+  return { activeViews, search };
+}
+
+function saveKanbanPrefs(next: KanbanPrefs): void {
+  void api(PREFS_PATH, {
+    method: "PATCH",
+    body: JSON.stringify({ [KANBAN_PREFS_KEY]: next }),
+  }).catch(() => {
+    /* Best-effort: the next change retries, and this device keeps its state. */
+  });
+}
+
 export function KanbanPage() {
   const [boards, setBoards] = useState<Board[]>([]);
   const [boardId, setBoardId] = useState<string | null>(null);
@@ -2211,6 +2246,12 @@ export function KanbanPage() {
   const [fields, setFields] = useState<CardField[]>([]);
   const [views, setViews] = useState<BoardView[]>([]);
   const [activeViewId, setActiveViewId] = useState<string | null>(null);
+  /* Account-scoped board state: filled from user_prefs before the first board
+     loads, then kept in sync by the debounced effects further down. */
+  const kanbanPrefsRef = useRef<KanbanPrefs>({ activeViews: {}, search: "" });
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const prefsTimerRef = useRef<number | null>(null);
+  const prefsQueuedRef = useRef<KanbanPrefs | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -2289,6 +2330,9 @@ export function KanbanPage() {
     setViews(res.views ?? []);
     setActiveViewId((prev) => {
       if (prev && res.views?.some((v) => v.id === prev)) return prev;
+      // Account-scoped first: the same login lands on the same view anywhere.
+      const stored = kanbanPrefsRef.current.activeViews[id];
+      if (stored && res.views?.some((v) => v.id === stored)) return stored;
       return res.views?.[0]?.id ?? null;
     });
     setTableDrafts({});
@@ -2303,6 +2347,21 @@ export function KanbanPage() {
         agentRes = await api<{ agents: Agent[] }>("/api/user/agents");
       } catch {
         agentRes = { agents: [] };
+      }
+      /* Account prefs first: the board below picks its active view (and the
+         search box) from them, so they must be in before loadBoards hands out
+         a board id. Failure means no writes this session — never read-modify-
+         write a prefs key with an unread copy. */
+      try {
+        const res = await api<{ prefs: Record<string, unknown> }>(PREFS_PATH);
+        const raw = res.prefs?.[KANBAN_PREFS_KEY];
+        if (raw !== undefined && raw !== null) {
+          kanbanPrefsRef.current = sanitizeKanbanPrefs(raw);
+          if (kanbanPrefsRef.current.search) setSearch(kanbanPrefsRef.current.search);
+        }
+        setPrefsLoaded(true);
+      } catch {
+        /* prefs unreachable: local defaults, and no account clobbering */
       }
       const boardList = await loadBoards();
       if (boardList.length > 0) setAgents(agentRes.agents);
@@ -2327,6 +2386,48 @@ export function KanbanPage() {
       setError(err instanceof Error ? err.message : "Failed to load board.");
     });
   }, [boardId, loadBoard]);
+
+  /** Queue one debounced PATCH of the whole kanbanRules object (read-modify-
+   *  write through kanbanPrefsRef, so view and search edits never lose each
+   *  other, nor the entries stored for other boards). */
+  function queueKanbanPrefs(next: KanbanPrefs) {
+    kanbanPrefsRef.current = next;
+    prefsQueuedRef.current = next;
+    if (prefsTimerRef.current !== null) window.clearTimeout(prefsTimerRef.current);
+    prefsTimerRef.current = window.setTimeout(() => {
+      prefsTimerRef.current = null;
+      const pending = prefsQueuedRef.current;
+      prefsQueuedRef.current = null;
+      if (pending) saveKanbanPrefs(pending);
+    }, PREFS_SAVE_MS);
+  }
+
+  /* Which view is active, per board. It only writes after prefs GET succeeded,
+     so a failed read can never replace the account's stored views with this
+     device's defaults. */
+  useEffect(() => {
+    if (!prefsLoaded || !boardId || !activeViewId) return;
+    if (kanbanPrefsRef.current.activeViews[boardId] === activeViewId) return;
+    queueKanbanPrefs({
+      ...kanbanPrefsRef.current,
+      activeViews: { ...kanbanPrefsRef.current.activeViews, [boardId]: activeViewId },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- queueKanbanPrefs only touches refs
+  }, [prefsLoaded, boardId, activeViewId]);
+
+  /* Never drop a change still inside its debounce window. */
+  useEffect(
+    () => () => {
+      if (prefsTimerRef.current !== null) {
+        window.clearTimeout(prefsTimerRef.current);
+        const pending = prefsQueuedRef.current;
+        prefsTimerRef.current = null;
+        prefsQueuedRef.current = null;
+        if (pending) saveKanbanPrefs(pending);
+      }
+    },
+    []
+  );
 
   const activeView = useMemo(
     () => views.find((v) => v.id === activeViewId) ?? null,
@@ -2421,6 +2522,14 @@ export function KanbanPage() {
   const addCardMenuRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
+  /* The free-text search narrows both view kinds but is not part of the view
+     config, so until now it only ever existed on the device that typed it. */
+  useEffect(() => {
+    if (!prefsLoaded) return;
+    if (kanbanPrefsRef.current.search === search) return;
+    queueKanbanPrefs({ ...kanbanPrefsRef.current, search });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- queueKanbanPrefs only touches refs
+  }, [prefsLoaded, search]);
   const [kindConfirm, setKindConfirm] = useState<{
     viewId: string;
     viewName: string;

@@ -13,28 +13,31 @@ export type ShortcutBlock = {
   /** W6 tick: when true the block collapses to the rendered pill only. */
   ticked?: boolean;
 };
-
-export type ColumnAtomic =
-  | { type: "paragraph" | "heading"; text: string }
-  | { type: "todo"; text: string; checked: boolean }
-  | { type: "bullet"; text: string };
+/**
+ * An inline file drop (Notion-style). `id` is a uuid the client generated
+ * when the block was created; page_attachments.block_id points at it (no FK —
+ * the block lives in the page's JSON content, not a table).
+ */
+export type AttachmentBlock = { type: "attachment"; id: string };
 
 /**
- * W4: a slice lane holds ANY block type except a nested "columns" block
- * (which would nest infinitely). Legacy lanes stored plain text atoms —
- * those all remain valid members of this family, so old content keeps
- * rendering unchanged.
+ * A lane inside a `columns` block holds the SAME blocks as the main flow,
+ * except another "columns" block (which would nest infinitely). Legacy lanes
+ * stored plain text atoms — those all remain valid members of this family,
+ * so old content keeps rendering unchanged.
  */
 export type LaneAtomic =
-  | { type: "paragraph" | "heading"; text: string }
+  | { type: "paragraph"; text: string }
+  | { type: "heading"; text: string; level?: 1 | 2 | 3 }
   | { type: "todo"; text: string; checked: boolean }
   | { type: "bullet"; text: string }
   | { type: "divider" }
   | TableBlock
   | DatabaseBlock
-  | ShortcutBlock;
+  | ShortcutBlock
+  | AttachmentBlock;
 
-/** A "slice": a row split into 2+ lanes of blocks (one level only). */
+/** A Notion-style columns row: 1-5 columns of normal blocks (one level only). */
 export type ColumnsBlock = { type: "columns"; lanes: LaneAtomic[][] };
 
 export type User = { id: string; email: string; createdAt: string };

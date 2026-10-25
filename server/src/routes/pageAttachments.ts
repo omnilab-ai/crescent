@@ -102,6 +102,8 @@ function publicAttachment(row: typeof pageAttachments.$inferSelect) {
     filename: row.filename,
     mime: row.mime,
     size: row.size,
+    /** Owning attachment block on the page (null = legacy page-level file). */
+    blockId: row.blockId,
     createdAt: row.createdAt,
   };
 }
@@ -186,6 +188,22 @@ pageAttachmentRoutes.post("/pages/:pageId/attachments", requireUserSession, asyn
   }
   const file = entry;
 
+  /* Optional owning block: the client's `attachment` block id (a uuid it
+     generated when the block was created). Stored as-is — blocks live in the
+     page's JSON content, so there is no FK to validate against; a malformed
+     value is rejected so the column can never hold junk. */
+  const blockIdRaw = form?.get("blockId") ?? null;
+  let blockId: string | null = null;
+  if (blockIdRaw !== null) {
+    if (typeof blockIdRaw !== "string" || !uuidSchema.test(blockIdRaw)) {
+      return c.json(
+        { error: "invalid_block_id", message: "blockId must be a UUID." },
+        400
+      );
+    }
+    blockId = blockIdRaw;
+  }
+
   if (file.size > MAX_BYTES) {
     return c.json(
       { error: "file_too_large", message: "Files must be 25 MB or smaller." },
@@ -215,7 +233,7 @@ pageAttachmentRoutes.post("/pages/:pageId/attachments", requireUserSession, asyn
   try {
     [row] = await db
       .insert(pageAttachments)
-      .values({ pageId, filename, mime, size: file.size, storageKey })
+      .values({ pageId, filename, mime, size: file.size, storageKey, blockId })
       .returning();
   } catch (err) {
     // Never leave bytes behind for a row that never landed.

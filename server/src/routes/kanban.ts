@@ -2,9 +2,18 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import crypto from "node:crypto";
-import { and, asc, eq, gte, inArray, lte, max } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, max, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { agents, boards, cards, cardFieldValues, cardLinks, boardViews, fieldDefs } from "../db/schema.js";
+import {
+  agents,
+  boards,
+  cards,
+  cardFieldValues,
+  cardLinks,
+  boardViews,
+  fieldDefs,
+  userPrefs,
+} from "../db/schema.js";
 import {
   CARD_COLUMNS,
   FIELD_TYPES,
@@ -968,6 +977,98 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     await db.delete(boardViews).where(eq(boardViews.id, viewId));
     logUser(c, "delete", `view "${existing.name}"`);
     return c.json({ deleted: true, id: viewId });
+  });
+
+  /**
+   * Workspace-wide tag removal. Tags are free-form strings hanging off cards
+   * (there is no option row anywhere to delete), so "getting rid of a tag"
+   * has to sweep every card on the board. Saved-view rules that name the tag
+   * and the per-account tag colour map are scrubbed with it, otherwise the tag
+   * resurfaces the next time a view is opened or a card is edited.
+   */
+  r.delete("/boards/:boardId/tags/:tag", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    if (!UUID_PATTERN.test(boardId)) {
+      return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    }
+    // Hono hands back the raw segment; tags may contain spaces or %, so
+    // decode on a best-effort basis and fall back to the raw value.
+    const rawParam = c.req.param("tag") ?? "";
+    let tag = rawParam;
+    try {
+      tag = decodeURIComponent(rawParam);
+    } catch {
+      tag = rawParam;
+    }
+    tag = tag.trim().slice(0, MAX_TAG_LENGTH).trim();
+    if (!tag) {
+      return c.json({ error: "invalid_body", message: "Tag name is required." }, 400);
+    }
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) {
+      return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    }
+
+    const touched = (await db.execute(sql`
+      update cards
+         set tags = coalesce((
+           select jsonb_agg(v.value)
+             from jsonb_array_elements(cards.tags) as v(value)
+            where v.value <> to_jsonb(${tag}::text)
+         ), '[]'::jsonb),
+         updated_at = now()
+       where board_id = ${boardId}::uuid
+         and tags @> to_jsonb(${tag}::text)
+       returning id
+    `)) as unknown as { id: string }[];
+
+    // Saved views: drop rules that named this tag. Only tag-shaped attrs are
+    // touched, so a column rule whose value happens to read "backlog" survives.
+    const viewRows = await db.select().from(boardViews).where(eq(boardViews.boardId, boardId));
+    let viewsScrubbed = 0;
+    for (const row of viewRows) {
+      const cfg = row.config as { filters?: { attr?: string; value?: string }[] } | null;
+      const filters = cfg?.filters;
+      if (!Array.isArray(filters) || !filters.length) continue;
+      const kept = filters.filter(
+        (rule) =>
+          !(
+            typeof rule?.attr === "string" &&
+            /^(tags?|labels?)$/i.test(rule.attr) &&
+            rule?.value === tag
+          )
+      );
+      if (kept.length === filters.length) continue;
+      await db
+        .update(boardViews)
+        .set({ config: { ...(cfg as object), filters: kept } as never })
+        .where(eq(boardViews.id, row.id));
+      viewsScrubbed++;
+    }
+
+    // The colour map lives in account prefs; a key left behind would colour a
+    // future tag of the same name.
+    const user = c.get("user");
+    if (user) {
+      const [prefRow] = await db
+        .select({ prefs: userPrefs.prefs })
+        .from(userPrefs)
+        .where(eq(userPrefs.userId, user.id));
+      // UserPrefs only declares backgroundImage; the colour map (and the
+      // cockpit/kanban rule keys) are open-ended extensions written as jsonb.
+      const prefs = prefRow?.prefs as Record<string, unknown> | undefined;
+      const colors = prefs?.tagColors as Record<string, string> | undefined;
+      if (colors && Object.prototype.hasOwnProperty.call(colors, tag)) {
+        const { [tag]: _dropped, ...rest } = colors;
+        await db
+          .update(userPrefs)
+          .set({ prefs: { ...prefs, tagColors: rest } as never, updatedAt: new Date() })
+          .where(eq(userPrefs.userId, user.id));
+      }
+    }
+
+    logUser(c, "delete", `tag "${tag}" from ${touched.length} card(s)`);
+    return c.json({ tag, removed: touched.length, viewsScrubbed });
   });
 
   r.post("/boards/:boardId/cards", guard("write"), async (c) => {

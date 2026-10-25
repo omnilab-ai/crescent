@@ -13,6 +13,7 @@ import { eventRoutes, agentEventRoutes } from "./routes/events.js";
 import { cockpitRoutes } from "./routes/cockpit.js";
 import { activityRoutes } from "./routes/activity.js";
 import { backgroundRoutes } from "./routes/background.js";
+import { userPrefsRoutes } from "./routes/prefs.js";
 import { pageRoutes, agentPageRoutes } from "./routes/pages.js";
 import { pageAttachmentRoutes } from "./routes/pageAttachments.js";
 import { vaultRoutes, agentVaultRoutes } from "./routes/vault.js";
@@ -44,6 +45,8 @@ app.route("/api/user", eventRoutes);
 app.route("/api/user", cockpitRoutes);
 app.route("/api/user", activityRoutes);
 app.route("/api/user", backgroundRoutes);
+// Generic per-account prefs (jsonb bag; PATCH shallow-merges the keys it gets).
+app.route("/api/user", userPrefsRoutes);
 app.route("/api/user", pageRoutes);
 // Workspace documents (user-session only; cards stay links-only).
 app.route("/api/user", pageAttachmentRoutes);

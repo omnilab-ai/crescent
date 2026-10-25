@@ -383,6 +383,13 @@ export const pageAttachments = pgTable(
     size: integer("size").notNull(),
     /** `<uuid>.<ext>` under data/uploads/page-attachments. */
     storageKey: text("storage_key").notNull(),
+    /**
+     * Optional owning block: when set, the file renders inside the page's
+     * `attachment` block whose id matches (blocks live in pages.content, so
+     * no FK is possible). Null = an unorganised file from the legacy
+     * page-level upload path — those keep working unchanged.
+     */
+    blockId: uuid("block_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index("page_attachments_page_idx").on(t.pageId)]

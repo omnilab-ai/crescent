@@ -28,6 +28,7 @@ cockpitRoutes.get("/cockpit", async (c) => {
       priority: cards.priority,
       due_date: cards.dueDate,
       assignee_agent_id: cards.assigneeAgentId,
+      created_at: cards.createdAt,
     })
     .from(cards)
     .where(ne(cards.column, "done"))

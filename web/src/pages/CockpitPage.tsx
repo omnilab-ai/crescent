@@ -251,7 +251,14 @@ const COCKPIT_CSS = `
   font-family: var(--ck-mono);
   font-size: 14px;
   line-height: 1;
+  position: relative;
   transition: background 0.15s ease;
+}
+/* keep the 24px icon box but carry a 40px tap target, the mobile floor */
+.ck-memo-icon::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
 }
 .ck-memo-icon:hover {
   background: var(--frost-ice-wash);
@@ -408,7 +415,14 @@ const COCKPIT_CSS = `
   background: transparent;
   cursor: pointer;
   color: var(--ck-ice-deep);
+  position: relative;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+/* keep the 24px icon box but carry a 40px tap target, the mobile floor */
+.ck-filter-btn::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
 }
 .ck-filter-btn:hover {
   color: var(--ck-ice);
@@ -579,6 +593,141 @@ const COCKPIT_CSS = `
 }
 .ck-tb-apply:hover {
   background: rgba(14, 185, 233, 0.24);
+}
+
+/* ---------- nested rule groups + multi-key sorts ---------- */
+.ck-tb-group {
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--ck-line);
+  border-radius: 8px;
+  background: var(--frost-panel-2);
+}
+.ck-tb-group.nested {
+  margin-bottom: 6px;
+  background: var(--frost-panel-flat);
+  border-left: 2px solid var(--ck-ice);
+}
+.ck-tb-group-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.ck-tb-group-label {
+  margin-right: auto;
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ck-ink-3);
+}
+.ck-tb-op {
+  display: inline-flex;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--ck-line);
+  border-radius: 6px;
+}
+.ck-tb-opbtn {
+  appearance: none;
+  border: none;
+  background: var(--frost-panel-2);
+  color: var(--ck-ink-3);
+  font-family: var(--ck-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 4px 9px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.ck-tb-opbtn + .ck-tb-opbtn {
+  border-left: 1px solid var(--ck-line);
+}
+.ck-tb-opbtn[aria-pressed="true"] {
+  background: var(--frost-ice-wash);
+  color: var(--ck-ice-deep);
+}
+.ck-tb-group-remove {
+  appearance: none;
+  flex: none;
+  border: 1px solid var(--ck-line);
+  background: transparent;
+  color: var(--ck-ink-3);
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 6px;
+  padding: 3px 8px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.ck-tb-group-remove:hover {
+  color: var(--ck-ink);
+  background: var(--frost-ice-wash);
+}
+.ck-tb-group-actions {
+  display: flex;
+  gap: 14px;
+  margin-top: 4px;
+}
+.ck-tb-sorts {
+  margin-top: 2px;
+}
+.ck-tb-sort {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  min-width: 0;
+}
+.ck-tb-sort .ck-tb-select {
+  flex: 1;
+}
+.ck-tb-sort .ck-tb-dir {
+  width: auto;
+  min-width: 62px;
+  flex: 0 0 auto;
+}
+.ck-tb-sort-tools {
+  display: inline-flex;
+  gap: 3px;
+  flex: none;
+}
+.ck-tb-icon {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--ck-line);
+  border-radius: 6px;
+  background: var(--frost-panel-2);
+  color: var(--ck-ink-2);
+  cursor: pointer;
+}
+.ck-tb-icon:hover:not(:disabled) {
+  background: var(--frost-ice-wash);
+  color: var(--ck-ice-deep);
+}
+.ck-tb-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ck-tb-hint {
+  margin: 0 0 6px;
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--ck-ink-3);
 }
 
 /* ---------- list columns ---------- */
@@ -1146,6 +1295,24 @@ const COCKPIT_CSS = `
     min-width: 0;
     min-height: 0;
   }
+  /* rule/sort editor: every control is a comfortable touch target */
+  .ck-tb-select,
+  .ck-tb-input,
+  .ck-tb-add,
+  .ck-tb-rule-remove,
+  .ck-tb-group-remove,
+  .ck-tb-opbtn,
+  .ck-tb-clear,
+  .ck-tb-apply {
+    min-height: 40px;
+  }
+  .ck-tb-icon {
+    width: 40px;
+    height: 40px;
+  }
+  .ck-tb-opbtn {
+    min-width: 52px;
+  }
 }
 `;
 
@@ -1232,20 +1399,45 @@ function findFreeSpot(existing: { x: number; y: number }[]): { x: number; y: num
   return { x: 10 + Math.random() * 80, y: 10 + Math.random() * 80 };
 }
 
-/* --- task board widget: client-side filter + sort ---------------------------
-   Rules are AND-combined and applied to the already-fetched cockpit kanban
-   items only — no new endpoints, no server change. The chosen filter/sort
-   persists under this localStorage key so it survives a reload. */
+/* --- task board widget: client-side rule engine + multi-key sort ----------
+   Rules form a tree instead of a flat AND list: every group carries its own
+   operator and mixes rules with nested sub-groups, up to MAX_GROUP_DEPTH deep,
+   so '(A and B) or (C and D)' is expressible. Sorting is an ordered list of
+   {field, dir} keys over the same vocabulary. Both are evaluated client-side
+   over the already-fetched cockpit cards — no query work, no new endpoint for
+   the rules themselves. The whole state is stored per account under prefs key
+   `cockpitRules` (GET/PATCH /api/user/prefs), so it follows the login to any
+   device; localStorage survives only as the one-time migration seed for rules
+   saved before prefs existed. */
 type FilterField = "column" | "priority" | "due" | "assignee";
 type FilterOp = "is" | "is not" | "is empty" | "before" | "after";
 type FilterRule = { field: FilterField; op: FilterOp; value: string };
-type TaskSort = "due-asc" | "priority-desc" | "updated-desc";
-type TaskFilterState = { rules: FilterRule[]; sort: TaskSort };
+type GroupOp = "and" | "or";
+type FilterGroup = {
+  kind: "group";
+  op: GroupOp;
+  rules: FilterRule[];
+  groups: FilterGroup[];
+};
+type SortField = "due" | "priority" | "title" | "created" | "status" | "assignee";
+type SortDir = "asc" | "desc";
+type SortKey = { field: SortField; dir: SortDir };
+type TaskFilterState = { root: FilterGroup; sorts: SortKey[] };
 
-const TASK_FILTER_KEY = "crescent-ck-task-filter";
+/** Cockpit payload + created_at (the endpoint sends it for the created sort). */
+type BoardItem = CockpitData["kanban_items"][number] & {
+  created_at?: string | null;
+};
+
+const TASK_FILTER_KEY = "crescent-ck-task-filter"; // legacy localStorage seed only
+const PREFS_PATH = "/api/user/prefs";
+const COCKPIT_PREFS_KEY = "cockpitRules";
+const PREFS_SAVE_MS = 700;
+const MAX_GROUP_DEPTH = 3;
+const MAX_SORT_KEYS = 4;
 
 const FIELD_LABELS: Record<FilterField, string> = {
-  column: "status/column",
+  column: "status",
   priority: "priority",
   due: "due date",
   assignee: "assigned",
@@ -1263,44 +1455,155 @@ const FIELD_OPS: Record<FilterField, FilterOp[]> = {
   due: ["is", "is not", "before", "after", "is empty"],
   assignee: ["is", "is not", "is empty"],
 };
-const SORT_LABELS: Record<TaskSort, string> = {
-  "due-asc": "Due asc",
-  "priority-desc": "Priority desc",
-  "updated-desc": "Updated desc",
+/** Sort vocabulary — only attributes the cockpit payload actually carries. */
+const SORT_FIELD_LABELS: Record<SortField, string> = {
+  due: "due date",
+  priority: "priority",
+  title: "title",
+  created: "created",
+  status: "status",
+  assignee: "assigned",
 };
 
-function filterStateLabel(state: TaskFilterState): string {
-  const parts = state.rules.map((rule) => {
-    if (rule.op === "is empty") return `${FIELD_LABELS[rule.field]} ${OP_LABELS[rule.op]}`;
-    return rule.value
-      ? `${FIELD_LABELS[rule.field]} ${OP_LABELS[rule.op]} ${rule.value}`
-      : `${FIELD_LABELS[rule.field]} ${OP_LABELS[rule.op]}`;
-  });
-  parts.push(`sort ${SORT_LABELS[state.sort]}`);
-  return parts.join(" · ");
+function emptyGroup(op: GroupOp = "and"): FilterGroup {
+  return { kind: "group", op, rules: [], groups: [] };
 }
 
+function isEmptyGroup(group: FilterGroup): boolean {
+  return group.rules.length === 0 && group.groups.every(isEmptyGroup);
+}
+
+/** Every rule in a group tree — used to clamp nesting past MAX_GROUP_DEPTH. */
+function collectRules(group: FilterGroup): FilterRule[] {
+  return group.groups.reduce<FilterRule[]>(
+    (all, child) => all.concat(collectRules(child)),
+    [...group.rules]
+  );
+}
+
+function sanitizeRule(raw: unknown): FilterRule | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rule = raw as Partial<FilterRule>;
+  const field = rule.field;
+  if (!field || !Object.prototype.hasOwnProperty.call(FIELD_OPS, field)) return null;
+  const allowed = FIELD_OPS[field];
+  const op = rule.op;
+  if (!op || !allowed.includes(op)) return null;
+  return { field, op, value: typeof rule.value === "string" ? rule.value : "" };
+}
+
+/** Recursively validate a group. Deeper than MAX_GROUP_DEPTH is flattened:
+ *  the over-deep sub-groups contribute their rules and nothing else, so a
+ *  hand-edited prefs payload can never build a UI the editor can't render. */
+function sanitizeGroup(raw: unknown, depth: number): FilterGroup | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const node = raw as Partial<FilterGroup>;
+  const op: GroupOp = node.op === "or" ? "or" : "and";
+  const rules = Array.isArray(node.rules)
+    ? node.rules.map(sanitizeRule).filter((rule): rule is FilterRule => rule !== null)
+    : [];
+  const groups: FilterGroup[] = [];
+  if (Array.isArray(node.groups)) {
+    for (const child of node.groups) {
+      const sanitized = sanitizeGroup(child, depth + 1);
+      if (!sanitized) continue;
+      if (depth + 1 > MAX_GROUP_DEPTH) rules.push(...collectRules(sanitized));
+      else groups.push(sanitized);
+    }
+  }
+  return { kind: "group", op, rules, groups };
+}
+
+function sanitizeSorts(raw: unknown): SortKey[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SortKey[] = [];
+  for (const entry of raw) {
+    if (out.length >= MAX_SORT_KEYS) break;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const candidate = entry as Partial<SortKey>;
+    const field = candidate.field;
+    if (!field || !Object.prototype.hasOwnProperty.call(SORT_FIELD_LABELS, field)) continue;
+    out.push({ field, dir: candidate.dir === "desc" ? "desc" : "asc" });
+  }
+  return out;
+}
+
+/** Legacy flat shape { rules: [...], sort: "due-asc" | ... } -> tree + keys.
+ *  "updated-desc" relied on the endpoint's pre-ordered payload, so it maps to
+ *  no sort key at all: board order is exactly what it showed. */
+function legacySorts(raw: unknown): SortKey[] {
+  if (raw === "due-asc") return [{ field: "due", dir: "asc" }];
+  if (raw === "priority-desc") return [{ field: "priority", dir: "desc" }];
+  return [];
+}
+
+function normalizeTaskFilter(raw: unknown): TaskFilterState | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.root !== undefined && obj.root !== null) {
+    const root = sanitizeGroup(obj.root, 1);
+    if (!root) return null;
+    return { root, sorts: sanitizeSorts(obj.sorts) };
+  }
+  if (Array.isArray(obj.rules)) {
+    const rules = obj.rules
+      .map(sanitizeRule)
+      .filter((rule): rule is FilterRule => rule !== null);
+    return { root: { ...emptyGroup("and"), rules }, sorts: legacySorts(obj.sort) };
+  }
+  return null;
+}
+
+/** Bootstrap state only: the server copy of cockpitRules wins as soon as it
+ *  arrives (see the prefs effect in CockpitPage). */
 function loadTaskFilter(): TaskFilterState {
   try {
     const raw = localStorage.getItem(TASK_FILTER_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as TaskFilterState;
-      if (Array.isArray(parsed.rules) && typeof parsed.sort === "string") {
-        return {
-          rules: parsed.rules.filter(
-            (rule: FilterRule) =>
-              rule &&
-              rule.field in FIELD_OPS &&
-              FIELD_OPS[rule.field as FilterField].includes(rule.op)
-          ),
-          sort: parsed.sort in SORT_LABELS ? (parsed.sort as TaskSort) : "updated-desc",
-        };
-      }
+      const normalized = normalizeTaskFilter(JSON.parse(raw));
+      if (normalized) return normalized;
     }
   } catch {
     /* corrupt or blocked storage: fall through to defaults */
   }
-  return { rules: [], sort: "updated-desc" };
+  return { root: emptyGroup("and"), sorts: [] };
+}
+
+function ruleLabel(rule: FilterRule): string {
+  const field = FIELD_LABELS[rule.field];
+  const op = OP_LABELS[rule.op];
+  if (rule.op === "is empty") return `${field} ${op}`;
+  // An unfilled value constrains nothing — say so rather than trail off.
+  if (!rule.value) return `${field} ${op} any`;
+  return `${field} ${op} ${rule.value}`;
+}
+
+/** "status is todo AND (priority is high OR due date is empty)" — parentheses
+ *  only where a nested group actually joins more than one thing. */
+function groupLabel(group: FilterGroup, isRoot: boolean): string {
+  const parts = [
+    ...group.rules.map(ruleLabel),
+    ...group.groups
+      .filter((child) => !isEmptyGroup(child))
+      .map((child) => groupLabel(child, false)),
+  ];
+  if (parts.length === 0) return "";
+  const joined = parts.join(group.op === "or" ? " OR " : " AND ");
+  return !isRoot && parts.length > 1 ? `(${joined})` : joined;
+}
+
+function filterStateLabel(state: TaskFilterState): string {
+  const parts: string[] = [];
+  const rules = groupLabel(state.root, true);
+  if (rules) parts.push(rules);
+  if (state.sorts.length > 0) {
+    parts.push(
+      `sort ${state.sorts
+        .map((key) => `${SORT_FIELD_LABELS[key.field]} ${key.dir}`)
+        .join(" then ")}`
+    );
+  }
+  return parts.join(" · ");
 }
 
 function startOfDay(d: Date): number {
@@ -1345,23 +1648,432 @@ function ruleMatches(
   }
 }
 
-/** Sort only; the "Updated desc" choice relies on the server's pre-ordered
- *  payload (the cockpit endpoint has no updated_at column), so it's a no-op. */
-function sortBoardItems(
-  items: CockpitData["kanban_items"],
-  sort: TaskSort
-): CockpitData["kanban_items"] {
-  const copy = [...items];
-  if (sort === "due-asc") {
-    copy.sort((a, b) => {
-      const aDue = a.due_date ? new Date(a.due_date).getTime() : Infinity;
-      const bDue = b.due_date ? new Date(b.due_date).getTime() : Infinity;
-      return aDue - bDue;
-    });
-  } else if (sort === "priority-desc") {
-    copy.sort((a, b) => b.priority - a.priority);
+/** Evaluate one node of the rule tree against a cockpit card. An empty group
+ *  is inert: it constrains nothing, and never turns an OR into "match all". */
+function groupMatches(
+  group: FilterGroup,
+  item: BoardItem,
+  assignedName: string | null
+): boolean {
+  const results: boolean[] = [];
+  for (const rule of group.rules) {
+    // A half-written rule (no value picked yet) constrains nothing instead of
+    // matching nothing, so applying an unfinished rule never empties the board.
+    if (rule.op !== "is empty" && !rule.value) continue;
+    results.push(ruleMatches(rule, item, assignedName));
   }
+  for (const child of group.groups) {
+    if (isEmptyGroup(child)) continue;
+    results.push(groupMatches(child, item, assignedName));
+  }
+  if (results.length === 0) return true;
+  return group.op === "or" ? results.some(Boolean) : results.every(Boolean);
+}
+
+function ordered(a: number, b: number): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function comparedText(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { sensitivity: "base" });
+}
+
+function dueTime(item: BoardItem): number {
+  if (!item.due_date) return Number.POSITIVE_INFINITY;
+  const time = new Date(item.due_date).getTime();
+  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+}
+
+function createdTime(item: BoardItem): number {
+  if (!item.created_at) return 0;
+  const time = new Date(item.created_at).getTime();
+  return Number.isNaN(time) ? 0 : time;
+}
+
+/** Multi-key sort: keys are tried in order, the first non-zero comparison
+ *  wins; a stable Array.sort keeps the endpoint's ordering for full ties.
+ *  With no keys the payload's own order (board order) shows untouched. */
+function sortBoardItems(
+  items: BoardItem[],
+  sorts: SortKey[],
+  nameOf: (item: BoardItem) => string | null
+): BoardItem[] {
+  if (sorts.length === 0) return items;
+  const copy = [...items];
+  copy.sort((a, b) => {
+    for (const key of sorts) {
+      let cmp = 0;
+      switch (key.field) {
+        case "due":
+          cmp = ordered(dueTime(a), dueTime(b));
+          break;
+        case "priority":
+          cmp = ordered(a.priority, b.priority);
+          break;
+        case "title":
+          cmp = comparedText(a.title, b.title);
+          break;
+        case "created":
+          cmp = ordered(createdTime(a), createdTime(b));
+          break;
+        case "status":
+          cmp = comparedText(a.column, b.column);
+          break;
+        case "assignee": {
+          const aName = nameOf(a);
+          const bName = nameOf(b);
+          cmp =
+            aName && bName
+              ? comparedText(aName, bName)
+              : ordered(aName ? 0 : 1, bName ? 0 : 1);
+          break;
+        }
+      }
+      if (cmp !== 0) return key.dir === "desc" ? -cmp : cmp;
+    }
+    return 0;
+  });
   return copy;
+}
+
+/* --- rule / sort editors ---------------------------------------------------
+   The popover edits a draft copy of TaskFilterState; Apply commits it. Every
+   group renders itself, so any group can hold rules, a nested group, or both —
+   the depth clamp is enforced when the tree is loaded, not by disabling rows. */
+type RuleGroupEditorProps = {
+  group: FilterGroup;
+  depth: number;
+  label: string;
+  patch: (fn: (group: FilterGroup) => FilterGroup) => void;
+  /** Only nested groups carry one: the root group cannot be deleted. */
+  remove?: () => void;
+};
+
+function RuleGroupEditor({ group, depth, label, patch, remove }: RuleGroupEditorProps) {
+  const editRule = (index: number, fn: (rule: FilterRule) => FilterRule) =>
+    patch((current) => {
+      const rules = [...current.rules];
+      rules[index] = fn(rules[index]);
+      return { ...current, rules };
+    });
+  const editChild = (index: number, fn: (child: FilterGroup) => FilterGroup) =>
+    patch((current) => {
+      const groups = [...current.groups];
+      groups[index] = fn(groups[index]);
+      return { ...current, groups };
+    });
+
+  return (
+    <div className={`ck-tb-group${depth > 1 ? " nested" : ""}`}>
+      <div className="ck-tb-group-head">
+        <span className="ck-tb-group-label">{label}</span>
+        <span className="ck-tb-op" role="group" aria-label={`${label}: combine items with`}>
+          <button
+            type="button"
+            className="ck-tb-opbtn"
+            aria-pressed={group.op === "and"}
+            title="Every item in this group must match"
+            onClick={() => patch((current) => ({ ...current, op: "and" }))}
+          >
+            and
+          </button>
+          <button
+            type="button"
+            className="ck-tb-opbtn"
+            aria-pressed={group.op === "or"}
+            title="Any item in this group may match"
+            onClick={() => patch((current) => ({ ...current, op: "or" }))}
+          >
+            or
+          </button>
+        </span>
+        {remove && (
+          <button
+            type="button"
+            className="ck-tb-group-remove"
+            aria-label={`Remove ${label}`}
+            onClick={remove}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+
+      {group.rules.map((rule, i) => (
+        <div key={`rule-${i}`} className="ck-tb-rule">
+          <select
+            className="ck-tb-select"
+            value={rule.field}
+            aria-label={`${label} rule ${i + 1}: attribute`}
+            onChange={(e) => {
+              const field = e.target.value as FilterField;
+              editRule(i, (current) => ({
+                field,
+                op: FIELD_OPS[field].includes(current.op)
+                  ? current.op
+                  : FIELD_OPS[field][0],
+                value: "",
+              }));
+            }}
+          >
+            {(Object.keys(FIELD_LABELS) as FilterField[]).map((field) => (
+              <option key={field} value={field}>
+                {FIELD_LABELS[field]}
+              </option>
+            ))}
+          </select>
+          <select
+            className="ck-tb-select"
+            value={rule.op}
+            aria-label={`${label} rule ${i + 1}: operator`}
+            onChange={(e) =>
+              editRule(i, (current) => ({ ...current, op: e.target.value as FilterOp }))
+            }
+          >
+            {FIELD_OPS[rule.field].map((op) => (
+              <option key={op} value={op}>
+                {OP_LABELS[op]}
+              </option>
+            ))}
+          </select>
+          {rule.op !== "is empty" && (
+            <div className="ck-tb-rule-value">
+              {rule.field === "column" && (
+                <select
+                  className="ck-tb-select"
+                  value={rule.value}
+                  aria-label={`${label} rule ${i + 1}: value`}
+                  onChange={(e) => editRule(i, (current) => ({ ...current, value: e.target.value }))}
+                >
+                  <option value="">—</option>
+                  {CARD_COLUMNS.map((column) => (
+                    <option key={column} value={column}>
+                      {column}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {rule.field === "priority" && (
+                <select
+                  className="ck-tb-select"
+                  value={rule.value}
+                  aria-label={`${label} rule ${i + 1}: value`}
+                  onChange={(e) => editRule(i, (current) => ({ ...current, value: e.target.value }))}
+                >
+                  <option value="">—</option>
+                  <option value="1">P1 low</option>
+                  <option value="2">P2 medium</option>
+                  <option value="3">P3 high</option>
+                </select>
+              )}
+              {(rule.field === "due" || rule.field === "assignee") && (
+                <input
+                  className="ck-tb-input"
+                  type={rule.field === "due" ? "date" : "text"}
+                  placeholder={rule.field === "assignee" ? "Agent name" : undefined}
+                  value={rule.value}
+                  aria-label={`${label} rule ${i + 1}: value`}
+                  onChange={(e) => editRule(i, (current) => ({ ...current, value: e.target.value }))}
+                />
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            className="ck-tb-rule-remove"
+            aria-label={`Remove ${label} rule ${i + 1}`}
+            onClick={() =>
+              patch((current) => ({
+                ...current,
+                rules: current.rules.filter((_, j) => j !== i),
+              }))
+            }
+          >
+            Remove
+          </button>
+        </div>
+      ))}
+
+      {group.groups.map((child, i) => (
+        <RuleGroupEditor
+          key={`group-${i}`}
+          group={child}
+          depth={depth + 1}
+          label={`Group ${i + 1}`}
+          patch={(fn) => editChild(i, fn)}
+          remove={() =>
+            patch((current) => ({
+              ...current,
+              groups: current.groups.filter((_, j) => j !== i),
+            }))
+          }
+        />
+      ))}
+
+      <div className="ck-tb-group-actions">
+        <button
+          type="button"
+          className="ck-tb-add"
+          onClick={() =>
+            patch((current) => ({
+              ...current,
+              rules: [...current.rules, { field: "column", op: "is", value: "" }],
+            }))
+          }
+        >
+          + Rule
+        </button>
+        {depth < MAX_GROUP_DEPTH && (
+          <button
+            type="button"
+            className="ck-tb-add"
+            title={`Nesting stops at ${MAX_GROUP_DEPTH} levels`}
+            onClick={() =>
+              patch((current) => ({
+                ...current,
+                groups: [...current.groups, emptyGroup("and")],
+              }))
+            }
+          >
+            + Group
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Ordered sort keys: applied top to bottom, each asc/desc on its own field. */
+function SortEditor({
+  sorts,
+  onChange,
+}: {
+  sorts: SortKey[];
+  onChange: (sorts: SortKey[]) => void;
+}) {
+  const fields = Object.keys(SORT_FIELD_LABELS) as SortField[];
+  const move = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= sorts.length) return;
+    const next = [...sorts];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onChange(next);
+  };
+  const replace = (index: number, key: SortKey) => {
+    const next = [...sorts];
+    next[index] = key;
+    onChange(next);
+  };
+
+  return (
+    <div className="ck-tb-sorts">
+      {sorts.length === 0 && <p className="ck-tb-hint">No keys, board order.</p>}
+      {sorts.map((key, i) => (
+        <div key={`sort-${i}`} className="ck-tb-sort">
+          <select
+            className="ck-tb-select"
+            value={key.field}
+            aria-label={`Sort key ${i + 1}: attribute`}
+            onChange={(e) => replace(i, { ...key, field: e.target.value as SortField })}
+          >
+            {fields.map((field) => (
+              <option key={field} value={field}>
+                {SORT_FIELD_LABELS[field]}
+              </option>
+            ))}
+          </select>
+          <select
+            className="ck-tb-select ck-tb-dir"
+            value={key.dir}
+            aria-label={`Sort key ${i + 1}: direction`}
+            onChange={(e) => replace(i, { ...key, dir: e.target.value as SortDir })}
+          >
+            <option value="asc">Asc</option>
+            <option value="desc">Desc</option>
+          </select>
+          <span className="ck-tb-sort-tools">
+            <button
+              type="button"
+              className="ck-tb-icon"
+              aria-label={`Move sort key ${i + 1} up`}
+              title="Move up"
+              disabled={i === 0}
+              onClick={() => move(i, -1)}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M6 15l6-6 6 6"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="ck-tb-icon"
+              aria-label={`Move sort key ${i + 1} down`}
+              title="Move down"
+              disabled={i === sorts.length - 1}
+              onClick={() => move(i, 1)}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M6 9l6 6 6-6"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="ck-tb-icon"
+              aria-label={`Remove sort key ${i + 1}`}
+              title="Remove"
+              onClick={() => onChange(sorts.filter((_, j) => j !== i))}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M6 6l12 12M18 6L6 18"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </span>
+        </div>
+      ))}
+      {sorts.length < MAX_SORT_KEYS && (
+        <button
+          type="button"
+          className="ck-tb-add"
+          onClick={() =>
+            onChange([
+              ...sorts,
+              { field: fields.find((field) => !sorts.some((s) => s.field === field)) ?? "due", dir: "asc" },
+            ])
+          }
+        >
+          + Sort key
+        </button>
+      )}
+    </div>
+  );
+}
+
+function saveCockpitRules(state: TaskFilterState): void {
+  void api(PREFS_PATH, {
+    method: "PATCH",
+    body: JSON.stringify({ [COCKPIT_PREFS_KEY]: state }),
+  }).catch(() => {
+    /* Best-effort: the next Apply retries, and the rules still filter locally. */
+  });
 }
 
 export function CockpitPage() {
@@ -1393,9 +2105,15 @@ export function CockpitPage() {
   const tbFilterRef = useRef<HTMLButtonElement | null>(null);
   // Notion-style centre peek for a task row (shared CardPeek component)
   const [peekTaskId, setPeekTaskId] = useState<string | null>(null);
-  // persisted client-side filter/sort for the task board widget
+  // account-scoped filter/sort for the task board widget (server prefs first,
+  // legacy localStorage as the migration seed — see the prefs effect below)
   const [tbFilter, setTbFilter] = useState<TaskFilterState>(() => loadTaskFilter());
   const [tbDraft, setTbDraft] = useState<TaskFilterState>(() => loadTaskFilter());
+  /** True once the user applies a change: their state then wins over whatever
+   *  prefs GET returns, because its own PATCH is already queued. */
+  const editedRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const pendingPrefsRef = useRef<TaskFilterState | null>(null);
   const inflight = useRef(false);
   const boardRef = useRef<HTMLDivElement | null>(null);
 
@@ -1485,6 +2203,69 @@ export function CockpitPage() {
     void loadMemos();
   }, [loadMemos]);
 
+  /* Account-scoped rules: read the prefs bag once on mount. cockpitRules from
+     the server is the source of truth from then on; localStorage is only read
+     here, and only to seed prefs once for rules saved before prefs existed. */
+  useEffect(() => {
+    let cancelled = false;
+    api<{ prefs: Record<string, unknown> }>(PREFS_PATH)
+      .then((res) => {
+        if (cancelled) return;
+        const fromServer = normalizeTaskFilter(res.prefs?.[COCKPIT_PREFS_KEY]);
+        if (fromServer) {
+          try {
+            // Server copy is live now: retire the device-local one for good.
+            localStorage.removeItem(TASK_FILTER_KEY);
+          } catch {
+            /* storage may be blocked; the key is simply never read again */
+          }
+          if (editedRef.current) return; // this session's own edit is queued
+          setTbFilter(fromServer);
+          setTbDraft(fromServer);
+          return;
+        }
+        if (editedRef.current) return;
+        const seeded = loadTaskFilter();
+        if (seeded.root.rules.length > 0 || seeded.sorts.length > 0) {
+          setTbFilter(seeded);
+          setTbDraft(seeded);
+          api(PREFS_PATH, {
+            method: "PATCH",
+            body: JSON.stringify({ [COCKPIT_PREFS_KEY]: seeded }),
+          })
+            .then(() => {
+              try {
+                localStorage.removeItem(TASK_FILTER_KEY);
+              } catch {
+                /* seeded server-side: the key is dead either way */
+              }
+            })
+            .catch(() => {
+              /* keep localStorage until a save succeeds — the rules live on */
+            });
+        }
+      })
+      .catch(() => {
+        /* prefs unreachable: the local rules still filter for this session */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /* Never drop an Apply that is still inside its debounce window. */
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        const next = pendingPrefsRef.current;
+        saveTimerRef.current = null;
+        pendingPrefsRef.current = null;
+        if (next) saveCockpitRules(next);
+      }
+    };
+  }, []);
+
   /* Highlight-on-entry: the widget row click hands the memo id over here; the
    * card rests under a frost-cyan halo for 3s, then it fades. */
   useEffect(() => {
@@ -1520,7 +2301,7 @@ export function CockpitPage() {
     setSelectMode(false);
   }
 
-  const items = data?.kanban_items ?? [];
+  const items: BoardItem[] = data?.kanban_items ?? [];
   const upcoming = (data?.upcoming_events ?? []).filter((event) => event.kind !== "reminder");
   const agentById = useRef<Map<string, { name: string }>>(new Map());
 
@@ -1547,30 +2328,35 @@ export function CockpitPage() {
   const eventGroups = groupByDay(upcoming, now);
   const pending = data?.pending_tasks ?? 0;
 
-  /* task board widget: AND-combined client filtering over already-fetched cards.
+  /* task board widget: rule-tree client filtering over already-fetched cards.
      Assignment resolves the 'assignedTo' value ("user" → "Me", agent id → name
      via /api/user/agents), falling back to the legacy assignee id the cockpit
      endpoint still ships. Same resolvedName() pattern as KanbanPage. */
-  const itemName = (item: CockpitData["kanban_items"][number]): string | null => {
+  const itemName = (item: BoardItem): string | null => {
     const value = item.assigned_to ?? (item.assignee_agent_id || null);
     if (!value) return null;
     if (value === "user") return "Me";
     return agentById.current.get(value)?.name ?? value;
   };
   const boardItems = sortBoardItems(
-    items.filter((item) =>
-      tbFilter.rules.every((rule) => ruleMatches(rule, item, itemName(item)))
-    ),
-    tbFilter.sort
+    items.filter((item) => groupMatches(tbFilter.root, item, itemName(item))),
+    tbFilter.sorts,
+    itemName
   );
+  const filterSummary = filterStateLabel(tbFilter);
 
+  /** Commit draft -> live rules, then debounce one PATCH of the whole state. */
   function applyTaskFilter(state: TaskFilterState) {
+    editedRef.current = true;
     setTbFilter(state);
-    try {
-      localStorage.setItem(TASK_FILTER_KEY, JSON.stringify(state));
-    } catch {
-      /* storage may be unavailable; the page still filters for this session */
-    }
+    pendingPrefsRef.current = state;
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      const next = pendingPrefsRef.current;
+      pendingPrefsRef.current = null;
+      if (next) saveCockpitRules(next);
+    }, PREFS_SAVE_MS);
   }
 
   function openFilterPopover() {
@@ -1787,7 +2573,7 @@ export function CockpitPage() {
                           className="ck-memo-line"
                           role="button"
                           tabIndex={0}
-                          title={`Open this note — ${memo.title || "Untitled"}`}
+                          title={`Open this note: ${memo.title || "Untitled"}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             openMemoBoard(memo.id);
@@ -1847,12 +2633,9 @@ export function CockpitPage() {
                   <div className="ck-panel-head">
                     <span className="ck-filter-chip-head">
                       <h2 id="taskboard-title">Task board</h2>
-                      {tbFilter.rules.length > 0 && (
-                        <span
-                          className="ck-filter-chip"
-                          title={filterStateLabel(tbFilter)}
-                        >
-                          {filterStateLabel(tbFilter)}
+                      {filterSummary && (
+                        <span className="ck-filter-chip" title={filterSummary}>
+                          {filterSummary}
                         </span>
                       )}
                     </span>
@@ -1897,171 +2680,27 @@ export function CockpitPage() {
                         top: tbPopPos.top,
                         left: tbPopPos.left,
                         right: "auto",
-                        width: "min(300px, calc(100vw - 20px))",
+                        width: "min(340px, calc(100vw - 20px))",
                       }}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <p className="ck-tb-pop-title">Rules · AND</p>
-                      {tbDraft.rules.map((rule, i) => (
-                        <div key={i} className="ck-tb-rule">
-                          <select
-                            className="ck-tb-select"
-                            value={rule.field}
-                            aria-label={`Rule ${i + 1}: attribute`}
-                            onChange={(e) => {
-                              const field = e.target.value as FilterField;
-                              setTbDraft((prev) => {
-                                const rules = [...prev.rules];
-                                rules[i] = {
-                                  field,
-                                  op: FIELD_OPS[field].includes(rule.op)
-                                    ? rule.op
-                                    : FIELD_OPS[field][0],
-                                  value: "",
-                                };
-                                return { ...prev, rules };
-                              });
-                            }}
-                          >
-                            {(Object.keys(FIELD_LABELS) as FilterField[]).map((field) => (
-                              <option key={field} value={field}>
-                                {FIELD_LABELS[field]}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            className="ck-tb-select"
-                            value={rule.op}
-                            aria-label={`Rule ${i + 1}: operator`}
-                            onChange={(e) => {
-                              const op = e.target.value as FilterOp;
-                              setTbDraft((prev) => {
-                                const rules = [...prev.rules];
-                                rules[i] = { ...rules[i], op };
-                                return { ...prev, rules };
-                              });
-                            }}
-                          >
-                            {FIELD_OPS[rule.field].map((op) => (
-                              <option key={op} value={op}>
-                                {OP_LABELS[op]}
-                              </option>
-                            ))}
-                          </select>
-                          {rule.op !== "is empty" && (
-                            <div className="ck-tb-rule-value">
-                              {rule.field === "column" && (
-                                <select
-                                  className="ck-tb-select"
-                                  value={rule.value}
-                                  aria-label={`Rule ${i + 1}: value`}
-                                  onChange={(e) => {
-                                    const value = e.target.value;
-                                    setTbDraft((prev) => {
-                                      const rules = [...prev.rules];
-                                      rules[i] = { ...rules[i], value };
-                                      return { ...prev, rules };
-                                    });
-                                  }}
-                                >
-                                  <option value="">—</option>
-                                  {CARD_COLUMNS.map((column) => (
-                                    <option key={column} value={column}>
-                                      {column}
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                              {rule.field === "priority" && (
-                                <select
-                                  className="ck-tb-select"
-                                  aria-label={`Rule ${i + 1}: value`}
-                                  value={rule.value}
-                                  onChange={(e) => {
-                                    const value = e.target.value;
-                                    setTbDraft((prev) => {
-                                      const rules = [...prev.rules];
-                                      rules[i] = { ...rules[i], value };
-                                      return { ...prev, rules };
-                                    });
-                                  }}
-                                >
-                                  <option value="">—</option>
-                                  <option value="1">P1 low</option>
-                                  <option value="2">P2 medium</option>
-                                  <option value="3">P3 high</option>
-                                </select>
-                              )}
-                              {(rule.field === "due" || rule.field === "assignee" ) && (
-                                <input
-                                  className="ck-tb-input"
-                                  type={rule.field === "due" ? "date" : "text"}
-                                  placeholder={
-                                    rule.field === "assignee" ? "Agent name" : undefined
-                                  }
-                                  value={rule.value}
-                                  aria-label={`Rule ${i + 1}: value`}
-                                  onChange={(e) => {
-                                    const value = e.target.value;
-                                    setTbDraft((prev) => {
-                                      const rules = [...prev.rules];
-                                      rules[i] = { ...rules[i], value };
-                                      return { ...prev, rules };
-                                    });
-                                  }}
-                                />
-                              )}
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            className="ck-tb-rule-remove"
-                            aria-label={`Remove rule ${i + 1}`}
-                            onClick={() =>
-                              setTbDraft((prev) => ({
-                                ...prev,
-                                rules: prev.rules.filter((_, j) => j !== i),
-                              }))
-                            }
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        className="ck-tb-add"
-                        onClick={() =>
-                          setTbDraft((prev) => ({
-                            ...prev,
-                            rules: [...prev.rules, { field: "column", op: "is", value: "" }],
-                          }))
-                        }
-                      >
-                        + Rule
-                      </button>
+                      <p className="ck-tb-pop-title">Filter rules · nested groups</p>
+                      <RuleGroupEditor
+                        group={tbDraft.root}
+                        depth={1}
+                        label="Rules"
+                        patch={(fn) => setTbDraft((prev) => ({ ...prev, root: fn(prev.root) }))}
+                      />
+                      <p className="ck-tb-pop-title">Sort keys · applied in order</p>
+                      <SortEditor
+                        sorts={tbDraft.sorts}
+                        onChange={(sorts) => setTbDraft((prev) => ({ ...prev, sorts }))}
+                      />
                       <div className="ck-tb-pop-foot">
-                        <select
-                          className="ck-tb-select"
-                          value={tbDraft.sort}
-                          aria-label="Sort"
-                          onChange={(e) =>
-                            setTbDraft((prev) => ({
-                              ...prev,
-                              sort: e.target.value as TaskSort,
-                            }))
-                          }
-                        >
-                          {(Object.keys(SORT_LABELS) as TaskSort[]).map((sort) => (
-                            <option key={sort} value={sort}>
-                              {SORT_LABELS[sort]}
-                            </option>
-                          ))}
-                        </select>
                         <button
                           type="button"
                           className="ck-tb-clear"
-                          onClick={() => setTbDraft((prev) => ({ ...prev, rules: [] }))}
+                          onClick={() => setTbDraft({ root: emptyGroup("and"), sorts: [] })}
                         >
                           Clear
                         </button>

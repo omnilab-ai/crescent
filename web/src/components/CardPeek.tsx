@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type {
   Agent,
   Card,
@@ -97,10 +97,6 @@ const REPEAT_WORD: Record<string, string> = {
   "monthly-weekday": "month",
   yearly: "year",
 };
-const WEEKDAY_OPTIONS: SelectSheetOption[] = WEEKDAY.map((label, i) => ({
-  id: String(i),
-  label,
-}));
 const COLUMN_OPTIONS: SelectSheetOption[] = (Object.keys(COLUMN_LABELS) as CardColumn[]).map(
   (id) => ({ id, label: COLUMN_LABELS[id] })
 );
@@ -210,6 +206,86 @@ function initialsOf(name: string | null | undefined, fallback: string): string {
   const letters = parts.map((p) => p[0] ?? "").join("");
   return (letters || fallback).toUpperCase();
 }
+
+/* ---------------------------------------------------------------------------
+   Hand-typed dates + the tag-colour vocabulary.
+   ------------------------------------------------------------------------- */
+
+/** Hint shown under the due / repeat-until field when the text won't parse. */
+const DATE_HINT = "Not a date, try 2026-10-30";
+const MONTH_INPUTS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const WEEKDAY_SHORT = ["S", "M", "T", "W", "T", "F", "S"];
+
+/** 0-based month for a typed month name ("Oct", "october"), else null. */
+function monthIndexOf(name: string): number | null {
+  const key = name.slice(0, 3).toLowerCase();
+  const idx = MONTH_INPUTS.indexOf(key);
+  return idx >= 0 ? idx : null;
+}
+
+/** UTC-midnight ISO for a (y, m, d) triple, null when the day doesn't exist. */
+function dayIso(y: number, m: number, d: number): string | null {
+  if (!Number.isInteger(y) || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  return dt.toISOString();
+}
+
+/**
+ * Parse what the user typed into the due field. Accepts ISO (2026-10-30, with
+ * or without a time), day-first numeric (30.10.2026 / 30/10/2026 — the local
+ * convention, so ambiguous input reads day-first) and month-name forms
+ * ("30 Oct", "Oct 30, 2026"). Returns the same UTC-midnight ISO the calendar
+ * sheet commits, or null when unparseable — the caller then keeps the typed
+ * text on screen, shows an inline hint, and leaves the card's date untouched.
+ */
+function parseDayInput(raw: string): string | null {
+  const v = raw.trim();
+  if (!v) return null;
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/.exec(v);
+  if (iso) return dayIso(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const numeric = /^(\d{1,2})[./](\d{1,2})[./](\d{4})$/.exec(v);
+  if (numeric) return dayIso(Number(numeric[3]), Number(numeric[2]), Number(numeric[1]));
+  const year = new Date().getFullYear();
+  const dayFirst = /^(\d{1,2})\s+([A-Za-z]{3,})\.?(?:\s+(\d{4}))?$/.exec(v);
+  if (dayFirst) {
+    const month = monthIndexOf(dayFirst[2]);
+    if (month !== null) return dayIso(Number(dayFirst[3] ?? year), month + 1, Number(dayFirst[1]));
+  }
+  const monthFirst = /^([A-Za-z]{3,})\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?$/.exec(v);
+  if (monthFirst) {
+    const month = monthIndexOf(monthFirst[1]);
+    if (month !== null) return dayIso(Number(monthFirst[3] ?? year), month + 1, Number(monthFirst[2]));
+  }
+  return null;
+}
+
+/* Tag colour tones: names are what prefs.tagColors stores, the colours are
+   existing tokens — no literal hex is ever written for a tag. */
+const TAG_TONES = ["ice", "teal", "amber", "rose"] as const;
+type TagTone = (typeof TAG_TONES)[number];
+const TONE_LABELS: Record<TagTone, string> = { ice: "Ice", teal: "Teal", amber: "Amber", rose: "Rose" };
+
+/** Unknown or unset tones fall back to "default" = today's ice look. */
+function toneClassOf(tagColors: Record<string, string>, tag: string): string {
+  const tone = tagColors[tag];
+  return tone && (TAG_TONES as readonly string[]).includes(tone) ? tone : "default";
+}
+
+/** Multi-select toggle used by the tag and blocker rows. */
+function toggleIn(list: string[], id: string): string[] {
+  return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+}
+
+/** Placement for the portalled chip dropdown, measured from its trigger. */
+type SheetPos = {
+  left: number;
+  width: number;
+  up: boolean;
+  top: number;
+  bottom: number;
+  maxH: number;
+};
 
 export type CardPeekProps = {
   cardId: string;
@@ -766,9 +842,7 @@ const PEEK_CSS = `
   color-scheme: light;
   cursor: pointer;
 }
-.pk-dv-in::-webkit-calendar-picker-indicator { opacity: 0.35; width: 11px; height: 11px; filter: grayscale(1); cursor: pointer; }
-.pk-dv:hover .pk-dv-in::-webkit-calendar-picker-indicator { opacity: 0.8; }
-.pk-dv:focus-within .pk-dv-in::-webkit-calendar-picker-indicator { opacity: 0.9; }
+.pk-dv-in::placeholder { color: var(--pk-ink-4); font-family: var(--pk-mono); font-size: 9.5px; letter-spacing: 0.08em; text-transform: none; }
 .pk-dv-hit {
   appearance: none;
   display: inline-flex;
@@ -935,32 +1009,9 @@ const PEEK_CSS = `
   color: var(--pk-ink-4);
 }
 
-/* ---------------- relations block (tags / blockers / repeat) ---------------- */
-.pk-rel {
-  display: grid;
-  gap: 12px;
-  margin: 0 0 4px;
-  padding: 12px 13px;
-  border: 1px solid var(--pk-hair-2);
-  border-radius: 8px;
-  background: linear-gradient(180deg, rgba(247, 250, 253, 0.9), rgba(255, 255, 255, 0.7));
-}
-.pk-rel-row { display: grid; gap: 6px; min-width: 0; }
-.pk-rel-k {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-family: var(--pk-mono);
-  font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--pk-ink-4);
-}
-.pk-rel-k::before { content: ""; width: 10px; height: 1px; background: var(--pk-hair-3); flex: none; align-self: center; }
-.pk-rel-k .mut { margin-left: auto; font-weight: 400; letter-spacing: 0.06em; text-transform: none; }
-.pk-rel-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.pk-rel .ss-root.ss-auto { min-width: 132px; }
+/* The relations fields (tags / blocked by / repeat) moved out of the body and
+   into the header chip row (.pk-chipbtn below) — the old .pk-rel block style
+   went with them. */
 
 .pk-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .pk-tag {
@@ -981,8 +1032,6 @@ const PEEK_CSS = `
 }
 .pk-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pk-tag i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }
-.pk-tag.blocker { border-color: rgba(225, 29, 72, 0.3); background: rgba(225, 29, 72, 0.07); color: #9f1239; }
-.pk-tag.blocker.ok { border-color: var(--pk-hair-3); background: var(--pk-panel-3); color: var(--pk-ink-4); }
 .pk-tag.mine { border-color: rgba(20, 184, 166, 0.3); background: rgba(20, 184, 166, 0.09); color: #0f766e; }
 
 .pk-num {
@@ -1051,6 +1100,349 @@ const PEEK_CSS = `
 }
 .pk-linkform .ss-root { flex: 1 1 180px; }
 
+/* ------------- header chip row: tags · blocked by · repeat -------------
+   Editable chips that sit with .pk-chip (status / priority / due): same
+   hairline, same height, same gap — they just carry a caret and a pointer. */
+.pk-chipbtn {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 23px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.pk-chipbtn:hover {
+  color: var(--frost-ice-deep);
+  border-color: color-mix(in srgb, var(--frost-ice) 45%, transparent);
+  background: var(--frost-ice-wash);
+}
+.pk-chipbtn:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
+.pk-chip-lab { color: var(--pk-ink-4); flex: none; }
+.pk-chip-txt { color: var(--pk-ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-chip-txt.mut { color: var(--pk-ink-4); font-weight: 400; letter-spacing: 0.06em; text-transform: none; }
+.pk-chip-more { color: var(--pk-ink-4); flex: none; }
+.pk-chip-chev { width: 8px; height: 8px; flex: none; stroke: currentColor; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; }
+
+/* per-tag colour: tone classes read existing tokens only */
+.pk-tname { flex: none; min-width: 0; max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-tdot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; flex: none; }
+.pk-tdot.t-ice, .pk-tdot.t-default { background: var(--frost-ice); }
+.pk-tdot.t-teal { background: var(--frost-teal); }
+.pk-tdot.t-amber { background: var(--frost-amber); }
+.pk-tdot.t-rose { background: var(--frost-rose); }
+.pk-tdot.t-default { background: var(--frost-ice-wash); box-shadow: inset 0 0 0 1px var(--frost-ice); }
+.pk-tname.t-ice, .pk-tname.t-default { color: var(--frost-ice-deep); }
+.pk-tname.t-teal { color: color-mix(in srgb, var(--frost-teal) 55%, var(--frost-ink)); }
+.pk-tname.t-amber { color: color-mix(in srgb, var(--frost-amber) 52%, var(--frost-ink)); }
+.pk-tname.t-rose { color: color-mix(in srgb, var(--frost-rose) 55%, var(--frost-ink)); }
+
+/* inline validation under the due / repeat-until field */
+.pk-dv-err {
+  margin: 5px 0 0;
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  line-height: 1.5;
+  color: var(--frost-rose);
+}
+
+/* ------------- portalled chip dropdown (tags / blockers / repeat) ------------- */
+.pk-chipsheet {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--frost-panel-flat) 94%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid var(--frost-hair);
+  border-radius: var(--frost-radius-sm);
+  box-shadow: var(--frost-shadow-lift);
+  color: var(--pk-ink);
+  font-family: var(--pk-sans);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.pk-chipsheet * { box-sizing: border-box; }
+.pk-tsearch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--frost-hair);
+  background: color-mix(in srgb, var(--frost-panel-flat) 72%, transparent);
+}
+.pk-tsearch svg { width: 13px; height: 13px; flex: none; stroke: var(--pk-ink-4); fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pk-tsearch input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-family: var(--pk-sans);
+  font-size: 12.5px;
+  color: var(--pk-ink);
+}
+.pk-tsearch input::placeholder {
+  font-family: var(--pk-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-sheetlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.pk-trow {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  font-family: var(--pk-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pk-ink-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.pk-trow:hover {
+  background: var(--frost-ice-wash);
+  border-color: color-mix(in srgb, var(--frost-ice) 32%, transparent);
+  color: var(--frost-ice-deep);
+}
+.pk-trow.on { color: var(--pk-ink); }
+.pk-trow-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-trow-meta { flex: none; font-size: 8.5px; letter-spacing: 0.14em; color: var(--pk-ink-4); }
+.pk-tcheck { flex: none; width: 11px; height: 11px; stroke: var(--frost-ice-deep); fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pk-trow.create {
+  color: var(--frost-ice-deep);
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--frost-ice) 38%, transparent);
+  background: color-mix(in srgb, var(--frost-ice) 6%, transparent);
+}
+.pk-tswatch {
+  appearance: none;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--frost-ink) 16%, transparent);
+  cursor: pointer;
+}
+.pk-tswatch.t-ice { background: var(--frost-ice); }
+.pk-tswatch.t-teal { background: var(--frost-teal); }
+.pk-tswatch.t-amber { background: var(--frost-amber); }
+.pk-tswatch.t-rose { background: var(--frost-rose); }
+.pk-tswatch.t-default { background: var(--frost-ice-wash); box-shadow: inset 0 0 0 1px var(--frost-ice); }
+.pk-ttrash {
+  appearance: none;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pk-ink-4);
+  cursor: pointer;
+}
+.pk-ttrash svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pk-ttrash:hover { color: var(--frost-rose); background: var(--frost-rose-wash); }
+.pk-tswatch:focus-visible, .pk-ttrash:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.pk-tempty {
+  margin: 0;
+  padding: 12px 8px;
+  font-family: var(--pk-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+  text-align: center;
+}
+
+/* per-tag colour palette — tones are token names, never literals */
+.pk-palette { display: grid; gap: 9px; padding: 11px 10px; }
+.pk-plegend {
+  margin: 0;
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-prow { display: flex; flex-wrap: wrap; gap: 6px; }
+.pk-pswatch {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 4px 11px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 6px;
+  background: var(--frost-panel-flat);
+  font-family: var(--pk-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--pk-ink-3);
+  cursor: pointer;
+}
+.pk-pswatch i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.pk-pswatch:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.pk-pswatch.on {
+  border-color: color-mix(in srgb, var(--frost-ice) 55%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--frost-ice) 22%, transparent);
+  color: var(--pk-ink);
+}
+.pk-pswatch:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+
+/* confirm-before-delete inside the tag sheet */
+.pk-tconfirm { display: grid; gap: 9px; padding: 11px 10px; }
+.pk-tconfirm p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--pk-ink-2); }
+.pk-tconfirm p b {
+  font-family: var(--pk-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--frost-rose);
+}
+.pk-tconfirm-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.pk-tbtn {
+  appearance: none;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 6px;
+  background: var(--frost-panel-flat);
+  font-family: var(--pk-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--pk-ink-3);
+  cursor: pointer;
+}
+.pk-tbtn.ghost { background: transparent; }
+.pk-tbtn:hover { border-color: color-mix(in srgb, var(--frost-ice) 45%, transparent); color: var(--frost-ice-deep); }
+.pk-tbtn.danger {
+  border-color: color-mix(in srgb, var(--frost-rose) 45%, transparent);
+  background: var(--frost-rose-wash);
+  color: color-mix(in srgb, var(--frost-rose) 72%, var(--frost-ink));
+}
+.pk-tbtn.danger:hover { border-color: var(--frost-rose); background: color-mix(in srgb, var(--frost-rose) 16%, transparent); }
+.pk-tbtn:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+
+/* inline result line: how many cards a tag delete touched, or why it failed */
+.pk-tnotice {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 5px;
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1.55;
+}
+.pk-tnotice.ok {
+  border: 1px solid color-mix(in srgb, var(--frost-teal) 40%, transparent);
+  background: var(--frost-teal-wash);
+  color: color-mix(in srgb, var(--frost-teal) 55%, var(--frost-ink));
+}
+.pk-tnotice.err {
+  border: 1px solid color-mix(in srgb, var(--frost-rose) 40%, transparent);
+  background: var(--frost-rose-wash);
+  color: color-mix(in srgb, var(--frost-rose) 65%, var(--frost-ink));
+}
+.pk-sheetfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--frost-hair);
+  background: color-mix(in srgb, var(--frost-panel-flat) 66%, transparent);
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+
+/* repeat extras (weekday · every · until) live under the rule list */
+.pk-xt {
+  display: grid;
+  gap: 8px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--frost-hair);
+  background: var(--frost-ice-wash);
+}
+.pk-xrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pk-xk {
+  font-family: var(--pk-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--pk-ink-4);
+}
+.pk-wds { display: flex; gap: 4px; flex-wrap: wrap; }
+.pk-wd {
+  appearance: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--frost-hair);
+  border-radius: 6px;
+  background: var(--frost-panel-flat);
+  font-family: var(--pk-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--pk-ink-3);
+  cursor: pointer;
+}
+.pk-wd:hover { border-color: color-mix(in srgb, var(--frost-ice) 45%, transparent); color: var(--frost-ice-deep); }
+.pk-wd.on {
+  border-color: color-mix(in srgb, var(--frost-ice) 60%, transparent);
+  background: var(--frost-ice-wash);
+  color: var(--frost-ice-deep);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--frost-ice) 18%, transparent);
+}
+.pk-wd:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.pk-xt .pk-num { background: var(--frost-panel-flat); }
+.pk-xt .pk-dv-err { margin: 0; }
+
 @media (max-width: 760px) {
   .pk-overlay { padding: 0; align-items: stretch; }
   .pk-pane { width: 100%; max-height: 100dvh; height: 100%; border-radius: 0; border-left: none; border-right: none; overflow-y: auto; }
@@ -1077,6 +1469,21 @@ const PEEK_CSS = `
   .pk-footnote { padding: 2px 16px 8px; }
   .pk-meta { margin-top: 14px; }
   .pk-reply-btn { opacity: 0.7; }
+
+  /* Touch: the editable header chips keep the row's shared 23px height but
+     carry a 41px hit area (invisible). Two 9px insets need more than 18px of
+     clearance, so the row gap is 20px: without it the wrapped Tags chip and
+     the Repeat chip under it shared a 6px band and stole each other's taps. */
+  .pk-chipbtn::after { content: ""; position: absolute; left: 0; right: 0; top: -9px; bottom: -9px; }
+  .pk-strip { gap: 20px 12px; }
+  .pk-dv-hit, .pk-dv-in { min-height: 40px; }
+  /* dropdown rows and actions clear the 40px touch minimum too */
+  .pk-trow { min-height: 44px; }
+  .pk-ttrash { width: 40px; height: 40px; }
+  .pk-tswatch { width: 18px; height: 18px; }
+  .pk-pswatch, .pk-tbtn { min-height: 44px; }
+  .pk-wd { width: 40px; height: 40px; }
+  .pk-xt .pk-num input { min-height: 40px; }
 }
 @media (hover: none) {
   .pk-reply-btn { opacity: 0.7; }
@@ -1102,6 +1509,26 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   const [linkPageId, setLinkPageId] = useState("");
   const [armedLinkId, setArmedLinkId] = useState<string | null>(null);
   const [armedDelete, setArmedDelete] = useState(false);
+  /* due-date text editor: draft + inline validation (typing must survive
+     blur / Enter instead of being silently dropped like the old date input) */
+  const [dueDraft, setDueDraft] = useState("");
+  const [dueError, setDueError] = useState<string | null>(null);
+  /* header chip dropdown (tags · blocked by · repeat), portalled to body */
+  const [chipSheet, setChipSheet] = useState<"tags" | "blockers" | "repeat" | null>(null);
+  const [chipPos, setChipPos] = useState<SheetPos | null>(null);
+  const [chipQuery, setChipQuery] = useState("");
+  /* per-tag colours, persisted through PATCH /api/user/prefs {tagColors} */
+  const [tagColors, setTagColors] = useState<Record<string, string>>({});
+  const [prefsMissing, setPrefsMissing] = useState(false);
+  /* tag tone palette + confirm-before-delete, both inside the tag sheet */
+  const [paletteFor, setPaletteFor] = useState<string | null>(null);
+  const [confirmTag, setConfirmTag] = useState<string | null>(null);
+  const [tagNotice, setTagNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  /* repeat-until now takes typed text too */
+  const [untilDraft, setUntilDraft] = useState<string | null>(null);
+  const [untilError, setUntilError] = useState<string | null>(null);
+  const chipTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const chipSheetRef = useRef<HTMLDivElement | null>(null);
   const [dialEdit, setDialEdit] = useState<"due" | "remind" | null>(null);
   const [commentText, setCommentText] = useState("");
   const [replyTo, setReplyTo] = useState<{ id: string; author: string } | null>(null);
@@ -1160,12 +1587,113 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     };
   }, [cardId]);
 
+  /* a freshly opened card starts from a clean editor */
+  useEffect(() => {
+    setChipSheet(null);
+    setChipPos(null);
+    setPaletteFor(null);
+    setConfirmTag(null);
+    setTagNotice(null);
+    setDueDraft("");
+    setDueError(null);
+    setUntilDraft(null);
+    setUntilError(null);
+    setChipQuery("");
+  }, [cardId]);
+
+  /* per-tag colours live in user prefs; when the endpoint is absent the
+     picker still works locally and every tag renders its default look */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let alive = true;
+    (async () => {
+      try {
+        const res = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs");
+        const colors = res?.prefs?.tagColors;
+        if (alive && colors && typeof colors === "object" && !Array.isArray(colors)) {
+          setTagColors(colors as Record<string, string>);
+        }
+      } catch {
+        if (alive) setPrefsMissing(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /* measure the chip dropdown against its trigger — flipped upward when the
+     region below is short (same idea as SelectSheet's auto placement) */
+  useLayoutEffect(() => {
+    if (!chipSheet) {
+      setChipPos(null);
+      return;
+    }
+    const measure = () => {
+      const el = chipTriggerRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const width = Math.min(336, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+      const below = window.innerHeight - r.bottom - 8;
+      const above = r.top - 8;
+      const up = below < 240 && above > below;
+      const maxH = Math.max(220, Math.min(440, (up ? above : below) - 8));
+      setChipPos({ left, width, up, top: r.bottom + 6, bottom: window.innerHeight - r.top + 6, maxH });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+    };
+  }, [chipSheet]);
+
+  /* outside click / Escape close the chip dropdown: Escape refocuses the
+     chip it came from, an outside click just dismisses (SelectSheet parity) */
+  useEffect(() => {
+    if (!chipSheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeChipSheet(true);
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (!t) return;
+      if (chipSheetRef.current?.contains(t) || chipTriggerRef.current?.contains(t)) return;
+      closeChipSheet(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onDown, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- closeChipSheet only uses stable setters and the trigger ref
+  }, [chipSheet]);
+
+  /* "Removed … from N cards" (or an endpoint error) fades on its own */
+  useEffect(() => {
+    if (!tagNotice) return;
+    const timer = window.setTimeout(() => setTagNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [tagNotice]);
+
+  /* the server canonicalises repeatUntil — drop the typed draft once it lands */
+  useEffect(() => {
+    setUntilDraft(null);
+    setUntilError(null);
+  }, [card?.id, card?.repeatUntil]);
+
   /* Esc closes; focus stays inside the dialog while it is open. An open
-     SelectSheet owns Escape itself (it closes the sheet, not the whole peek). */
+     SelectSheet, and the chip dropdown, own Escape themselves. */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector(".ss-sheet")) return;
+      if (document.querySelector(".ss-sheet, .pk-chipsheet")) return;
       onClose();
     };
     document.addEventListener("keydown", onKey);
@@ -1312,15 +1840,165 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
     await patchCard({ repeatInterval: next });
   }
 
-  async function saveRepeatUntil(value: string) {
-    const iso = value ? new Date(`${value}T00:00:00Z`).toISOString() : null;
-    optimistic({ repeatUntil: iso });
-    await patchCard({ repeatUntil: iso });
-  }
-
   function repeatIntervalValue(): number {
     const parsed = Number.parseInt(intervalDraft, 10);
     return Number.isFinite(parsed) ? Math.min(365, Math.max(1, parsed)) : 1;
+  }
+
+  /* ---------------- chip dropdown (tags · blocked by · repeat) ---------------- */
+
+  function closeChipSheet(refocus: boolean) {
+    setChipSheet(null);
+    setChipPos(null);
+    setPaletteFor(null);
+    setConfirmTag(null);
+    if (refocus) chipTriggerRef.current?.focus();
+  }
+
+  function openChipSheet(mode: "tags" | "blockers" | "repeat", trigger: HTMLButtonElement) {
+    if (chipSheet === mode) {
+      closeChipSheet(true);
+      return;
+    }
+    chipTriggerRef.current = trigger;
+    setChipSheet(mode);
+    setChipQuery("");
+    setPaletteFor(null);
+    setConfirmTag(null);
+    setTagNotice(null);
+  }
+
+  /* ---------------- due date: typed text commits on blur / Enter ---------------- */
+
+  function startDueEdit() {
+    setDueDraft(card?.dueDate ? card.dueDate.slice(0, 10) : "");
+    setDueError(null);
+    setDialEdit("due");
+  }
+
+  async function commitDue(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setDialEdit(null);
+      setDueError(null);
+      setDueDraft("");
+      if (card?.dueDate) await patchCard({ dueDate: null });
+      return;
+    }
+    const iso = parseDayInput(trimmed);
+    if (!iso) {
+      /* Invalid: keep the typed text on screen with an inline hint and leave
+         the card's existing due date exactly as it was. */
+      setDueError(DATE_HINT);
+      return;
+    }
+    setDialEdit(null);
+    setDueError(null);
+    setDueDraft("");
+    if (iso !== card?.dueDate) await patchCard({ dueDate: iso });
+  }
+
+  /* repeat-until takes typed text with the same parse / hint rules */
+  async function commitUntil(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setUntilDraft(null);
+      setUntilError(null);
+      if (card?.repeatUntil) {
+        optimistic({ repeatUntil: null });
+        await patchCard({ repeatUntil: null });
+      }
+      return;
+    }
+    const iso = parseDayInput(trimmed);
+    if (!iso) {
+      setUntilError(DATE_HINT);
+      return;
+    }
+    setUntilDraft(null);
+    setUntilError(null);
+    if (iso !== card?.repeatUntil) {
+      optimistic({ repeatUntil: iso });
+      await patchCard({ repeatUntil: iso });
+    }
+  }
+
+  /* ---------------- per-tag colours (prefs.tagColors) ---------------- */
+
+  async function patchTagColors(next: Record<string, string>) {
+    await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs", {
+      method: "PATCH",
+      body: JSON.stringify({ tagColors: next }),
+    });
+  }
+
+  async function setTagTone(tag: string, tone: string | null) {
+    const previous = tagColors;
+    const next = { ...previous };
+    if (tone) next[tag] = tone;
+    else delete next[tag];
+    setTagColors(next);
+    setTagNotice(null);
+    try {
+      await patchTagColors(next);
+    } catch (err) {
+      /* prefs endpoint absent — revert so the swatch never lies about the
+         stored colour, and say so inline instead of failing silently */
+      setTagColors(previous);
+      const status = err instanceof ApiError ? err.status : null;
+      setTagNotice({
+        kind: "err",
+        text: `Colour not saved${status ? ` · HTTP ${status}` : ""}: tag colours need the user-prefs endpoint.`,
+      });
+    }
+  }
+
+  /* ---------------- workspace-wide tag delete ---------------- */
+
+  async function refreshBoardCards() {
+    if (!card) return;
+    try {
+      const res = await api<{ cards?: PeekCard[] }>(`/api/user/boards/${card.boardId}`);
+      if (Array.isArray(res?.cards)) setBoardCards(res.cards);
+    } catch {
+      /* keep the list we already have */
+    }
+  }
+
+  async function deleteTagOption(tag: string) {
+    if (!card) return;
+    setTagNotice(null);
+    try {
+      const res = await api<{ removed?: number }>(
+        `/api/user/boards/${card.boardId}/tags/${encodeURIComponent(tag)}`,
+        { method: "DELETE" }
+      );
+      const removed = Number.isFinite(res?.removed) ? Number(res.removed) : 0;
+      setConfirmTag(null);
+      setTagNotice({ kind: "ok", text: `Removed "${tag}" from ${removed} card${removed === 1 ? "" : "s"}.` });
+      /* local cleanup is optimistic; the refetch is the truth */
+      optimistic({ tags: (card.tags ?? []).filter((t) => t !== tag) });
+      if (tag in tagColors) {
+        const nextColors = { ...tagColors };
+        delete nextColors[tag];
+        setTagColors(nextColors);
+        patchTagColors(nextColors).catch(() => {
+          /* a stale colour entry for a vanished tag is harmless */
+        });
+      }
+      await Promise.all([reloadCard(), refreshBoardCards()]);
+      onChanged?.();
+    } catch (err) {
+      setConfirmTag(null);
+      const status = err instanceof ApiError ? err.status : null;
+      setTagNotice({
+        kind: "err",
+        text:
+          status === 404
+            ? `Tag cleanup is not on the server yet (404) — "${tag}" was not removed.`
+            : `Could not remove "${tag}"${status ? ` · HTTP ${status}` : ""} — nothing was changed.`,
+      });
+    }
   }
 
   async function saveTitle() {
@@ -1483,12 +2161,25 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   };
 
   const siblingCards = boardCards.filter((c) => c.id !== cardId);
-  const tagVocabulary: SelectSheetOption[] = (() => {
+  /* Tag vocabulary: every tag on any board card, plus the current card, plus
+     keys that still carry a stored colour (so a colour never orphans). */
+  const tagNames: string[] = (() => {
     const seen = new Set<string>();
     for (const c of boardCards) for (const t of c.tags ?? []) if (t) seen.add(t);
     for (const t of card?.tags ?? []) if (t) seen.add(t);
-    return [...seen].sort((a, b) => a.localeCompare(b)).map((t) => ({ id: t, label: t }));
+    for (const t of Object.keys(tagColors)) if (t) seen.add(t);
+    return [...seen].sort((a, b) => a.localeCompare(b));
   })();
+  /* what the open dropdown is currently filtering / offering to create */
+  const queryLower = chipQuery.trim().toLowerCase();
+  const sheetTagList = queryLower ? tagNames.filter((t) => t.toLowerCase().includes(queryLower)) : tagNames;
+  const createTag =
+    chipSheet === "tags" && chipQuery.trim() && !tagNames.some((t) => t.toLowerCase() === queryLower)
+      ? chipQuery.trim()
+      : null;
+  const sheetSiblingList = queryLower
+    ? siblingCards.filter((c) => c.title.toLowerCase().includes(queryLower))
+    : siblingCards;
 
   const blockerIds = card?.blockedBy ?? [];
   const blockerRows = blockerIds.map((id) => {
@@ -1514,6 +2205,15 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   const showWeekday = repeatRule === "weekly" || repeatRule === "monthly-weekday";
   const repeatLine = repeatSummary(repeatRule, repeatEvery, repeatWeekday, card?.repeatUntil);
   const untilValue = card?.repeatUntil ? card.repeatUntil.slice(0, 10) : "";
+  /* weekday the pickers display — unset weekly/monthly rules fall back to today */
+  const effectiveWeekday = repeatWeekday ?? new Date().getDay();
+  /* one-line repeat value for the header chip: "weekly", "daily · every 2d" */
+  const repeatRuleText =
+    repeatRule === "none"
+      ? "none"
+      : `${repeatRule === "monthly-weekday" ? "monthly" : repeatRule}${
+          repeatEvery > 1 ? ` · every ${repeatEvery}${REPEAT_ABBR[repeatRule] ?? ""}` : ""
+        }`;
 
   const dueUnit = card?.dueDate ? `· ${dueWeekday(card.dueDate)}` : "";
   const reminderUnit = card?.remindAt ? `· ${formatDay(card.remindAt)}` : "";
@@ -1522,13 +2222,18 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
   const gaugeStyle = { ["--pk-pct" as string]: `${gaugePct}%` } as CSSProperties;
 
   return createPortal(
+    <>
     <div
       className="pk-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={card ? `Task details — ${card.title}` : "Task details"}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target !== e.currentTarget) return;
+        // Same promise as the text fields: a backdrop click must not lose a
+        // date the user just typed (the commit runs even as we unmount).
+        if (dialEdit === "due") void commitDue(dueDraft);
+        onClose();
       }}
     >
       <style>{PEEK_CSS}</style>
@@ -1617,6 +2322,69 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                       {PRIORITY_LABELS[card.priority]}
                     </span>
                   )}
+
+                  {/* tags · blocked by · repeat live here now, as editable
+                      chips opening a dropdown (they used to be a separate
+                      .pk-rel field block down in the body) */}
+                  <button
+                    type="button"
+                    className={`pk-chip pk-chipbtn${(card.tags ?? []).length ? "" : " ghost"}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={chipSheet === "tags"}
+                    onClick={(e) => openChipSheet("tags", e.currentTarget)}
+                  >
+                    {(card.tags ?? []).length === 0 ? (
+                      <span className="pk-chip-txt mut">No tags</span>
+                    ) : (
+                      <>
+                        <span className="pk-chip-lab">Tags</span>
+                        {(card.tags ?? []).slice(0, 2).map((t) => (
+                          <span key={t} className={`pk-tname t-${toneClassOf(tagColors, t)}`}>
+                            {t}
+                          </span>
+                        ))}
+                        {(card.tags ?? []).length > 2 && (
+                          <span className="pk-chip-more">+{(card.tags ?? []).length - 2}</span>
+                        )}
+                      </>
+                    )}
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`pk-chip pk-chipbtn${liveBlockers.length ? "" : " ghost"}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={chipSheet === "blockers"}
+                    onClick={(e) => openChipSheet("blockers", e.currentTarget)}
+                  >
+                    <span className="pk-chip-lab">Blocked by</span>
+                    <span className={`pk-chip-txt${liveBlockers.length ? "" : " mut"}`}>
+                      {liveBlockers.length || "none"}
+                    </span>
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`pk-chip pk-chipbtn${repeatRule === "none" ? " ghost" : ""}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={chipSheet === "repeat"}
+                    onClick={(e) => openChipSheet("repeat", e.currentTarget)}
+                  >
+                    <span className="pk-chip-lab">Repeat</span>
+                    <span className={`pk-chip-txt${repeatRule === "none" ? " mut" : ""}`}>
+                      {repeatRuleText}
+                    </span>
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+
                   {card.dueDate && (
                     <span className="pk-chip">Due {formatDay(card.dueDate)}</span>
                   )}
@@ -1631,118 +2399,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                   )}
                 </div>
 
-                {/* ---------- relations: tags · blockers · recurrence ---------- */}
-                <div className="pk-rel">
-                  <div className="pk-rel-row">
-                    <div className="pk-rel-k">
-                      Tags
-                      {(card.tags ?? []).length > 0 && (
-                        <span className="mut">{(card.tags ?? []).length} set</span>
-                      )}
-                    </div>
-                    <SelectSheet
-                      mode="multi"
-                      creatable
-                      clearable
-                      value={card.tags ?? []}
-                      onChange={(next) => void saveTags(next)}
-                      options={tagVocabulary}
-                      placeholder="No tags"
-                      aria-label="Tags"
-                    />
-                    {/* SelectSheet already renders the selected tags as removable
-                        chips; a second .pk-chips row below duplicated every tag. */}
-                  </div>
-
-                  <div className="pk-rel-row">
-                    <div className="pk-rel-k">
-                      Blocked by
-                      {liveBlockers.length > 0 && (
-                        <span className="mut">{isBlocked ? "waiting" : "clear"}</span>
-                      )}
-                    </div>
-                    <SelectSheet
-                      mode="multi"
-                      clearable
-                      value={liveBlockers.map((row) => row.id)}
-                      onChange={(next) => void saveBlockedBy(next)}
-                      options={siblingCards.map((c) => ({ id: c.id, label: c.title }))}
-                      placeholder="Nothing blocks this"
-                      aria-label="Blocked by"
-                    />
-                    {liveBlockers.length > 0 && (
-                      <div className="pk-chips">
-                        {liveBlockers.map((row) => (
-                          <span
-                            key={row.id}
-                            className={`pk-tag blocker${row.done ? " ok" : ""}`}
-                          >
-                            <i aria-hidden="true" />
-                            <span>{row.label}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pk-rel-row">
-                    <div className="pk-rel-k">Repeat</div>
-                    <div className="pk-rel-line">
-                      <SelectSheet
-                        mode="single"
-                        className="ss-auto"
-                        value={repeatRule}
-                        onChange={(next) => void saveRepeatRule(next)}
-                        options={REPEAT_OPTIONS}
-                        aria-label="Repeat rule"
-                      />
-                      {showWeekday && (
-                        <SelectSheet
-                          mode="single"
-                          className="ss-auto"
-                          value={String(repeatWeekday ?? new Date().getDay())}
-                          onChange={(next) => void saveWeekday(Number(next))}
-                          options={WEEKDAY_OPTIONS}
-                          aria-label="Repeat weekday"
-                        />
-                      )}
-                    </div>
-                    {repeatRule !== "none" && (
-                      <>
-                        <div className="pk-rel-line">
-                          <label className="pk-num">
-                            Every
-                            <input
-                              type="number"
-                              min={1}
-                              max={365}
-                              inputMode="numeric"
-                              value={intervalDraft}
-                              aria-label={`Repeat every N ${REPEAT_WORD[repeatRule] ?? "unit"}s`}
-                              onChange={(e) => setIntervalDraft(e.target.value)}
-                              onBlur={(e) => void saveInterval(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                              }}
-                            />
-                            {`${REPEAT_WORD[repeatRule] ?? "unit"}${repeatEvery > 1 ? "s" : ""}`}
-                          </label>
-                          <label className="pk-num">
-                            Until
-                            <input
-                              type="date"
-                              value={untilValue}
-                              aria-label="Repeat until"
-                              onChange={(e) => void saveRepeatUntil(e.target.value)}
-                            />
-                          </label>
-                        </div>
-                        {repeatLine && <p className="pk-repeat-sum">{repeatLine}</p>}
-                      </>
-                    )}
-                  </div>
-                </div>
-
+                {/* tags · blocked by · repeat moved up into .pk-strip as chips */}
                 <p className="pk-lab">
                   Description <span className="mut">— click to edit in place</span>
                 </p>
@@ -1964,23 +2621,27 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                   <div className="pk-dv">
                     {dialEdit === "due" ? (
                       <input
-                        type="date"
+                        type="text"
                         className="pk-dv-in"
                         aria-label="Due date"
+                        placeholder="YYYY-MM-DD"
                         autoFocus
-                        value={card.dueDate ? card.dueDate.slice(0, 10) : ""}
-                        onChange={(e) =>
-                          void patchCard({
-                            dueDate: e.target.value
-                              ? new Date(`${e.target.value}T00:00:00Z`).toISOString()
-                              : null,
-                          })
-                        }
-                        onBlur={() => setDialEdit(null)}
+                        value={dueDraft}
+                        onChange={(e) => {
+                          setDueDraft(e.target.value);
+                          setDueError(null);
+                        }}
+                        onBlur={() => void commitDue(dueDraft)}
                         onKeyDown={(e) => {
-                          if (e.key === "Escape") {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitDue(dueDraft);
+                          } else if (e.key === "Escape") {
+                            /* cancel the edit — Escape must not reach the peek */
                             e.stopPropagation();
                             setDialEdit(null);
+                            setDueDraft("");
+                            setDueError(null);
                           }
                         }}
                       />
@@ -1993,7 +2654,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                             ? `Set due date, currently ${formatDay(card.dueDate)}`
                             : "Set due date, currently none"
                         }
-                        onClick={() => setDialEdit("due")}
+                        onClick={startDueEdit}
                       >
                         <span className={`pk-dv-txt${card.dueDate ? "" : " muted"}`}>
                           {card.dueDate ? formatDay(card.dueDate) : "Not set"}
@@ -2004,6 +2665,13 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
                       </button>
                     )}
                   </div>
+                  {/* an unparseable value stays on screen with this hint; the
+                      card's stored date is never cleared by a typo */}
+                  {dueError && dialEdit === "due" && (
+                    <p className="pk-dv-err" role="alert">
+                      {dueError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="pk-dial">
@@ -2163,7 +2831,336 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged }: CardPeekProps) 
           </>
         )}
       </div>
-    </div>,
+    </div>
+
+      {/* header-chip dropdown: tags · blocked by · repeat. Portalled to body
+          and measured against its chip, so it can never be clipped by the
+          peek's scroll/overflow rules (SelectSheet has the same guarantees).
+          The rows deliberately echo SelectSheet: search · options · Esc hint. */}
+      {chipSheet && card && (
+        <div
+          className="pk-chipsheet"
+          ref={chipSheetRef}
+          role="dialog"
+          aria-label={chipSheet === "tags" ? "Tags" : chipSheet === "blockers" ? "Blocked by" : "Repeat"}
+          style={
+            chipPos
+              ? {
+                  left: chipPos.left,
+                  width: chipPos.width,
+                  top: chipPos.up ? undefined : chipPos.top,
+                  bottom: chipPos.up ? chipPos.bottom : undefined,
+                  maxHeight: chipPos.maxH,
+                }
+              : { visibility: "hidden" }
+          }
+        >
+          {chipSheet === "tags" &&
+            (paletteFor !== null ? (
+              /* -------- per-tag colour palette (token tones) -------- */
+              <div className="pk-palette">
+                <p className="pk-plegend">Colour · {paletteFor}</p>
+                <div className="pk-prow">
+                  {TAG_TONES.map((tone) => (
+                    <button
+                      key={tone}
+                      type="button"
+                      className={`pk-pswatch${(tagColors[paletteFor] ?? "ice") === tone ? " on" : ""}`}
+                      aria-pressed={(tagColors[paletteFor] ?? "ice") === tone}
+                      onClick={() => void setTagTone(paletteFor, tone)}
+                    >
+                      <i className={`pk-tdot t-${tone}`} aria-hidden="true" />
+                      {TONE_LABELS[tone]}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`pk-pswatch${tagColors[paletteFor] === undefined ? " on" : ""}`}
+                    aria-pressed={tagColors[paletteFor] === undefined}
+                    onClick={() => void setTagTone(paletteFor, null)}
+                  >
+                    <i className="pk-tdot t-default" aria-hidden="true" />
+                    Default
+                  </button>
+                </div>
+                {tagNotice && <p className={`pk-tnotice ${tagNotice.kind}`}>{tagNotice.text}</p>}
+                <div className="pk-tconfirm-acts">
+                  <button type="button" className="pk-tbtn ghost" onClick={() => setPaletteFor(null)}>
+                    Back to tags
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* -------- tag list: pick · colour · create · delete -------- */
+              <>
+                <div className="pk-tsearch">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="M20 20l-3.5-3.5" />
+                  </svg>
+                  <input
+                    autoFocus
+                    value={chipQuery}
+                    aria-label="Search or add a tag"
+                    placeholder="Search or add a tag"
+                    onChange={(e) => setChipQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && createTag) {
+                        e.preventDefault();
+                        const next = createTag;
+                        setChipQuery("");
+                        void saveTags([...(card.tags ?? []), next]);
+                      }
+                    }}
+                  />
+                </div>
+                {tagNotice && (
+                  <p className={`pk-tnotice ${tagNotice.kind}`} role="status">
+                    {tagNotice.text}
+                  </p>
+                )}
+                {confirmTag !== null ? (
+                  <div className="pk-tconfirm" role="alertdialog" aria-label={`Remove tag ${confirmTag}`}>
+                    <p>
+                      Remove <b>{confirmTag}</b> everywhere? It comes off every card on this
+                      board and out of saved-view filters, permanently.
+                    </p>
+                    <div className="pk-tconfirm-acts">
+                      <button type="button" className="pk-tbtn ghost" onClick={() => setConfirmTag(null)}>
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="pk-tbtn danger"
+                        onClick={() => void deleteTagOption(confirmTag)}
+                      >
+                        Remove tag
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pk-sheetlist" role="listbox" aria-multiselectable="true" aria-label="Tag options">
+                    {sheetTagList.map((tag) => {
+                      const on = (card.tags ?? []).includes(tag);
+                      return (
+                        <div
+                          key={tag}
+                          className={`pk-trow${on ? " on" : ""}`}
+                          role="option"
+                          aria-selected={on}
+                          onClick={() => void saveTags(toggleIn(card.tags ?? [], tag))}
+                        >
+                          <button
+                            type="button"
+                            className={`pk-tswatch t-${toneClassOf(tagColors, tag)}`}
+                            aria-label={`Colour for ${tag}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPaletteFor(tag);
+                              setTagNotice(null);
+                            }}
+                          />
+                          <span className="pk-trow-t">{tag}</span>
+                          <button
+                            type="button"
+                            className="pk-ttrash"
+                            aria-label={`Remove tag ${tag} from every card`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmTag(tag);
+                              setTagNotice(null);
+                            }}
+                          >
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M4 7h16" />
+                              <path d="M9 7V4h6v3" />
+                              <path d="M6 7l1 13h10l1-13" />
+                            </svg>
+                          </button>
+                          {on && (
+                            <svg className="pk-tcheck" viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M4 12l5 5L20 6" />
+                            </svg>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {createTag && (
+                      <div
+                        className="pk-trow create"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => {
+                          const next = createTag;
+                          setChipQuery("");
+                          void saveTags([...(card.tags ?? []), next]);
+                        }}
+                      >
+                        Create “{createTag}”
+                      </div>
+                    )}
+                    {sheetTagList.length === 0 && !createTag && (
+                      <p className="pk-tempty">No tags yet — type to create one.</p>
+                    )}
+                  </div>
+                )}
+                <div className="pk-sheetfoot">
+                  <span>
+                    {prefsMissing ? "Colours won't persist" : `${(card.tags ?? []).length} on this card`}
+                  </span>
+                  <span>Esc to close</span>
+                </div>
+              </>
+            ))}
+
+          {chipSheet === "blockers" && (
+            <>
+              <div className="pk-tsearch">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M20 20l-3.5-3.5" />
+                </svg>
+                <input
+                  autoFocus
+                  value={chipQuery}
+                  aria-label="Search cards"
+                  placeholder="Search cards"
+                  onChange={(e) => setChipQuery(e.target.value)}
+                />
+              </div>
+              <div className="pk-sheetlist" role="listbox" aria-multiselectable="true" aria-label="Blocking cards">
+                {sheetSiblingList.length === 0 && <p className="pk-tempty">No other cards on this board.</p>}
+                {sheetSiblingList.map((c) => {
+                  const on = blockerIds.includes(c.id);
+                  return (
+                    <div
+                      key={c.id}
+                      className={`pk-trow${on ? " on" : ""}`}
+                      role="option"
+                      aria-selected={on}
+                      onClick={() => void saveBlockedBy(toggleIn(liveBlockers.map((r) => r.id), c.id))}
+                    >
+                      <span className="pk-trow-t">{c.title}</span>
+                      <span className="pk-trow-meta">
+                        {c.column === "done" ? "done" : COLUMN_LABELS[c.column]}
+                      </span>
+                      {on && (
+                        <svg className="pk-tcheck" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M4 12l5 5L20 6" />
+                        </svg>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="pk-sheetfoot">
+                <span>{liveBlockers.length} blocking</span>
+                <span>Esc to close</span>
+              </div>
+            </>
+          )}
+
+          {chipSheet === "repeat" && (
+            <>
+              <div className="pk-sheetlist" role="listbox" aria-label="Repeat rule">
+                {REPEAT_OPTIONS.map((option) => {
+                  const on = repeatRule === option.id;
+                  return (
+                    <div
+                      key={option.id}
+                      className={`pk-trow${on ? " on" : ""}`}
+                      role="option"
+                      aria-selected={on}
+                      onClick={() => void saveRepeatRule(option.id)}
+                    >
+                      <span className="pk-trow-t">{option.label}</span>
+                      {on && (
+                        <svg className="pk-tcheck" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M4 12l5 5L20 6" />
+                        </svg>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {repeatRule !== "none" && (
+                <div className="pk-xt">
+                  {showWeekday && (
+                    <div className="pk-xrow">
+                      <span className="pk-xk">On</span>
+                      <div className="pk-wds" role="group" aria-label="Repeat weekday">
+                        {WEEKDAY.map((label, i) => (
+                          <button
+                            key={label}
+                            type="button"
+                            className={`pk-wd${effectiveWeekday === i ? " on" : ""}`}
+                            aria-pressed={effectiveWeekday === i}
+                            aria-label={label}
+                            title={label}
+                            onClick={() => void saveWeekday(i)}
+                          >
+                            {WEEKDAY_SHORT[i]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="pk-xrow">
+                    <label className="pk-num">
+                      Every
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        inputMode="numeric"
+                        value={intervalDraft}
+                        aria-label={`Repeat every N ${REPEAT_WORD[repeatRule] ?? "unit"}s`}
+                        onChange={(e) => setIntervalDraft(e.target.value)}
+                        onBlur={(e) => void saveInterval(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                        }}
+                      />
+                      {`${REPEAT_WORD[repeatRule] ?? "unit"}${repeatEvery > 1 ? "s" : ""}`}
+                    </label>
+                    <label className="pk-num">
+                      Until
+                      <input
+                        type="text"
+                        value={untilDraft ?? untilValue}
+                        placeholder="YYYY-MM-DD"
+                        aria-label="Repeat until"
+                        onChange={(e) => {
+                          setUntilDraft(e.target.value);
+                          setUntilError(null);
+                        }}
+                        onBlur={() => void commitUntil(untilDraft ?? untilValue)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitUntil(untilDraft ?? untilValue);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {untilError && (
+                    <p className="pk-dv-err" role="alert">
+                      {untilError}
+                    </p>
+                  )}
+                  {repeatLine && <p className="pk-repeat-sum">{repeatLine}</p>}
+                </div>
+              )}
+              <div className="pk-sheetfoot">
+                <span>{repeatRule === "none" ? "No recurrence" : "Repeats on this card"}</span>
+                <span>Esc to close</span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </>,
     document.body
   );
 }
