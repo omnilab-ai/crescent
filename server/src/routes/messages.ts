@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "../db/index.js";
 import { messages } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
+import { displayName } from "../lib/displayName.js";
 import type { AppEnv } from "../lib/types.js";
 
 // ---------------------------------------------------------------------------
@@ -109,7 +110,7 @@ messageRoutes.post("/messages", async (c) => {
       ownerId: user.id,
       senderType: "user",
       senderId: user.id,
-      senderName: user.email,
+      senderName: displayName(user),
       recipientType: body.recipient_id ? (body.recipient_type ?? "user") : null,
       recipientId: body.recipient_id ?? null,
       recipientName: body.recipient_id ? (body.recipient_name ?? null) : null,

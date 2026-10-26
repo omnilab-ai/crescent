@@ -7,18 +7,20 @@ import { ActivityHeatmap } from "../components/ActivityHeatmap";
 import { CardPeek } from "../components/CardPeek";
 import { MessagesInbox } from "../components/MessagesInbox";
 import { CommandBar } from "../pages/CommandBar";
-import type { CockpitData } from "../types";
+import { useAuth } from "../hooks/useAuth";
+import { useI18n } from "../i18n";
+import type { CockpitData, CockpitEvent } from "../types";
 import { CARD_COLUMNS } from "../types";
 
 /* ---------------------------------------------------------------------------
    Crescent Cockpit page — the frost command deck.
 
    Layout: a full-width CommandBar whose right segment carries a live compact
-   activity feed (with the 'Activity · full history' pop-up on click), the memo
-   board and activity heatmap instrument panels, then Task board | Upcoming
-   events columns. The bottom activity feed is retired: tap the CommandBar's
-   right stats segment for the full-history pop-up, and the memo board list
-   for the memo board pop-up.
+   activity feed (with the 'Activity · full history' pop-up on click), the Memo
+   Board and Telemetry heatmap instrument panels, then Mission Board |
+   Chronology columns. The bottom activity feed is retired: tap the CommandBar's
+   right stats segment for the full-history pop-up, and the Memo Board list
+   for the Memo Board pop-up.
 
    Page-scoped styles only — index.css is not touched.
    ------------------------------------------------------------------------- */
@@ -36,6 +38,9 @@ type Memo = {
 };
 
 const MOBILE_MAX = 760;
+/** Chronology shows exactly this many upcoming events; the rest wait on
+ *  /chronology behind the "+N more" hint. */
+const CHRONO_ROWS = 3;
 
 function useIsMobile(): boolean {
   const [mobile, setMobile] = useState(() => window.innerWidth <= MOBILE_MAX);
@@ -217,17 +222,36 @@ const COCKPIT_CSS = `
   color: rgba(224, 232, 255, 0.66);
 }
 
-/* ---------- instrument row ---------- */
+/* ---------- deck: ONE DOM, two compositions ----------
+   Mobile (<=760px) is the reworked stack — Chronology, Mission Board,
+   Telemetry, with the memo board behind the floating FAB. Desktop (>=761px) is
+   the pre-batch composition: hero CommandBar, a two-up instrument deck
+   (Memo Board | Telemetry, 1fr / 1.4fr), then Mission Board | Chronology side
+   by side. Every widget is a single node in the DOM; the two wrappers below plus
+   the mobile "order" rules re-flow them, they are never re-rendered per
+   breakpoint. */
 .ck-instruments {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
   gap: 14px;
   align-items: stretch;
 }
+.ck-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ck-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
 
 /* memo board panel — plain compact list, height matches its grid sibling;
    paddings are sized so the widget's own natural height with two memo lines
-   ≈ the act widget's natural height (zero dead space either way) */
+   ≈ the telemetry card's natural height (zero dead space either way) */
 .ck-memo {
   height: 100%;
   display: flex;
@@ -236,6 +260,83 @@ const COCKPIT_CSS = `
 }
 .ck-memo .ck-panel-head {
   padding: 7px 14px 6px;
+}
+.ck-memo-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 2px 13px 2px;
+  min-height: 0;
+  flex: 1;
+}
+/* empty state: centre the message in the list body (only when there are no
+   notes; the list renders from the top once notes exist) */
+.ck-memo-list.is-empty {
+  justify-content: center;
+}
+.ck-memo-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 2px;
+  border-bottom: 1px solid var(--ck-line-soft);
+  font-family: var(--ck-mono);
+  font-size: 11px;
+  color: var(--ck-ink);
+  min-width: 0;
+}
+/* keyboard-only affordance: the rows are role=button, the mouse look is HEAD's */
+.ck-memo-line:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 1px;
+}
+.ck-memo-line-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.ck-memo-line-date {
+  flex: none;
+  font-size: 9.5px;
+  color: var(--ck-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.ck-memo-more {
+  padding: 5px 2px 0;
+  font-family: var(--ck-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--ck-ink-3);
+}
+/* the whole Chronology panel is the /chronology target, the way Mission Board
+   is the /kanban target: cursor, role, tabIndex and Enter/Space all on the
+   panel, with every inner control stopping propagation */
+.ck-chrono {
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+.ck-chrono:hover {
+  border-color: rgba(14, 165, 233, 0.35);
+}
+.ck-chrono:focus-visible,
+.ck-tb-panel:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 2px;
+}
+.ck-panel-more {
+  margin: 0;
+  padding: 7px 8px 0;
+  font-family: var(--ck-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--ck-ink-3);
+}
+.ck-telemetry {
+  /* second cell of .ck-instruments on desktop, a plain stack row on mobile:
+     no spanning, so the deck's 1fr / 1.4fr split stays exact */
+  min-width: 0;
 }
 .ck-memo-icon {
   appearance: none;
@@ -267,49 +368,79 @@ const COCKPIT_CSS = `
   outline: 2px solid var(--ck-ice);
   outline-offset: 2px;
 }
-.ck-memo-list {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 2px 13px 2px;
-  min-height: 0;
-  flex: 1;
+/* ---------- memo board: floating action button ----------
+   The memo panel left the deck; the board now opens from a 52px round FAB.
+   16px in from the right edge and 16px above the phone tab bar (57px cell +
+   env(safe-area-inset-bottom)); above 760px there is no tab bar, so it drops
+   into the 24px corner. z-index 45 floats it over panels but under the 60
+   overlay, and the page's own bottom padding clears it at max scroll. */
+.ck-memo-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(57px + env(safe-area-inset-bottom) + 16px);
+  z-index: 45;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--ck-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(240, 245, 250, 0.94) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 10px 24px rgba(15, 23, 42, 0.16),
+    0 2px 6px rgba(15, 23, 42, 0.10);
+  backdrop-filter: blur(12px) saturate(118%);
+  -webkit-backdrop-filter: blur(12px) saturate(118%);
+  color: var(--ck-ice-deep);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
-/* empty state: centre the message in the list body (only when there are no
-   notes; the list renders from the top once notes exist) */
-.ck-memo-list.is-empty {
-  justify-content: center;
+.ck-memo-fab:hover {
+  transform: translateY(-1px);
+  border-color: rgba(14, 165, 233, 0.40);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    0 14px 30px rgba(15, 23, 42, 0.20),
+    0 2px 6px rgba(15, 23, 42, 0.10);
 }
-.ck-memo-line {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 4px 2px;
-  border-bottom: 1px solid var(--ck-line-soft);
+.ck-memo-fab:active {
+  transform: translateY(0);
+}
+.ck-memo-fab:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 3px;
+}
+.ck-memo-fab-glyph {
+  display: block;
+}
+.ck-memo-fab-count {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--ck-line);
+  background: rgba(14, 165, 233, 0.14);
+  color: var(--ck-ice-deep);
   font-family: var(--ck-mono);
-  font-size: 11px;
-  color: var(--ck-ink);
-  min-width: 0;
-}
-.ck-memo-line-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1;
-}
-.ck-memo-line-date {
-  flex: none;
   font-size: 9.5px;
-  color: var(--ck-ink-3);
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
-.ck-memo-more {
-  padding: 5px 2px 0;
-  font-family: var(--ck-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.06em;
-  color: var(--ck-ink-3);
+@media (min-width: 761px) {
+  /* desktop has the in-grid Memo Board panel, so the FAB is retired there */
+  .ck-memo-fab {
+    display: none;
+  }
 }
 
 /* heatmap panel (ActivityHeatmap component) — panel renders its own height;
@@ -397,7 +528,7 @@ const COCKPIT_CSS = `
   color: var(--ck-ink-3);
 }
 
-/* ---------- task board widget: filter popover ---------- */
+/* ---------- Mission Board widget: filter popover ---------- */
 .ck-tb-panel {
   position: relative;
   cursor: pointer;
@@ -730,19 +861,7 @@ const COCKPIT_CSS = `
   color: var(--ck-ink-3);
 }
 
-/* ---------- list columns ---------- */
-.ck-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-.ck-column {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
+/* ---------- list rows ---------- */
 .ck-rows {
   display: flex;
   flex-direction: column;
@@ -936,6 +1055,211 @@ const COCKPIT_CSS = `
   background: var(--frost-ice-wash);
 }
 
+/* ---------- event details pop-up (Chronology row) ----------
+   Same Frost sheet as the Memo Board pop-up: dimmed, blurred scrim; centred
+   panel above 760px, clamped to the phone viewport below it. */
+.ck-modal.ev {
+  width: min(520px, 92vw);
+  max-height: 82vh;
+}
+.ck-ev-body {
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+.ck-ev-kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--ck-ink-3);
+}
+.ck-ev-title {
+  margin: 7px 0 0;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--ck-ink);
+  overflow-wrap: anywhere;
+}
+.ck-ev-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 8px;
+  font-family: var(--ck-mono);
+  font-size: 11.5px;
+  color: var(--ck-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.ck-ev-time {
+  font-weight: 700;
+  color: var(--ck-ice-deep);
+}
+.ck-ev-facts {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--ck-line-soft);
+  font-size: 12.5px;
+}
+.ck-ev-fact-k {
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ck-ink-3);
+  padding-top: 2px;
+}
+.ck-ev-fact-v {
+  margin: 0;
+  color: var(--ck-ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Long descriptions collapse to five lines inside the sheet; "View more"
+   grows the dialog body (which is the only scroller) and the soft mask fades
+   the clamped last line instead of cutting it. 7.75em = 5 x the 1.55 line
+   height, the same cap EventDetails measures against. */
+.ck-ev-desc {
+  margin: 10px 0 0;
+  max-height: 7.75em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ck-ink-2);
+  overflow-wrap: anywhere;
+}
+.ck-ev-desc.is-clipped {
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 22px), transparent 100%);
+}
+.ck-ev-desc.is-open {
+  max-height: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.ck-ev-more {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 1px 0 0;
+  padding: 0 2px 0 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  min-height: 28px;
+  font-family: var(--ck-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ck-ice-deep);
+  cursor: pointer;
+}
+.ck-ev-more:hover {
+  color: var(--ck-ice);
+}
+.ck-ev-more:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 2px;
+}
+.ck-ev-more svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s;
+}
+.ck-ev-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.ck-ev-note {
+  margin: 10px 0 0;
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--ck-ink-3);
+}
+.ck-ev-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--ck-line-soft);
+  background: rgba(238, 243, 249, 0.55);
+}
+.ck-ev-btn {
+  appearance: none;
+  border: 1px solid var(--ck-line);
+  background: var(--frost-panel-2);
+  color: var(--ck-ink-2);
+  font-family: var(--ck-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 8px;
+  padding: 7px 12px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.ck-ev-btn:hover {
+  background: var(--frost-ice-wash);
+  color: var(--ck-ink);
+}
+.ck-ev-btn.primary {
+  border-color: var(--ck-ice);
+  background: rgba(14, 185, 233, 0.14);
+  color: var(--ck-ice-deep);
+}
+.ck-ev-btn.primary:hover {
+  background: rgba(14, 185, 233, 0.24);
+  color: var(--ck-ice-deep);
+}
+.ck-ev-btn:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  /* phone: the sheet never slides under the 57px shell tab bar */
+  .ck-modal.ev {
+    max-height: min(84vh, calc(100dvh - 57px - env(safe-area-inset-bottom) - 24px));
+  }
+  /* the five-line clamp is what the toggle measures against — it stays the
+     same on a phone; only the touch target changes */
+  .ck-ev-more {
+    min-height: 44px;
+    padding-right: 10px;
+  }
+  .ck-ev-btn {
+    min-height: 44px;
+  }
+}
+@media (hover: none) {
+  /* touch pads wider than 760px still get the 44px toggle */
+  .ck-ev-more {
+    min-height: 44px;
+  }
+}
+
 /* activity pop-up: range + grouped list */
 .ck-ranges {
   display: flex;
@@ -1091,7 +1415,8 @@ const COCKPIT_CSS = `
 .ck-stick-check {
   position: absolute;
   top: 4px;
-  right: 4px;
+  /* left, not right: the top-right corner now belongs to .ck-memo-x */
+  left: 4px;
   width: 18px;
   height: 18px;
   display: grid;
@@ -1133,8 +1458,9 @@ const COCKPIT_CSS = `
     width: 44px;
     height: 44px;
     top: 0;
-    right: 0;
-    border-radius: 0 3px 0 0;
+    left: 0;
+    right: auto;
+    border-radius: 0 4px 4px 0;
     font-size: 18px;
   }
 }
@@ -1190,6 +1516,8 @@ const COCKPIT_CSS = `
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.2);
 }
 .ck-stick-title {
+  /* keep the first line clear of the corner delete button */
+  padding-right: 26px;
   font-family: var(--ck-mono);
   font-size: 11px;
   font-weight: 700;
@@ -1215,6 +1543,44 @@ const COCKPIT_CSS = `
   font-size: 9px;
   color: var(--ck-ink-3);
   margin-top: 6px;
+}
+/* Per-card instant delete. 28px visual box in the card's top-right corner with
+   an extra 8px of pointer slop on every side; the button never starts a drag
+   and never bubbles a click back to the board (see the JSX handlers). */
+.ck-memo-x {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 28px;
+  height: 28px;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ck-ink-3);
+  border-radius: 7px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-family: var(--ck-mono);
+  font-size: 13px;
+  line-height: 1;
+  z-index: 3;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.ck-memo-x::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.ck-memo-x:hover {
+  background: rgba(180, 35, 42, 0.12);
+  border-color: rgba(180, 35, 42, 0.32);
+  color: #b4232a;
+}
+.ck-memo-x:focus-visible {
+  outline: 2px solid var(--ck-ice);
+  outline-offset: 1px;
 }
 .ck-stick-edit {
   width: 100%;
@@ -1254,30 +1620,41 @@ const COCKPIT_CSS = `
 }
 
 /* ---------- stack ---------- */
-@media (max-width: 1240px) {
-  .ck-instruments {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 1000px) {
-  .ck-columns {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* Mobile only: the two grid wrappers dissolve, so the four panels become flex
+   items of .ck-body (already display:flex; flex-direction:column; gap:16px)
+   and "order" puts them in the reworked mobile sequence — Chronology, Mission
+   Board, Telemetry — with the Memo Board panel hidden (the FAB opens it).
+   Above 760px none of this applies: the deck is a real grid again. */
+@media (max-width: 760px) {
+  .ck-instruments,
+  .ck-columns,
   .ck-column {
-    gap: 14px;
+    display: contents;
+  }
+  .ck-chrono {
+    order: 2;
+  }
+  .ck-tb-panel {
+    order: 3;
+  }
+  .ck-heat {
+    order: 4;
+  }
+  /* .ck-page .ck-panel below sets display:flex at (0,2,0), so the hide rule
+     needs the same specificity to actually win on a phone. */
+  .ck-page .ck-memo {
+    display: none;
   }
 }
 @media (max-width: 760px) {
-  .ck-instruments {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .ck-page {
-    padding-bottom: calc(74px + env(safe-area-inset-bottom));
+    /* clear the fixed bottom bar AND the memo FAB above it: 57px tab bar +
+       home-indicator inset + the 52px FAB + 20px of breathing room, so no row
+       is parked under either control at max scroll */
+    padding-bottom: calc(57px + env(safe-area-inset-bottom) + 52px + 20px);
   }
-  .ck-column:first-child {
-    display: contents;
-  }
-  /* memo pop-up: cards re-flow to a vertical stack */
+  /* memo pop-up: cards re-flow to a vertical stack. The board itself never
+     scrolls on mobile — the modal body above it is the single scroller. */
   .ck-mboard {
     height: auto;
     min-height: 0;
@@ -1289,11 +1666,36 @@ const COCKPIT_CSS = `
   .ck-sticker,
   .ck-sticker:nth-child(odd),
   .ck-sticker:nth-child(even) {
-    position: static;
+    /* relative, not static: each row anchors its own .ck-memo-x button */
+    position: relative;
     transform: none;
     width: 100%;
     min-width: 0;
-    min-height: 0;
+    min-height: 48px;
+    /* right edge reserved for the row's delete button */
+    padding-right: 52px;
+  }
+  /* row delete: 44px touch target in the reserved right edge */
+  .ck-memo-x {
+    top: 2px;
+    right: 2px;
+    width: 44px;
+    height: 44px;
+    font-size: 17px;
+  }
+  /* select mode puts its own 44px checkbox in the reserved left edge */
+  .ck-sticker.selecting {
+    padding-left: 56px;
+  }
+  /* keep the whole pop-up above the shell bottom nav; the body is the only
+     scroll container and its bottom padding clears the 57px nav */
+  .ck-modal.memos {
+    max-height: min(84vh, calc(100dvh - 57px - env(safe-area-inset-bottom) - 24px));
+  }
+  .ck-modal.memos .ck-modal-body {
+    padding-bottom: max(80px, calc(57px + env(safe-area-inset-bottom) + 24px));
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
   /* rule/sort editor: every control is a comfortable touch target */
   .ck-tb-select,
@@ -1312,6 +1714,32 @@ const COCKPIT_CSS = `
   }
   .ck-tb-opbtn {
     min-width: 52px;
+  }
+  /* touch targets: the 24px glyph boxes keep their size, the tap box grows to
+     44x44 without moving the panel head layout. The glyph box has a 1px
+     border, so its padding box is 22x22 and the inset has to be 11px
+     (22 + 2x11 = 44); -10px left it at 42x42. */
+  .ck-memo-icon::after,
+  .ck-filter-btn::after {
+    inset: -11px;
+  }
+  /* task rows: 36px -> 48px so a row is a finger-sized target */
+  .ck-row {
+    min-height: 48px;
+  }
+  /* heatmap. The grid's day track is pinned at 12px in the component's inline
+     style, and 30 columns at the 8px floor would still need ~350px before the
+     110px actor track - more than the ~304px this card has at 390px, so a fit
+     would mean 3-4 glyph actor labels or an inline-style edit. The swipe stays,
+     but it now advertises itself: a right-edge fade and a gentle day snap. */
+  .ck-heat .activity-scroll {
+    scroll-snap-type: x proximity;
+    overscroll-behavior-x: contain;
+    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+  }
+  .ck-heat .activity-grid > .activity-tick {
+    scroll-snap-align: start;
   }
 }
 `;
@@ -1340,12 +1768,16 @@ function eventDayKey(d: Date): string {
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }
 
-function daySeparatorLabel(d: Date, today: Date): string {
+function daySeparatorLabel(
+  d: Date,
+  today: Date,
+  t: (key: string) => string
+): string {
   const key = eventDayKey(d);
   const tomorrow = new Date(today);
   tomorrow.setDate(today.getDate() + 1);
-  if (key === eventDayKey(today)) return "Today";
-  if (key === eventDayKey(tomorrow)) return "Tomorrow";
+  if (key === eventDayKey(today)) return t("cockpit.today");
+  if (key === eventDayKey(tomorrow)) return t("cockpit.tomorrow");
   return d.toLocaleDateString(undefined, {
     weekday: "short",
     day: "numeric",
@@ -1356,11 +1788,12 @@ function daySeparatorLabel(d: Date, today: Date): string {
 /** Group events by calendar day, keeping the server order inside each day. */
 function groupByDay(
   events: CockpitData["upcoming_events"],
-  today: Date
+  today: Date,
+  t: (key: string) => string
 ): { label: string; events: CockpitData["upcoming_events"] }[] {
   const grouped: { label: string; events: CockpitData["upcoming_events"] }[] = [];
   for (const event of events) {
-    const label = daySeparatorLabel(new Date(event.starts_at), today);
+    const label = daySeparatorLabel(new Date(event.starts_at), today, t);
     const last = grouped[grouped.length - 1];
     if (last && last.label === label) last.events.push(event);
     else grouped.push({ label, events: [event] });
@@ -1399,7 +1832,7 @@ function findFreeSpot(existing: { x: number; y: number }[]): { x: number; y: num
   return { x: 10 + Math.random() * 80, y: 10 + Math.random() * 80 };
 }
 
-/* --- task board widget: client-side rule engine + multi-key sort ----------
+/* --- Mission Board widget: client-side rule engine + multi-key sort ----------
    Rules form a tree instead of a flat AND list: every group carries its own
    operator and mixes rules with nested sub-groups, up to MAX_GROUP_DEPTH deep,
    so '(A and B) or (C and D)' is expressible. Sorting is an ordered list of
@@ -2076,19 +2509,323 @@ function saveCockpitRules(state: TaskFilterState): void {
   });
 }
 
+/* ---------------------------------------------------------------------------
+   Event details sheet — the Chronology row's pop-up.
+
+   The cockpit payload only carries id / title / starts_at / kind, so the sheet
+   resolves the full record from GET /api/user/events (there is no
+   GET /events/:id) and selects the row with the same id out of a one-day
+   window around that row's own start. The lookup is best-effort: if it fails,
+   the sheet still opens on the fields the row already had.
+
+   Modal plumbing lives here so the page stays declarative: role=dialog +
+   aria-modal + aria-labelledby, scroll lock, Escape, scrim click, focus in on
+   open (focus back to the row is the page's close handler), Tab kept inside.
+   ------------------------------------------------------------------------- */
+
+type EventRecord = {
+  id: string;
+  title: string;
+  startsAt: string;
+  endsAt?: string | null;
+  kind?: string | null;
+  notes?: string | null;
+  allDay?: boolean;
+  /** Not served by /api/user/events today; rendered when a payload has it. */
+  location?: string | null;
+  calendar?: string | null;
+};
+
+function eventDate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function eventTime(d: Date): string {
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function EventDetails({ seed, onClose }: { seed: CockpitEvent; onClose: () => void }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const [record, setRecord] = useState<EventRecord | null>(null);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  /* Long description: `notesOpen` is the user's choice, `notesOverflow` is
+     measured (scrollHeight against the five-line clamp), never guessed. */
+  const descRef = useRef<HTMLDivElement | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesOverflow, setNotesOverflow] = useState(false);
+
+  const measureNotes = useCallback(() => {
+    const el = descRef.current;
+    if (!el) return;
+    /* Five lines at the element's own 12.5px/1.55 type — the same cap as
+       .ck-ev-desc's max-height: 7.75em. Measured against the content height,
+       so it reads the same whether the block is clamped or open. */
+    const lineHeight = parseFloat(window.getComputedStyle(el).lineHeight) || 19.375;
+    setNotesOverflow(el.scrollHeight > lineHeight * 5 + 1);
+  }, []);
+
+  /* A different event always opens collapsed (declared before the measure
+     effect so a fresh mount/event can never reset a measured state). */
+  useEffect(() => {
+    setNotesOpen(false);
+    setNotesOverflow(false);
+  }, [seed.id]);
+
+  useEffect(() => {
+    measureNotes();
+  }, [measureNotes, seed.id, record?.notes, notesOpen]);
+
+  /* Re-measure when the sheet's width (and so the wrap) changes. */
+  useEffect(() => {
+    const el = descRef.current;
+    if (typeof ResizeObserver === "undefined" || !el) return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => measureNotes());
+    });
+    ro.observe(el);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [measureNotes, record?.notes]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const start = eventDate(seed.starts_at);
+    const at = start ? start.getTime() : Date.now();
+    const from = new Date(at - 12 * 3600_000).toISOString();
+    const to = new Date(at + 36 * 3600_000).toISOString();
+    api<{ events?: EventRecord[] }>(
+      `/api/user/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const match = (res.events ?? []).find((row) => row.id === seed.id);
+        if (match) setRecord(match);
+        else setDetailFailed(true);
+      })
+      .catch(() => {
+        if (!cancelled) setDetailFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [seed.id, seed.starts_at]);
+
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const node = dialogRef.current;
+      if (!node) return;
+      const focusable = Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === node)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose]);
+
+  const start = eventDate(record?.startsAt ?? seed.starts_at);
+  const end = eventDate(record?.endsAt ?? null);
+  const kind = record?.kind ?? seed.kind;
+  const title = record?.title ?? seed.title;
+  const allDay = record?.allDay === true;
+  const notes = record?.notes?.trim() || null;
+  const location = record?.location?.trim() || null;
+  const calendar = record?.calendar?.trim() || null;
+  const dayLabel = start
+    ? start.toLocaleDateString(undefined, {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })
+    : null;
+  const timeSpan = allDay
+    ? "All day"
+    : start
+      ? `${eventTime(start)}${end ? ` – ${eventTime(end)}` : ""}`
+      : null;
+
+  return (
+    <div
+      className="ck-overlay"
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        // keep the browser from moving focus to <body> under the closing sheet
+        e.preventDefault();
+        onClose();
+      }}
+    >
+      <div
+        className="ck-modal ev"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ck-ev-title"
+        ref={dialogRef}
+        tabIndex={-1}
+      >
+        <div className="ck-modal-head">
+          <span className="ck-ev-kicker">
+            <span>{kind === "reminder" ? "Reminder" : t("cockpit.event")}</span>
+            <span aria-hidden="true">·</span>
+            <span>{t("cockpit.chronology")}</span>
+          </span>
+          <button
+            type="button"
+            className="ck-modal-close"
+            aria-label={t("common.close")}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="ck-ev-body">
+          <h2 className="ck-ev-title" id="ck-ev-title">
+            {title}
+          </h2>
+          {(dayLabel || timeSpan) && (
+            <div className="ck-ev-when">
+              {dayLabel && <span>{dayLabel}</span>}
+              {timeSpan && <span className="ck-ev-time">{timeSpan}</span>}
+            </div>
+          )}
+
+          {(calendar || location) && (
+            <dl className="ck-ev-facts">
+              {calendar && (
+                <>
+                  <dt className="ck-ev-fact-k">Calendar</dt>
+                  <dd className="ck-ev-fact-v">{calendar}</dd>
+                </>
+              )}
+              {location && (
+                <>
+                  <dt className="ck-ev-fact-k">Location</dt>
+                  <dd className="ck-ev-fact-v">{location}</dd>
+                </>
+              )}
+            </dl>
+          )}
+
+          {notes && (
+            <>
+              <p className="ck-ev-fact-k" style={{ margin: "12px 0 0" }}>
+                Description
+              </p>
+              <div
+                id="ck-ev-notes"
+                ref={descRef}
+                className={`ck-ev-desc${notesOpen ? " is-open" : ""}${
+                  notesOverflow ? " is-clipped" : ""
+                }`}
+              >
+                {notes}
+              </div>
+              {notesOverflow && (
+                <button
+                  type="button"
+                  className="ck-ev-more"
+                  aria-expanded={notesOpen}
+                  aria-controls="ck-ev-notes"
+                  onClick={() => setNotesOpen((open) => !open)}
+                >
+                  {notesOpen ? "View less" : "View more"}
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+              )}
+            </>
+          )}
+
+          {loading && <p className="ck-ev-note">{t("common.loading")}</p>}
+          {!loading && detailFailed && (
+            <p className="ck-ev-note">Full details could not be loaded.</p>
+          )}
+        </div>
+
+        <div className="ck-ev-foot">
+          <button type="button" className="ck-ev-btn" onClick={onClose}>
+            {t("common.close")}
+          </button>
+          <button
+            type="button"
+            className="ck-ev-btn primary"
+            onClick={() => {
+              onClose();
+              navigate("/chronology");
+            }}
+          >
+            Open in calendar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function CockpitPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const { t } = useI18n();
+  /* The loaders below are stable callbacks (effects depend on their identity),
+     so they read the translator through a ref: picking a language must not
+     refetch the cockpit. Everything rendered re-renders through t directly. */
+  const tRef = useRef(t);
+  tRef.current = t;
+  /* What the "user" assignee id reads as — the signed-in person's own name, or
+     "Me" until the profile has one. Display only: the rule tree still matches
+     the raw id "user" through itemName's own resolution. */
+  const selfName = user?.displayName?.trim() || "Me";
   const isMobile = useIsMobile();
   const [data, setData] = useState<CockpitData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
-  // POP-UPS: messages inbox (CommandBar right slice) and the raw-log peek
-  // (heat widget). inboxNonce bumps when the composer sends so the slice
-  // refreshes its unread count immediately.
+  // POP-UPS: comms pop-up (CommandBar right slice) and the raw-log peek
+  // (heat widget). `comms` feeds the trigger's unread badge + newest title and
+  // is refetched with the cockpit data and again when the pop-up closes.
   const [inboxOpen, setInboxOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
-  const [inboxNonce, setInboxNonce] = useState(0);
+  const [comms, setComms] = useState<{ unread: number; newestTitle: string | null }>({
+    unread: 0,
+    newestTitle: null,
+  });
   const [memoOpen, setMemoOpen] = useState(false);
   const [memos, setMemos] = useState<Memo[] | null>(null);
   const [focusMemoId, setFocusMemoId] = useState<string | null>(null);
@@ -2100,15 +2837,23 @@ export function CockpitPage() {
   const [draft, setDraft] = useState("");
   const [dragPos, setDragPos] = useState<{ id: string; x: number; y: number } | null>(null);
   const [tbOpen, setTbOpen] = useState(false);
-  // fixed-portal anchor for the task-board filter popover (top/left of document)
+  // fixed-portal anchor for the Mission Board filter popover (top/left of
+  // document)
   const [tbPopPos, setTbPopPos] = useState<{ top: number; left: number } | null>(null);
   const tbFilterRef = useRef<HTMLButtonElement | null>(null);
   // Notion-style centre peek for a task row (shared CardPeek component)
   const [peekTaskId, setPeekTaskId] = useState<string | null>(null);
-  // account-scoped filter/sort for the task board widget (server prefs first,
-  // legacy localStorage as the migration seed — see the prefs effect below)
+  // Chronology row → event details sheet. The seed is what the cockpit payload
+  // already knows (id / title / starts_at / kind); the sheet upgrades it from
+  // GET /api/user/events and still renders if that request fails. The opener
+  // node is kept so focus can go back to the row on close.
+  const [peekEvent, setPeekEvent] = useState<CockpitEvent | null>(null);
+  const eventOpenerRef = useRef<HTMLElement | null>(null);
+  // account-scoped filter/sort for the Mission Board widget (server prefs
+  // first, legacy localStorage as the migration seed — see the prefs effect)
   const [tbFilter, setTbFilter] = useState<TaskFilterState>(() => loadTaskFilter());
   const [tbDraft, setTbDraft] = useState<TaskFilterState>(() => loadTaskFilter());
+  const [prioColors, setPrioColors] = useState<string[]>([]);
   /** True once the user applies a change: their state then wins over whatever
    *  prefs GET returns, because its own PATCH is already queued. */
   const editedRef = useRef(false);
@@ -2117,22 +2862,36 @@ export function CockpitPage() {
   const inflight = useRef(false);
   const boardRef = useRef<HTMLDivElement | null>(null);
 
+  /** Comms trigger: unread count + newest notification title (no polling). */
+  const loadComms = useCallback(async () => {
+    try {
+      const res = await api<{ items: { title: string; read: boolean; derived: boolean }[]; unread: number }>(
+        "/api/user/notifications"
+      );
+      const newest = res.items.find((item) => !item.read && !item.derived) ?? res.items[0] ?? null;
+      setComms({ unread: res.unread, newestTitle: newest?.title ?? null });
+    } catch {
+      /* the trigger stays quiet; the next cockpit load retries */
+    }
+  }, []);
+
   const load = useCallback(async () => {
     // "focus" and "visibilitychange" can both fire when the window regains
     // focus; without this guard that would fire two overlapping requests.
     if (inflight.current) return;
     inflight.current = true;
+    void loadComms();
     try {
       const res = await api<CockpitData>("/api/user/cockpit");
       setData(res);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load cockpit data.");
+      setError(err instanceof Error ? err.message : tRef.current("cockpit.loadError"));
     } finally {
       inflight.current = false;
       setLoading(false);
     }
-  }, []);
+  }, [loadComms]);
 
   const loadMemos = useCallback(async () => {
     try {
@@ -2140,7 +2899,7 @@ export function CockpitPage() {
       setMemos(res.items);
       setMemoError(null);
     } catch (err) {
-      setMemoError(err instanceof Error ? err.message : "Failed to load memos.");
+      setMemoError(err instanceof Error ? err.message : tRef.current("cockpit.memoLoadError"));
     }
   }, []);
 
@@ -2211,6 +2970,17 @@ export function CockpitPage() {
     api<{ prefs: Record<string, unknown> }>(PREFS_PATH)
       .then((res) => {
         if (cancelled) return;
+        // Priority dots follow the user's configured levels (Kanban > Priorities).
+        const levels = res.prefs?.["priorities"];
+        if (Array.isArray(levels)) {
+          setPrioColors(
+            levels.map((lv) =>
+              lv && typeof lv === "object" && typeof (lv as { color?: unknown }).color === "string"
+                ? (lv as { color: string }).color
+                : "",
+            ),
+          );
+        }
         const fromServer = normalizeTaskFilter(res.prefs?.[COCKPIT_PREFS_KEY]);
         if (fromServer) {
           try {
@@ -2274,7 +3044,7 @@ export function CockpitPage() {
     return () => clearTimeout(id);
   }, [focusMemoId]);
 
-  /** Open the note board; focusId (a widget-row click) triggers the halo and a
+  /** Open the Memo Board; focusId (a widget-row click) triggers the halo and a
    *  soft scroll-to so the tapped memo is visible in a crowded board. */
   function openMemoBoard(memoId?: string | null) {
     setSelectMode(false);
@@ -2282,6 +3052,27 @@ export function CockpitPage() {
     setMemoOpen(true);
     if (memoId) setFocusMemoId(memoId);
   }
+
+  /** Open the event details sheet for a Chronology row (click or Enter/Space);
+   *  the row node is remembered so focus can return to it. */
+  const openEventPeek = useCallback((event: CockpitEvent, opener: HTMLElement) => {
+    eventOpenerRef.current = opener;
+    setPeekEvent(event);
+  }, []);
+
+  const closeEventPeek = useCallback(() => {
+    const opener = eventOpenerRef.current;
+    eventOpenerRef.current = null;
+    setPeekEvent(null);
+    // the row that opened the sheet is still mounted, so focus goes back to it.
+    // Two passes: a scrim click's default focus handling can land on <body>
+    // after the first frame, so re-assert once the browser has finished.
+    const restore = () => {
+      if (opener && opener.isConnected) opener.focus();
+    };
+    requestAnimationFrame(restore);
+    window.setTimeout(restore, 0);
+  }, []);
 
   /** Mass delete: only runs from the explicit DELETE button in select mode. */
   async function deleteSelectedMemos() {
@@ -2294,11 +3085,29 @@ export function CockpitPage() {
       setMemos((prev) => (prev ?? []).filter((m) => !ids.includes(m.id)));
       setMemoError(null);
     } catch (err) {
-      setMemoError(err instanceof Error ? err.message : "Could not delete memo.");
+      setMemoError(err instanceof Error ? err.message : t("cockpit.memoDeleteError"));
       void loadMemos();
     }
     setSelIds([]);
     setSelectMode(false);
+  }
+
+  /** Single-memo delete from a card's own × button: no confirm dialog, the
+   *  card leaves state immediately and is restored if DELETE fails. Reuses the
+   *  same DELETE /api/user/memos/:id path as the select-mode mass delete. */
+  async function deleteMemo(id: string) {
+    const snapshot = memoList; // closure copy, used as the rollback target
+    setMemos((prev) => (prev ?? []).filter((m) => m.id !== id));
+    setSelIds((prev) => prev.filter((selId) => selId !== id));
+    setEditingId((prev) => (prev === id ? null : prev));
+    setFocusMemoId((prev) => (prev === id ? null : prev));
+    try {
+      await api(`/api/user/memos/${id}`, { method: "DELETE" });
+      setMemoError(null);
+    } catch (err) {
+      setMemos(snapshot);
+      setMemoError(err instanceof Error ? err.message : t("cockpit.memoDeleteError"));
+    }
   }
 
   const items: BoardItem[] = data?.kanban_items ?? [];
@@ -2325,23 +3134,37 @@ export function CockpitPage() {
     };
   }, []);
 
-  const eventGroups = groupByDay(upcoming, now);
+  /* Chronology is a 3-row teaser of the soonest events ON A PHONE; the desktop
+     cockpit keeps its original full list (the user reverted the desktop
+     restructure, so the cap is a mobile affordance only). */
+  const sortedUpcoming = [...upcoming].sort(
+    (a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime()
+  );
+  const chronoEvents = isMobile ? sortedUpcoming.slice(0, CHRONO_ROWS) : sortedUpcoming;
+  const eventGroups = groupByDay(chronoEvents, now, t);
+  const moreEvents = Math.max(0, upcoming.length - chronoEvents.length);
+  /* Telemetry head: the catalogue owns the wording (ActivityHeatmap has no hook
+     of its own, so the same string is handed to it). A build without the key
+     falls back to "Telemetry" instead of painting the raw dot-path. */
+  const telemetryRaw = t("cockpit.telemetryPanel");
+  const telemetryLabel = telemetryRaw === "cockpit.telemetryPanel" ? "Telemetry" : telemetryRaw;
   const pending = data?.pending_tasks ?? 0;
 
-  /* task board widget: rule-tree client filtering over already-fetched cards.
-     Assignment resolves the 'assignedTo' value ("user" → "Me", agent id → name
-     via /api/user/agents), falling back to the legacy assignee id the cockpit
-     endpoint still ships. Same resolvedName() pattern as KanbanPage. */
-  const itemName = (item: BoardItem): string | null => {
+  /* Mission Board widget: rule-tree client filtering over already-fetched cards.
+     Assignment resolves the 'assignedTo' value ("user" → the signed-in person's
+     name, agent id → name via /api/user/agents), falling back to the legacy
+     assignee id the cockpit endpoint still ships. Same resolvedName() pattern as
+     KanbanPage. `selfName` is passed in so the helper stays pure. */
+  const itemName = (item: BoardItem, selfName: string): string | null => {
     const value = item.assigned_to ?? (item.assignee_agent_id || null);
     if (!value) return null;
-    if (value === "user") return "Me";
+    if (value === "user") return selfName;
     return agentById.current.get(value)?.name ?? value;
   };
   const boardItems = sortBoardItems(
-    items.filter((item) => groupMatches(tbFilter.root, item, itemName(item))),
+    items.filter((item) => groupMatches(tbFilter.root, item, itemName(item, selfName))),
     tbFilter.sorts,
-    itemName
+    (item) => itemName(item, selfName)
   );
   const filterSummary = filterStateLabel(tbFilter);
 
@@ -2417,7 +3240,7 @@ export function CockpitPage() {
       }
       return res.item;
     } catch (err) {
-      setMemoError(err instanceof Error ? err.message : "Could not create memo.");
+      setMemoError(err instanceof Error ? err.message : t("cockpit.memoCreateError"));
       return null;
     }
   }
@@ -2434,7 +3257,7 @@ export function CockpitPage() {
     const content = lines.slice(1).join("\n").slice(0, 4000);
     setEditingId(null);
     void patchMemo(memo.id, { title, content }).catch((err) => {
-      setMemoError(err instanceof Error ? err.message : "Could not save memo.");
+      setMemoError(err instanceof Error ? err.message : t("cockpit.memoSaveError"));
     });
   }
 
@@ -2468,7 +3291,7 @@ export function CockpitPage() {
       const y = Math.min(94, Math.max(2, memo.y + ((ev.clientY - startY) / rect.height) * 100));
       setDragPos(null);
       void patchMemo(memo.id, { x, y }).catch((err) => {
-        setMemoError(err instanceof Error ? err.message : "Could not save position.");
+        setMemoError(err instanceof Error ? err.message : t("cockpit.memoSaveError"));
       });
     };
     setDragPos({ id: memo.id, x: memo.x, y: memo.y });
@@ -2492,13 +3315,13 @@ export function CockpitPage() {
           <div className="error-text" role="alert">
             {error}{" "}
             <button type="button" className="btn btn-sm" onClick={() => void load()}>
-              Retry
+              {t("common.retry")}
             </button>
           </div>
         )}
 
         {loading && !data ? (
-          <p className="muted">Loading cockpit…</p>
+          <p className="muted">{t("cockpit.loading")}</p>
         ) : (
           <>
             <CommandBar
@@ -2506,11 +3329,11 @@ export function CockpitPage() {
               nextEvent={
                 upcoming[0] ? { title: upcoming[0].title, startsAt: upcoming[0].starts_at } : null
               }
-              // the right slice is now the live MESSAGES inbox strip; the
-              // CommandBar fetches/polls it itself, and non-row clicks bubble
-              // to the delegated listener which also opens the inbox
+              // the right slice is the COMMS strip: label + unread badge +
+              // newest notification title, fed by the cockpit data load below
+              // (no polling); non-row clicks bubble to the delegated listener
               onOpenInbox={() => setInboxOpen(true)}
-              inboxNonce={inboxNonce}
+              comms={comms}
             />
 
             <section className="ck-instruments" aria-label="Instrument deck">
@@ -2519,7 +3342,8 @@ export function CockpitPage() {
                 aria-labelledby="memo-title"
                 role="button"
                 tabIndex={0}
-                title="Open the quick-note board"
+                title={t("cockpit.memoBoard")}
+                style={{ cursor: "pointer" }}
                 onClick={() => openMemoBoard()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -2527,15 +3351,14 @@ export function CockpitPage() {
                     openMemoBoard();
                   }
                 }}
-                style={{ cursor: "pointer" }}
               >
                 <div className="ck-panel-head">
-                  <h2 id="memo-title">Quick note</h2>
+                  <h2 id="memo-title">{t("cockpit.memoBoard")}</h2>
                   <button
                     type="button"
                     className="ck-memo-icon"
-                    aria-label="Pin a new quick note"
-                    title="Pin a new quick note"
+                    aria-label="New memo"
+                    title="New memo"
                     onClick={(e) => {
                       e.stopPropagation();
                       void createMemo({ silent: true });
@@ -2559,12 +3382,12 @@ export function CockpitPage() {
                           void loadMemos();
                         }}
                       >
-                        Retry
+                        {t("common.retry")}
                       </button>
                     </div>
-                  ) : (memos ?? []).length === 0 ? (
-                    // empty state is clickable too: the whole article opens the board
-                    <p className="ck-empty">No quick notes yet</p>
+                  ) : memoList.length === 0 ? (
+                    // the empty state is clickable too: the whole panel opens the board
+                    <p className="ck-empty">{t("cockpit.noMemos")}</p>
                   ) : (
                     <>
                       {memoList.slice(0, 4).map((memo) => (
@@ -2573,7 +3396,7 @@ export function CockpitPage() {
                           className="ck-memo-line"
                           role="button"
                           tabIndex={0}
-                          title={`Open this note: ${memo.title || "Untitled"}`}
+                          title={memo.title || t("cockpit.untitled")}
                           onClick={(e) => {
                             e.stopPropagation();
                             openMemoBoard(memo.id);
@@ -2586,7 +3409,9 @@ export function CockpitPage() {
                             }
                           }}
                         >
-                          <span className="ck-memo-line-title">{memo.title || "Untitled"}</span>
+                          <span className="ck-memo-line-title">
+                            {memo.title || t("cockpit.untitled")}
+                          </span>
                           <span className="ck-memo-line-date">
                             ·{" "}
                             {new Date(memo.createdAt).toLocaleDateString(undefined, {
@@ -2597,7 +3422,9 @@ export function CockpitPage() {
                         </div>
                       ))}
                       {memoList.length > 4 && (
-                        <div className="ck-memo-more">+{memoList.length - 4} more</div>
+                        <div className="ck-memo-more">
+                          +{t("cockpit.moreMemos", { count: memoList.length - 4 })}
+                        </div>
                       )}
                     </>
                   )}
@@ -2605,8 +3432,8 @@ export function CockpitPage() {
               </article>
 
               <article
-                className="fc-panel ck-panel ck-heat"
-                aria-label="Activity heatmap — click for raw logs"
+                className="fc-panel ck-panel ck-heat ck-telemetry"
+                aria-label={telemetryLabel}
                 role="button"
                 tabIndex={0}
                 title="Open the raw activity logs"
@@ -2619,7 +3446,7 @@ export function CockpitPage() {
                   }
                 }}
               >
-                <ActivityHeatmap />
+                <ActivityHeatmap label={telemetryLabel} />
               </article>
             </section>
 
@@ -2627,12 +3454,16 @@ export function CockpitPage() {
               <div className="ck-column">
                 <section
                   className="fc-panel ck-panel ck-tb-panel"
-                  aria-labelledby="taskboard-title"
+                  aria-labelledby="mission-board-title"
+                  role="button"
+                  tabIndex={0}
+                  title={t("cockpit.missionBoard")}
                   onClick={() => navigate("/kanban")}
+                  onKeyDown={(e) => onRowKey(e, "/kanban")}
                 >
                   <div className="ck-panel-head">
                     <span className="ck-filter-chip-head">
-                      <h2 id="taskboard-title">Task board</h2>
+                      <h2 id="mission-board-title">{t("cockpit.missionBoard")}</h2>
                       {filterSummary && (
                         <span className="ck-filter-chip" title={filterSummary}>
                           {filterSummary}
@@ -2651,6 +3482,7 @@ export function CockpitPage() {
                           e.stopPropagation();
                           openFilterPopover();
                         }}
+                        onKeyDown={(e) => e.stopPropagation()}
                       >
                         <svg
                           width="15"
@@ -2717,9 +3549,9 @@ export function CockpitPage() {
                   )}
                   <div className="ck-panel-body ck-rows">
                     {boardItems.length === 0 && items.length === 0 ? (
-                      <p className="ck-empty">Nothing open. Done cards don’t show here.</p>
+                      <p className="ck-empty">{t("cockpit.boardNothing")}</p>
                     ) : boardItems.length === 0 ? (
-                      <p className="ck-empty">No cards match the current filters.</p>
+                      <p className="ck-empty">{t("cockpit.boardNoMatch")}</p>
                     ) : (
                       boardItems.map((item) => {
                         const agent = item.assignee_agent_id
@@ -2745,6 +3577,11 @@ export function CockpitPage() {
                           >
                             <span
                               className={`ck-prio ${priorityClass(item.priority)}`}
+                              style={
+                                item.priority > 0 && prioColors[item.priority]
+                                  ? { background: prioColors[item.priority] }
+                                  : undefined
+                              }
                               aria-label={`Priority ${item.priority}`}
                             />
                             <span className="ck-row-title">{item.title}</span>
@@ -2766,48 +3603,104 @@ export function CockpitPage() {
               </div>
 
               <div className="ck-column">
-                <section className="fc-panel ck-panel" aria-labelledby="events-title">
+                <section
+                  className="fc-panel ck-panel ck-chrono"
+                  aria-labelledby="chronology-title"
+                  role="button"
+                  tabIndex={0}
+                  title={t("cockpit.chronology")}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => navigate("/chronology")}
+                  onKeyDown={(e) => onRowKey(e, "/chronology")}
+                >
                   <div className="ck-panel-head">
-                    <h2 id="events-title">Upcoming events</h2>
-                    <span className="ck-panel-hint">{upcoming.length} scheduled</span>
+                    <h2 id="chronology-title">{t("cockpit.chronology")}</h2>
+                    <span className="ck-panel-hint">{t("cockpit.scheduled", { count: upcoming.length })}</span>
                   </div>
                   <div className="ck-panel-body ck-rows">
                     {eventGroups.length === 0 ? (
-                      <p className="ck-empty">No events in the pipeline.</p>
+                      <p className="ck-empty">{t("cockpit.chronologyEmpty")}</p>
                     ) : (
-                      eventGroups.map((group) => (
-                        <div key={group.label}>
-                          <div className="ck-day-sep">{group.label}</div>
-                          {group.events.map((event) => {
-                            const start = new Date(event.starts_at);
-                            return (
-                              <div
-                                key={event.id}
-                                className="ck-row"
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => navigate("/calendar")}
-                                onKeyDown={(e) => onRowKey(e, "/calendar")}
-                              >
-                                <span className="ck-mark event" aria-hidden="true" />
-                                <span className="ck-row-title">{event.title}</span>
-                                <span className="ck-tag">Event</span>
-                                <span className="ck-row-time">
-                                  {start.toLocaleTimeString(undefined, {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ))
+                      <>
+                        {eventGroups.map((group) => (
+                          <div key={group.label}>
+                            <div className="ck-day-sep">{group.label}</div>
+                            {group.events.map((event) => {
+                              const start = new Date(event.starts_at);
+                              return (
+                                <div
+                                  key={event.id}
+                                  className="ck-row"
+                                  role="button"
+                                  tabIndex={0}
+                                  title={event.title}
+                                  onClick={(e) => {
+                                    // an event row opens its own details sheet;
+                                    // stopPropagation keeps the panel's
+                                    // /chronology navigation from firing too
+                                    e.stopPropagation();
+                                    openEventPeek(event, e.currentTarget);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    e.stopPropagation();
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      openEventPeek(event, e.currentTarget);
+                                    }
+                                  }}
+                                >
+                                  <span className="ck-mark event" aria-hidden="true" />
+                                  <span className="ck-row-title">{event.title}</span>
+                                  <span className="ck-tag">{t("cockpit.event")}</span>
+                                  <span className="ck-row-time">
+                                    {start.toLocaleTimeString(undefined, {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
+                        {moreEvents > 0 && (
+                          <p className="ck-panel-more">+{moreEvents} more</p>
+                        )}
+                      </>
                     )}
                   </div>
                 </section>
               </div>
             </div>
+
+            {/* Memo Board trigger: the panel left the deck, so memos now live
+                behind this FAB. It opens the same modal, which keeps add /
+                edit / delete and the board's own scrolling. */}
+            <button
+              type="button"
+              className="ck-memo-fab"
+              aria-label={`${t("cockpit.memoBoard")} (${memoList.length})`}
+              title={t("cockpit.memoBoard")}
+              onClick={() => openMemoBoard()}
+            >
+              <svg
+                className="ck-memo-fab-glyph"
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M14.5 3.75H7.75A2.25 2.25 0 0 0 5.5 6v12a2.25 2.25 0 0 0 2.25 2.25h8.5A2.25 2.25 0 0 0 18.5 18V7.75l-4-4Z" />
+                <path d="M14.5 3.75v4h4" />
+                <path d="M8.75 12.25h6.5M8.75 15.75h4.25" />
+              </svg>
+              <span className="ck-memo-fab-count" aria-hidden="true">{memoList.length}</span>
+            </button>
           </>
         )}
       </div>
@@ -2822,12 +3715,23 @@ export function CockpitPage() {
 
       {inboxOpen && (
         <MessagesInbox
-          onClose={() => setInboxOpen(false)}
-          onMutated={() => setInboxNonce((n) => n + 1)}
+          onClose={() => {
+            setInboxOpen(false);
+            void loadComms();
+          }}
+          onMutated={() => void loadComms()}
         />
       )}
 
       {logsOpen && <ActivityLogPeek onClose={() => setLogsOpen(false)} />}
+
+      {/* Chronology row → event details sheet. Same Frost sheet vocabulary as
+          the Memo Board pop-up, one instance, driven by the clicked row.
+          Portalled to <body>: the cockpit sits inside a z-index:1 stacking
+          context, so an in-tree overlay painted *under* the fixed sidebar —
+          the scrim would neither dim it nor swallow clicks there. */}
+      {peekEvent &&
+        createPortal(<EventDetails seed={peekEvent} onClose={closeEventPeek} />, document.body)}
 
       {memoOpen && (
         <div
@@ -2839,9 +3743,9 @@ export function CockpitPage() {
             }
           }}
         >
-          <div className="ck-modal memos" role="dialog" aria-label="Quick note board">
+          <div className="ck-modal memos" role="dialog" aria-label={t("cockpit.memoBoard")}>
             <div className="ck-modal-head">
-              <h2>Quick note board</h2>
+              <h2>{t("cockpit.memoBoard")}</h2>
               <button
                 type="button"
                 className="ck-modal-close"
@@ -2859,14 +3763,14 @@ export function CockpitPage() {
             <div className="ck-mboard-toolbar">
               {selectMode ? (
                 <span className="ck-selbar" role="status">
-                  <span className="ck-selbar-count">{selIds.length} selected</span>
+                  <span className="ck-selbar-count">{t("cockpit.selected", { count: selIds.length })}</span>
                   <button
                     type="button"
                     className="ck-mboard-btn danger"
                     disabled={selIds.length === 0}
                     onClick={() => void deleteSelectedMemos()}
                   >
-                    DELETE
+                    {t("common.delete")}
                   </button>
                   <button
                     type="button"
@@ -2876,12 +3780,12 @@ export function CockpitPage() {
                       setSelIds([]);
                     }}
                   >
-                    CANCEL
+                    {t("common.cancel")}
                   </button>
                 </span>
               ) : (
                 <span className="ck-mboard-hint">
-                  Drag stickers to place them · click to edit — first line becomes the title
+                  {isMobile ? t("cockpit.memoHintMobile") : t("cockpit.memoHintDesktop")}
                 </span>
               )}
               <button
@@ -2893,7 +3797,7 @@ export function CockpitPage() {
                   setSelIds([]);
                 }}
               >
-                {selectMode ? "EXIT SELECT" : "SELECT"}
+                {selectMode ? t("cockpit.exitSelect") : t("cockpit.select")}
               </button>
               <button
                 type="button"
@@ -2916,8 +3820,11 @@ export function CockpitPage() {
                 // Clicking bare board surface pins a note at that position
                 // (click % coords) — works on an empty board too. Sticker
                 // pointer-downs stop propagation; a just-ended drag is ignored.
+                // Desktop only: at <=760px (isMobile mirrors MOBILE_MAX 760 and
+                // the mobile CSS query) the surface never adds — the toolbar +
+                // is the sole create affordance there.
                 onClick={(e) => {
-                  if (selectMode || editingId) return;
+                  if (isMobile || selectMode || editingId) return;
                   const target = e.target as Element;
                   if (target.closest(".ck-sticker, .ck-mboard-btn, .ck-memo-icon")) return;
                   if (didDrag.current) {
@@ -2939,7 +3846,7 @@ export function CockpitPage() {
               >
                 {memoList.length === 0 ? (
                   <p className="ck-empty" style={{ padding: 14 }}>
-                    Click anywhere on this board to pin a note there.
+                    {isMobile ? t("cockpit.boardEmptyMobile") : t("cockpit.boardEmpty")}
                   </p>
                 ) : (
                   memoList.map((memo) => {
@@ -2980,6 +3887,23 @@ export function CockpitPage() {
                           if (!selectMode) startEditing(memo);
                         }}
                       >
+                        {/* Instant delete: never lets the pointer/click reach the
+                            sticker (no drag, no edit, no board click-to-pin). */}
+                        <button
+                          type="button"
+                          className="ck-memo-x"
+                          aria-label="Delete memo"
+                          title="Delete memo"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void deleteMemo(memo.id);
+                          }}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        >
+                          ×
+                        </button>
                         {selectMode && !editing && (
                           <span
                             className={`ck-stick-check${selected ? " on" : ""}`}
@@ -3011,12 +3935,12 @@ export function CockpitPage() {
                               onMouseDown={(e) => e.preventDefault()}
                               onClick={() => commitEditing(memo)}
                             >
-                              Done
+                              {t("cockpit.done")}
                             </button>
                           </>
                         ) : (
                           <>
-                            <p className="ck-stick-title">{memo.title || "Untitled"}</p>
+                            <p className="ck-stick-title">{memo.title || t("cockpit.untitled")}</p>
                             {memo.content && <p className="ck-stick-content">{memo.content}</p>}
                             <div className="ck-stick-date">
                               {new Date(memo.createdAt).toLocaleDateString(undefined, {

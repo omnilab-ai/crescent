@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { CabinBackground } from "../components/CabinBackground";
 import { useAuth } from "../hooks/useAuth";
+import { LOCALE_LABELS, isLocale, useI18n } from "../i18n";
+import { composeDisplayName } from "../lib/user";
 
 /* ---------------------------------------------------------------------------
    Crescent Settings page.
@@ -9,6 +11,10 @@ import { useAuth } from "../hooks/useAuth";
    Frost rebuild: wraps in .fc-page with frost panels for Account and About.
    The CabinBackground preview/upload remains (component keeps its logic) but is
    restyled through .st-page .settings-section to fit the glacier treatment.
+
+   i18n: every heading/label here goes through useI18n(). The Language panel
+   writes the ACCOUNT preference (users.locale via PATCH /api/user/profile) and
+   applies immediately — no save button, same "Saved" kicker as the name form.
    ------------------------------------------------------------------------- */
 
 const SETTINGS_CSS = `
@@ -53,6 +59,7 @@ const SETTINGS_CSS = `
   display: flex;
   align-items: baseline;
   gap: 10px;
+  min-width: 0;
 }
 .st-panel-title h2 {
   font-size: 14px;
@@ -85,6 +92,165 @@ const SETTINGS_CSS = `
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+/* Your name and Language sit side by side on desktop; below 900px they stack
+   so the 390px viewport never gets a two-column squeeze. */
+.st-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  gap: 16px;
+  align-items: start;
+}
+
+/* Name form: mono kickers over 44px fields; 16px text on phones so iOS
+   does not zoom the viewport on focus. */
+.st-name-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.st-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.st-field > span {
+  font-family: var(--st-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--st-ink-3);
+}
+.st-field input {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--st-ink);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.st-field input::placeholder {
+  color: var(--st-ink-3);
+}
+.st-field input:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.5);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.st-name-preview {
+  margin: 0;
+  font-family: var(--st-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--st-ink-3);
+}
+.st-name-preview strong {
+  color: var(--st-ink);
+  font-weight: 600;
+}
+.st-name-error {
+  margin: 0;
+  font-family: var(--st-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: #b91c1c;
+}
+.st-saved-kicker {
+  font-family: var(--st-mono);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #0f766e;
+}
+.st-panel-actions .btn {
+  min-height: 44px;
+}
+
+/* Language picker: a native select (44px, ellipsis) so all 15 languages get a
+   real listbox + keyboard support on iOS/Android without a modal. */
+.st-lang-select {
+  display: block;
+  position: relative;
+  min-width: 0;
+}
+.st-lang-select select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 34px 0 12px;
+  border: 1px solid var(--st-line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--st-ink);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.25;
+  appearance: none;
+  -webkit-appearance: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.st-lang-select select:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.5);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.st-lang-select select:focus-visible {
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+.st-lang-select::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  width: 8px;
+  height: 8px;
+  margin-top: -6px;
+  border-right: 1.6px solid var(--st-ink-3);
+  border-bottom: 1.6px solid var(--st-ink-3);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+html[dir="rtl"] .st-lang-select select {
+  padding: 0 12px 0 34px;
+}
+html[dir="rtl"] .st-lang-select::after {
+  right: auto;
+  left: 13px;
+}
+.st-lang-hint {
+  margin: 0;
+  color: var(--st-ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .st-duo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .st-name-grid {
+    grid-template-columns: 1fr;
+  }
+  .st-field input {
+    font-size: 16px;
+  }
+  .st-lang-select select {
+    font-size: 16px;
+  }
 }
 
 /* Restyle the existing CabinBackground .settings-section inside the frost shell */
@@ -145,32 +311,215 @@ const SETTINGS_CSS = `
 }
 `;
 
+type NameDraft = { firstName: string; middleName: string; lastName: string };
+
 export function SettingsPage() {
-  const { user, logout } = useAuth();
+  const { t, locale, setLocale } = useI18n();
+  const { user, logout, updateProfile } = useAuth();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
+
+  const [draft, setDraft] = useState<NameDraft>({
+    firstName: "",
+    middleName: "",
+    lastName: "",
+  });
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [nameError, setNameError] = useState("");
+  const [langSaved, setLangSaved] = useState(false);
+  const savedTimer = useRef<number | null>(null);
+  const langTimer = useRef<number | null>(null);
+
+  // Keep the form in step with the session user (mount, and after a save the
+  // hook hands back the canonical payload, so trimmed values snap into place).
+  useEffect(() => {
+    setDraft({
+      firstName: user?.firstName ?? "",
+      middleName: user?.middleName ?? "",
+      lastName: user?.lastName ?? "",
+    });
+  }, [user?.id, user?.firstName, user?.middleName, user?.lastName]);
+
+  useEffect(
+    () => () => {
+      if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
+      if (langTimer.current !== null) window.clearTimeout(langTimer.current);
+    },
+    []
+  );
+
+  const stored: NameDraft = {
+    firstName: user?.firstName ?? "",
+    middleName: user?.middleName ?? "",
+    lastName: user?.lastName ?? "",
+  };
+  const next: NameDraft = {
+    firstName: draft.firstName.trim(),
+    middleName: draft.middleName.trim(),
+    lastName: draft.lastName.trim(),
+  };
+  const dirty =
+    next.firstName !== stored.firstName ||
+    next.middleName !== stored.middleName ||
+    next.lastName !== stored.lastName;
+  const preview = composeDisplayName(next) || user?.email || t("settings.emailFallback");
+
+  const onField = (key: keyof NameDraft) => (event: ChangeEvent<HTMLInputElement>) => {
+    setDraft((prev) => ({ ...prev, [key]: event.target.value }));
+    setSaved(false);
+    setNameError("");
+  };
+
+  const saveName = async () => {
+    if (saving || !dirty) return;
+    setSaving(true);
+    setNameError("");
+    try {
+      await updateProfile({
+        firstName: next.firstName,
+        middleName: next.middleName,
+        lastName: next.lastName,
+      });
+      setSaved(true);
+      if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
+      savedTimer.current = window.setTimeout(() => setSaved(false), 1800);
+    } catch (error) {
+      setNameError(
+        error instanceof Error && error.message ? error.message : t("settings.nameError")
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /* Language is account-level and applies instantly: setLocale() writes the
+     localStorage cache, flips <html lang/dir> and PATCHes the profile. The
+     kicker is the same feedback the name form uses. */
+  const onPickLanguage = (event: ChangeEvent<HTMLSelectElement>) => {
+    const value = event.target.value;
+    if (!isLocale(value)) return;
+    setLocale(value);
+    setLangSaved(true);
+    if (langTimer.current !== null) window.clearTimeout(langTimer.current);
+    langTimer.current = window.setTimeout(() => setLangSaved(false), 1800);
+  };
 
   return (
     <div className="fc-page st-page">
       <style>{SETTINGS_CSS}</style>
       <header className="fc-head st-head">
         <div>
-          <h1 className="fc-title">Settings</h1>
-          <span className="fc-subtitle">Console configuration</span>
+          <h1 className="fc-title">{t("settings.title")}</h1>
+          <span className="fc-subtitle">{t("settings.subtitle")}</span>
         </div>
       </header>
       <div className="fc-body st-body">
+        <div className="st-duo">
+          <section className="fc-panel st-panel">
+            <header className="st-panel-header">
+              <div className="st-panel-title">
+                <h2>{t("settings.nameTitle")}</h2>
+                <span className="st-panel-kicker">{t("settings.kickerProfile")}</span>
+              </div>
+              {saved && <span className="st-saved-kicker">{t("settings.saved")}</span>}
+            </header>
+            <div className="st-panel-body">
+              <div className="st-name-grid">
+                <label className="st-field">
+                  <span>{t("settings.first")}</span>
+                  <input
+                    type="text"
+                    value={draft.firstName}
+                    onChange={onField("firstName")}
+                    placeholder="Carson"
+                    autoComplete="given-name"
+                    maxLength={64}
+                  />
+                </label>
+                <label className="st-field">
+                  <span>{t("settings.middle")}</span>
+                  <input
+                    type="text"
+                    value={draft.middleName}
+                    onChange={onField("middleName")}
+                    placeholder={t("settings.optional")}
+                    autoComplete="additional-name"
+                    maxLength={64}
+                  />
+                </label>
+                <label className="st-field">
+                  <span>{t("settings.last")}</span>
+                  <input
+                    type="text"
+                    value={draft.lastName}
+                    onChange={onField("lastName")}
+                    placeholder="…"
+                    autoComplete="family-name"
+                    maxLength={64}
+                  />
+                </label>
+              </div>
+              <p className="st-name-preview">
+                {t("settings.shownAs")} <strong>{preview}</strong>
+              </p>
+              {nameError && <p className="st-name-error">{nameError}</p>}
+              <div className="st-panel-actions">
+                <button
+                  className="btn btn-primary"
+                  disabled={saving || !dirty}
+                  onClick={() => void saveName()}
+                >
+                  {saving ? t("common.saving") : t("common.save")}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="fc-panel st-panel">
+            <header className="st-panel-header">
+              <div className="st-panel-title">
+                <h2>{t("settings.languageTitle")}</h2>
+                <span className="st-panel-kicker">{t("settings.kickerLocale")}</span>
+              </div>
+              {langSaved && <span className="st-saved-kicker">{t("settings.saved")}</span>}
+            </header>
+            <div className="st-panel-body">
+              {/* Native select: real listbox + keyboard support on iOS and
+                  Android, 44px tall, ellipsis instead of horizontal overflow.
+                  Each language is listed in its own script, English appended
+                  as the secondary hint. */}
+              <div className="st-lang-select">
+                <select
+                  value={locale}
+                  onChange={onPickLanguage}
+                  aria-label={t("settings.languageTitle")}
+                >
+                  {LOCALE_LABELS.map((item) => (
+                    <option key={item.tag} value={item.tag} lang={item.tag}>
+                      {item.native === item.english
+                        ? item.native
+                        : `${item.native} · ${item.english}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="st-lang-hint">{t("settings.languageHint")}</p>
+            </div>
+          </section>
+        </div>
+
         <section className="fc-panel st-panel">
           <header className="st-panel-header">
             <div className="st-panel-title">
-              <h2>Account</h2>
-              <span className="st-panel-kicker">session</span>
+              <h2>{t("settings.accountTitle")}</h2>
+              <span className="st-panel-kicker">{t("settings.kickerSession")}</span>
             </div>
           </header>
           <div className="st-panel-body">
             <p>
-              Signed in as <strong>{user?.email}</strong> — single-user instance with full
-              admin access.
+              {t("settings.signedInAs")} <strong>{user?.displayName || user?.email}</strong> ·{" "}
+              {user?.email}
             </p>
             <div className="st-panel-actions">
               <button
@@ -182,7 +531,7 @@ export function SettingsPage() {
                   navigate("/login");
                 }}
               >
-                Log out
+                {t("settings.logout")}
               </button>
             </div>
           </div>
@@ -193,12 +542,12 @@ export function SettingsPage() {
         <section className="fc-panel st-panel">
           <header className="st-panel-header">
             <div className="st-panel-title">
-              <h2>About</h2>
-              <span className="st-panel-kicker">build</span>
+              <h2>{t("settings.aboutTitle")}</h2>
+              <span className="st-panel-kicker">{t("settings.kickerBuild")}</span>
             </div>
           </header>
           <div className="st-panel-body">
-            <p>Project Crescent Phase 1 — backend + shell. More settings in later phases.</p>
+            <p>{t("settings.aboutBody")}</p>
           </div>
         </section>
       </div>

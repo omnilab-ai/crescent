@@ -18,10 +18,13 @@ import { pageRoutes, agentPageRoutes } from "./routes/pages.js";
 import { pageAttachmentRoutes } from "./routes/pageAttachments.js";
 import { vaultRoutes, agentVaultRoutes } from "./routes/vault.js";
 import { memoRoutes } from "./routes/memos.js";
-import { databaseRoutes } from "./routes/databases.js";
 import { cardExtrasRoutes, agentCardCommentRoutes, agentCardLinkRoutes } from "./routes/card_extras.js";
 import { messageRoutes } from "./routes/messages.js";
+import { notificationRoutes } from "./routes/notifications.js";
+import { agentNotifyRoutes } from "./routes/agentNotify.js";
 import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks } from "./routes/links.js";
+import { friendRoutes } from "./routes/friends.js";
+import { ensurePersonalSpacesForAllUsers } from "./lib/spaces.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -52,10 +55,16 @@ app.route("/api/user", pageRoutes);
 app.route("/api/user", pageAttachmentRoutes);
 app.route("/api/user", vaultRoutes);
 app.route("/api/user", memoRoutes);
-app.route("/api/user", databaseRoutes);
 app.route("/api/user", cardExtrasRoutes);
 app.route("/api/user", messageRoutes);
+// Comms feed: the Messages pop-up reads this now. Stored notifications (friend
+// requests/accepts, agent keys) merged at read time with cards due today or
+// tomorrow and events starting in the next 48h — no cron, no derived rows.
+app.route("/api/user", notificationRoutes);
 app.route("/api/user", userLinkRoutes);
+// Friends + personal spaces: requests/accept/decline/remove, and the container
+// every board, event and page is filed under.
+app.route("/api/user", friendRoutes);
 
 // Agent routes: bearer token + per-section scopes. Never expose users or tokens.
 // Each mount carries its own guard: kanban -> "kanban", calendar -> events,
@@ -75,6 +84,11 @@ app.route("/api/agent", agentCardLinkRoutes);
 // and approvals off the thread and posts its own questions / progress reports
 // back into it (kanban scope). Mounted with the other card-extras routes.
 app.route("/api/agent", agentCardCommentRoutes);
+// Comms: an agent with the `comms` scope can push a notification into its
+// OWNER's feed (POST) and read that feed back (GET). Same table and column
+// shape as the human feed in routes/notifications.ts, so the Comms pop-up
+// renders an agent row with no frontend change; links are in-app paths only.
+app.route("/api/agent", agentNotifyRoutes);
 
 
 // Single-port mode: serve the built SPA from Hono so the tunnel only needs one
@@ -164,6 +178,21 @@ app.onError((err, c) => {
 });
 
 if (config.nodeEnv !== "test") {
+  // Personal spaces are structural: every user needs one before any board,
+  // event or page can be filed under it. Idempotent, never fatal.
+  void ensurePersonalSpacesForAllUsers()
+    .then((created) => {
+      if (created > 0) {
+        console.log(`[crescent] created ${created} personal space(s)`);
+      }
+    })
+    .catch((err: unknown) => {
+      console.error(
+        "[crescent] personal space sweep failed:",
+        err instanceof Error ? err.message : err
+      );
+    });
+
   // One-off data backfill (idempotent): card_links rows that point at a
   // workspace page become real card<->page links, so the page side sees the
   // tasks that reference it. Never fatal, never destructive.

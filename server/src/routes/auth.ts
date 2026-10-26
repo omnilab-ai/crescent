@@ -5,6 +5,7 @@ import { count, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { sessions, users } from "../db/schema.js";
 import { hashPassword, verifyPassword, generateSessionToken } from "../lib/crypto.js";
+import { displayName } from "../lib/displayName.js";
 import { logActivity } from "../lib/activity.js";
 import {
   requireUserSession,
@@ -19,6 +20,47 @@ const credentialsSchema = z.object({
   email: z.string().email().max(320),
   password: z.string().min(8).max(200),
 });
+
+/** Columns every JSON user payload exposes. Never includes password_hash. */
+const userFields = {
+  id: users.id,
+  email: users.email,
+  firstName: users.firstName,
+  middleName: users.middleName,
+  lastName: users.lastName,
+  locale: users.locale,
+  createdAt: users.createdAt,
+};
+
+type UserFieldsRow = {
+  id: string;
+  email: string;
+  firstName: string | null;
+  middleName: string | null;
+  lastName: string | null;
+  locale: string | null;
+  createdAt: Date | string;
+};
+
+/**
+ * The one public user shape: register, login, /me and PATCH /auth/profile all
+ * return exactly this. `createdAt` stays an ISO string exactly as before —
+ * it is still the Date the column holds, which JSON serialisation renders as
+ * an ISO-8601 string; the added name fields are plain nullable strings and
+ * `displayName` is derived, never stored.
+ */
+function publicUser(user: UserFieldsRow) {
+  return {
+    id: user.id,
+    email: user.email,
+    firstName: user.firstName,
+    middleName: user.middleName,
+    lastName: user.lastName,
+    locale: user.locale,
+    displayName: displayName(user),
+    createdAt: user.createdAt,
+  };
+}
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -51,14 +93,14 @@ authRoutes.post("/register", async (c) => {
   const [user] = await db
     .insert(users)
     .values({ email: email.toLowerCase(), passwordHash: await hashPassword(password) })
-    .returning({ id: users.id, email: users.email, createdAt: users.createdAt });
+    .returning(userFields);
 
   const token = generateSessionToken();
   const expiresAt = sessionExpiryDate();
   await db.insert(sessions).values({ token, userId: user.id, expiresAt });
   setSessionCookie(c, token, expiresAt);
 
-  return c.json({ user }, 201);
+  return c.json({ user: publicUser(user) }, 201);
 });
 
 authRoutes.post("/login", async (c) => {
@@ -99,7 +141,7 @@ authRoutes.post("/login", async (c) => {
         detail: "reused existing session (no rotation)",
       });
       return c.json({
-        user: { id: user.id, email: user.email, createdAt: user.createdAt },
+        user: publicUser(user),
       });
     }
   }
@@ -113,7 +155,7 @@ authRoutes.post("/login", async (c) => {
   logActivity({ actorType: "user", userId: user.id, section: "admin", action: "login" });
 
   return c.json({
-    user: { id: user.id, email: user.email, createdAt: user.createdAt },
+    user: publicUser(user),
   });
 });
 
@@ -140,6 +182,83 @@ authRoutes.post("/logout", async (c) => {
 authRoutes.get("/me", requireUserSession, async (c) => {
   const user = c.get("user");
   return c.json({
-    user: { id: user.id, email: user.email, createdAt: user.createdAt },
+    user: publicUser(user),
   });
+});
+
+/**
+ * Language tag: a two-letter language, optionally with a region/script subtag
+ * ("en", "en-GB", "pt-BR", "zh-Hant"). Stored account-level; NULL means "follow
+ * the browser". An empty string clears it, matching the name fields below.
+ */
+const LOCALE_PATTERN = /^[a-z]{2}(-[A-Za-z]{2,4})?$/;
+
+const localeSchema = z
+  .string()
+  .max(12)
+  .refine((value) => value === "" || LOCALE_PATTERN.test(value), {
+    message: 'Use a language tag such as "en" or "pt-BR" (empty clears it).',
+  });
+
+/** Body for PATCH /auth/profile: each part is optional and max 60 chars. */
+const profileSchema = z.object({
+  firstName: z.string().trim().max(60).optional(),
+  middleName: z.string().trim().max(60).optional(),
+  lastName: z.string().trim().max(60).optional(),
+  /** Not trimmed: the pattern above is exact, and "" is the reset signal. */
+  locale: localeSchema.optional(),
+});
+
+// Partial profile update. A field that is omitted is left untouched; an empty
+// string clears that part (stored as NULL) so the user can drop a middle name.
+authRoutes.patch("/profile", requireUserSession, async (c) => {
+  const parsed = profileSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: "invalid_body" }, 400);
+  }
+
+  const current = c.get("user");
+  const patch: {
+    firstName?: string | null;
+    middleName?: string | null;
+    lastName?: string | null;
+    locale?: string | null;
+  } = {};
+  for (const key of ["firstName", "middleName", "lastName"] as const) {
+    const value = parsed.data[key];
+    if (value === undefined) continue;
+    patch[key] = value === "" ? null : value;
+  }
+  // Empty string is the reset signal here too: it puts the account back on
+  // "follow the browser", which is NULL.
+  if (parsed.data.locale !== undefined) {
+    patch.locale = parsed.data.locale === "" ? null : parsed.data.locale;
+  }
+
+  const row =
+    Object.keys(patch).length > 0
+      ? (
+          await db
+            .update(users)
+            .set(patch)
+            .where(eq(users.id, current.id))
+            .returning(userFields)
+        )[0]
+      : current;
+  if (!row) {
+    return c.json({ error: "not_found", message: "No user with that id." }, 404);
+  }
+
+  const changed = Object.keys(patch);
+  logActivity({
+    actorType: "user",
+    userId: current.id,
+    section: "admin",
+    action: "update",
+    // Name the fields that actually changed: a locale-only save is not a
+    // "profile name" update and should not read like one in the Cockpit.
+    detail: changed.length > 0 ? `updated profile ${changed.join(", ")}` : "profile unchanged",
+  });
+
+  return c.json({ user: publicUser(row) });
 });

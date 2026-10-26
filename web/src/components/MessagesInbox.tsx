@@ -1,34 +1,75 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import type { Agent, Message } from "../types";
 
 /* ---------------------------------------------------------------------------
-   Messages Inbox — "Com log" single terminal panel for the Cockpit. One
-   register at the top (big unread counter), day-divided log lines that expand
-   in place and mark themselves read, All/Unread mono tabs, and a pinned
-   compose register (Team broadcast | self; agent contacts stay listed but
-   disabled — agent senders connect via the API, see
-   server/src/routes/messages.ts). Self-contained styling: index.css untouched.
-   ------------------------------------------------------------------------- */
+   Comms — "Com log" single terminal panel for the Cockpit. One register at the
+   top (big unread counter), day-divided log lines that expand in place and
+   mark themselves read, All/Unread mono tabs, and header tools (mark all read,
+   close). The shell is the former Messages inbox, repurposed to carry
+   notifications from /api/user/notifications (friend, task/event reminders,
+   agent key creation, system). Self-contained styling: index.css untouched.
+   --------------------------------------------------------------------------- */
 
-type Draft = { recipient: string; title: string; body: string };
+export type CommsKind =
+  | "friend_request"
+  | "friend_accept"
+  | "task_due"
+  | "event_soon"
+  | "agent_key"
+  | "system";
 
-const EMPTY_DRAFT: Draft = { recipient: "team", title: "", body: "" };
+export type CommsItem = {
+  id: string;
+  kind: CommsKind | string;
+  title: string;
+  body: string;
+  link: string | null;
+  at: string;
+  read: boolean;
+  /** Server-derived reminder (task due / event soon): read-only, no actions. */
+  derived: boolean;
+  actorName?: string | null;
+};
 
-/** Compact age label — same shape the activity rows use: 45s · 4m · 3h · 2d. */
-function age(iso: string, now: Date): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "—";
-  const secs = Math.max(0, Math.round((now.getTime() - then) / 1000));
-  if (secs < 60) return secs <= 5 ? "now" : `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(then).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+type Feed = { items: CommsItem[]; unread: number };
+
+/** Kind glyph + tone; friend = teal, task/event = ice, agent = amber, system = grey. */
+const KIND_META: Record<string, { letter: string; tone: string }> = {
+  friend_request: { letter: "F", tone: "friend" },
+  friend_accept: { letter: "F", tone: "friend" },
+  task_due: { letter: "T", tone: "ice" },
+  event_soon: { letter: "E", tone: "ice" },
+  agent_key: { letter: "K", tone: "amber" },
+  system: { letter: "S", tone: "grey" },
+};
+
+function kindMeta(kind: string): { letter: string; tone: string } {
+  return KIND_META[kind] ?? { letter: (kind || "s").slice(0, 1).toUpperCase(), tone: "grey" };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Compact stamp, same shape the activity rows use: just now · 5m ago · 3h ago
+ * · yesterday · 3d ago · 12 Mar. Local copy on purpose — AgentsPage's helper
+ * is not part of this component's contract.
+ */
+function relativeStamp(iso: string, now: Date): string {
+  const at = new Date(iso).getTime();
+  if (!Number.isFinite(at)) return "—";
+  const ms = now.getTime() - at;
+  if (ms < 60_000) return "just now";
+  const min = Math.floor(ms / 60_000);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const day = Math.floor(hr / 24);
+  if (day === 1) return "yesterday";
+  if (day < 7) return `${day}d ago`;
+  const d = new Date(at);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
 /** Day bucket for the TODAY / YESTERDAY separators. */
@@ -165,7 +206,7 @@ const INBOX_CSS = `
 .cl-hint { margin-left: auto; align-self: center; font-family: var(--cl-mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--cl-ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------------- log body ---------------- */
-.cl-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
+.cl-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-bottom: 8px; }
 .cl-divider {
   display: flex;
   align-items: center;
@@ -183,6 +224,7 @@ const INBOX_CSS = `
 
 .cl-line {
   position: relative;
+  min-height: 44px;
   padding: 12px 20px 13px;
   border-top: 1px solid var(--cl-hair-2);
   cursor: pointer;
@@ -194,13 +236,47 @@ const INBOX_CSS = `
 .cl-line-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .cl-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--cl-ice-bright); box-shadow: 0 0 7px rgba(34, 211, 238, 0.7); }
 .cl-dot.off { visibility: hidden; }
+.cl-kind {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--cl-hair-2);
+  border-radius: 3px;
+  background: var(--cl-panel-2);
+  font-family: var(--cl-mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
+  color: var(--cl-ink-3);
+}
+.cl-kind.friend { color: #0f766e; background: #f0fdfa; border-color: #99f6e4; }
+.cl-kind.ice { color: #0369a1; background: #f0f9ff; border-color: #bae6fd; }
+.cl-kind.amber { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+.cl-kind.grey { color: #475569; background: #f1f5f9; border-color: #cbd5e1; }
+.cl-auto {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--cl-hair-2);
+  border-radius: 3px;
+  background: var(--cl-panel-3);
+  font-family: var(--cl-mono);
+  font-size: 7.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 14px;
+  text-transform: uppercase;
+  color: var(--cl-ink-4);
+}
 .cl-title-caps {
   flex: 1 1 auto;
   min-width: 0;
   font-family: var(--cl-mono);
   font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.2em;
+  font-weight: 700;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--cl-ink);
   white-space: nowrap;
@@ -225,17 +301,12 @@ const INBOX_CSS = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cl-schip.bcst { color: #0f766e; background: #f0fdfa; border-color: #99f6e4; }
-.cl-schip.agent { color: #64748b; background: #f1f5f9; border-color: #cbd5e1; }
-.cl-schip.pair { color: #0369a1; background: #e6f7ff; border-color: #bae6fd; }
-.cl-schip.alt { color: #6d28d9; background: #f5f3ff; border-color: #ddd6fe; }
-.cl-dest { flex: none; font-family: var(--cl-mono); font-size: 8.5px; letter-spacing: 0.08em; color: var(--cl-ink-4); }
 .cl-time { flex: none; font-family: var(--cl-mono); font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--cl-ink-4); }
 .cl-line-body {
   margin-top: 6px;
   font-size: 12.5px;
   line-height: 1.55;
-  color: var(--cl-ink-2);
+  color: var(--cl-ink-3);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -249,97 +320,16 @@ const INBOX_CSS = `
 .cl-empty { margin: 0; padding: 20px; font-size: 12px; color: var(--cl-ink-4); }
 .cl-err { margin: 10px 20px; padding: 7px 10px; border: 1px solid #fecaca; border-radius: 6px; background: #fef2f2; font-size: 12px; color: #b91c1c; }
 
-/* ---------------- pinned compose register ---------------- */
-.cl-compose { flex: none; display: flex; flex-direction: column; gap: 7px; padding: 10px 18px 12px; border-top: 1px solid var(--cl-hair); background: var(--cl-panel-2); }
-.cl-compose-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.cl-rec {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex: none;
-  max-width: 210px;
-  padding: 4px 9px;
-  border: 1px dashed var(--cl-hair-3);
-  border-radius: 4px;
-  background: transparent;
-  font-family: var(--cl-mono);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--cl-ink-4);
-  cursor: pointer;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
-}
-.cl-rec:hover, .cl-rec:focus-within { color: var(--cl-ice-deep); border-color: #bae6fd; background: #f0f8fd; }
-.cl-rec .sig { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--cl-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15); }
-.cl-rec .rec-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cl-rec .chev { width: 8px; height: 8px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.cl-rec select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; appearance: none; border: none; cursor: pointer; }
-.cl-note { min-width: 0; font-family: var(--cl-mono); font-size: 8px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--cl-ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cl-compose-row { display: flex; align-items: flex-end; gap: 8px; }
-.cl-fields { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.cl-subject {
-  width: 100%;
-  min-width: 0;
-  padding: 5px 2px;
-  border: none;
-  border-bottom: 1px solid var(--cl-hair);
-  background: transparent;
-  font-family: var(--cl-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--cl-ink);
-  outline: none;
-  transition: border-color 0.15s;
-}
-.cl-subject::placeholder { color: var(--cl-ink-4); font-weight: 400; letter-spacing: 0.08em; }
-.cl-subject:focus { border-bottom-color: var(--cl-ice); }
-.cl-body-in {
-  width: 100%;
-  min-width: 0;
-  min-height: 40px;
-  max-height: 108px;
-  padding: 5px 2px;
-  border: none;
-  border-bottom: 1px solid var(--cl-hair);
-  background: transparent;
-  font-family: var(--cl-sans);
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--cl-ink);
-  resize: none;
-  outline: none;
-  transition: border-color 0.15s;
-}
-.cl-body-in::placeholder { color: var(--cl-ink-4); }
-.cl-body-in:focus { border-bottom-color: var(--cl-ice); }
-.cl-send {
-  appearance: none;
-  flex: none;
-  padding: 6px 13px;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  font-family: var(--cl-mono);
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--cl-ice-deep);
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-.cl-send:hover { background: rgba(14, 165, 233, 0.1); }
-.cl-send:disabled { color: var(--cl-ink-4); background: none; cursor: default; }
-.cl-send:focus-visible { outline: 2px solid var(--cl-ice); outline-offset: 1px; }
-
 @media (max-width: 760px) {
-  .ck-overlay.comlog-veil { padding: 0; align-items: stretch; }
-  .ck-modal.comlog { width: 100%; height: 100dvh; max-height: 100dvh; border-radius: 0; border-left: none; border-right: none; }
+  .ck-overlay.comlog-veil { padding: 0 0 calc(57px + env(safe-area-inset-bottom)); align-items: stretch; }
+  .ck-modal.comlog {
+    width: 100%;
+    height: calc(100dvh - 57px - env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 57px - env(safe-area-inset-bottom));
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+  }
   .cl-head { padding: 11px 13px 9px; gap: 10px; align-items: start; }
   .cl-title { font-size: 16px; }
   .cl-title-extra { display: none; }
@@ -348,64 +338,53 @@ const INBOX_CSS = `
   .cl-k { font-size: 7.5px; letter-spacing: 0.18em; }
   .cl-tabs { padding: 0 12px; }
   .cl-hint { display: none; }
-  .cl-line { padding: 11px 14px 12px; }
+  .cl-line { padding: 11px 14px 12px; min-height: 44px; }
   .cl-divider { padding: 12px 14px 7px; }
   .cl-line-head { flex-wrap: wrap; gap: 6px 8px; }
-  .cl-title-caps { flex: 1 1 100%; order: -1; white-space: normal; letter-spacing: 0.14em; }
-  .cl-dest { display: none; }
+  .cl-title-caps { flex: 1 1 100%; order: -1; white-space: normal; letter-spacing: 0.12em; }
   .cl-schip { max-width: 120px; }
-  .cl-compose { padding: 9px 13px 11px; }
-  .cl-compose-top { flex-wrap: wrap; row-gap: 5px; }
-  .cl-note { white-space: normal; }
-  .cl-compose-row { flex-direction: column; align-items: stretch; gap: 4px; }
-  .cl-send { align-self: flex-end; }
 }
 `;
+
+/** Small kind glyph — monospace letter in a hairline chip, colour per kind. */
+function KindGlyph({ kind }: { kind: string }) {
+  const meta = kindMeta(kind);
+  return (
+    <span className={`cl-kind ${meta.tone}`} aria-hidden="true">
+      {meta.letter}
+    </span>
+  );
+}
 
 export function MessagesInbox({
   onClose,
   onMutated,
 }: {
   onClose: () => void;
-  /** Called after every send/read so the CommandBar slice can refetch. */
+  /** Called after every read/mark-all so the CommandBar slice can refetch. */
   onMutated?: () => void;
 }) {
-  const [rows, setRows] = useState<Message[] | null>(null);
-  const [agents, setAgents] = useState<Agent[]>([]);
+  const navigate = useNavigate();
+  const [items, setItems] = useState<CommsItem[] | null>(null);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
-  const [sending, setSending] = useState(false);
   const [sweeping, setSweeping] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await api<{ messages: Message[]; unread_count: number }>("/api/user/messages");
-      setRows(res.messages);
+      const res = await api<Feed>("/api/user/notifications");
+      setItems(res.items);
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load messages.");
+      setLoadError(err instanceof Error ? err.message : "Failed to load notifications.");
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  useEffect(() => {
-    let cancelled = false;
-    api<{ agents: Agent[] }>("/api/user/agents")
-      .then((res) => {
-        if (!cancelled) setAgents(res.agents);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -445,32 +424,39 @@ export function MessagesInbox({
     };
   }, []);
 
-  /** Expand-on-place: opening a row marks it read (optimistic + PATCH). */
-  function openRow(message: Message) {
-    setExpandedId((prev) => (prev === message.id ? null : message.id));
-    if (message.read) return;
-    setRows((prev) =>
-      (prev ?? []).map((m) => (m.id === message.id ? { ...m, read: true, read_at: new Date().toISOString() } : m))
-    );
-    void api<{ message: Message }>(`/api/user/messages/${message.id}/read`, { method: "PATCH" })
+  /** Derived reminders are read-only; they never carry an unread signal. */
+  const isUnread = (item: CommsItem) => !item.read && !item.derived;
+
+  /** Optimistic read: flip locally, then POST /notifications/:id/read. */
+  function markRead(id: string) {
+    setItems((prev) => (prev ?? []).map((item) => (item.id === id ? { ...item, read: true } : item)));
+    void api(`/api/user/notifications/${id}/read`, { method: "POST" })
       .then(() => onMutated?.())
       .catch(() => {
         void load();
       });
   }
 
-  /** Register tool: mark every unread line read, one PATCH per line. */
+  /** Row click: follow the link (when there is one) and mark itself read. */
+  function openRow(item: CommsItem) {
+    if (item.link) {
+      if (isUnread(item)) markRead(item.id);
+      onClose();
+      navigate(item.link);
+      return;
+    }
+    setExpandedId((prev) => (prev === item.id ? null : item.id));
+    if (isUnread(item)) markRead(item.id);
+  }
+
+  /** Register tool: one read-all sweep, then refresh from the server. */
   async function markAllRead() {
-    const unread = (rows ?? []).filter((m) => !m.read);
+    const unread = (items ?? []).filter(isUnread);
     if (unread.length === 0 || sweeping) return;
     setSweeping(true);
-    setRows((prev) =>
-      (prev ?? []).map((m) => (m.read ? m : { ...m, read: true, read_at: new Date().toISOString() }))
-    );
+    setItems((prev) => (prev ?? []).map((item) => (item.read ? item : { ...item, read: true })));
     try {
-      for (const message of unread) {
-        await api(`/api/user/messages/${message.id}/read`, { method: "PATCH" });
-      }
+      await api("/api/user/notifications/read-all", { method: "POST" });
       onMutated?.();
     } catch {
       void load();
@@ -479,59 +465,18 @@ export function MessagesInbox({
     }
   }
 
-  const activeAgents = agents.filter((a) => a.active);
-
-  async function send() {
-    if (sending || !draft.title.trim() || !draft.body.trim()) return;
-    setSending(true);
-    setSendError(null);
-    const recipient = activeAgents.find((a) => a.id === draft.recipient);
-    const payload: Record<string, unknown> =
-      draft.recipient === "team" || draft.recipient === "me"
-        ? { title: draft.title, body: draft.body }
-        : {
-            title: draft.title,
-            body: draft.body,
-            recipient_type: "agent",
-            recipient_id: draft.recipient,
-            recipient_name: recipient?.name,
-          };
-    // Direct agent sends are refused server-side for now; only team/self go
-    // through the composer, agent contacts stay listed-but-disabled.
-    try {
-      const res = await api<{ message: Message }>("/api/user/messages", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-      setRows((prev) => [res.message, ...(prev ?? [])]);
-      setDraft(EMPTY_DRAFT);
-      onMutated?.();
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : "Could not send message.");
-    } finally {
-      setSending(false);
-    }
-  }
-
-  const visible = (rows ?? []).filter((m) => (filter === "unread" ? !m.read : true));
-  const unreadCount = (rows ?? []).filter((m) => !m.read).length;
+  const visible = (items ?? []).filter((item) => (filter === "unread" ? isUnread(item) : true));
+  const unreadCount = (items ?? []).filter(isUnread).length;
   const now = new Date();
 
   /* day dividers: TODAY / YESTERDAY / dated, in the order the API sent them */
-  const groups: { key: string; label: string; items: Message[] }[] = [];
-  for (const message of visible) {
-    const key = dayKey(message.created_at);
+  const groups: { key: string; label: string; items: CommsItem[] }[] = [];
+  for (const item of visible) {
+    const key = dayKey(item.at);
     const last = groups[groups.length - 1];
-    if (last && last.key === key) last.items.push(message);
-    else groups.push({ key, label: dayLabel(message.created_at, now), items: [message] });
+    if (last && last.key === key) last.items.push(item);
+    else groups.push({ key, label: dayLabel(item.at, now), items: [item] });
   }
-
-  const recipientLabel =
-    draft.recipient === "team"
-      ? "Team broadcast"
-      : draft.recipient === "me"
-        ? "Me (this mailbox)"
-        : activeAgents.find((a) => a.id === draft.recipient)?.name ?? "Select recipient";
 
   return createPortal(
     <div
@@ -545,7 +490,7 @@ export function MessagesInbox({
         className="ck-modal comlog"
         role="dialog"
         aria-modal="true"
-        aria-label="Com log — messages"
+        aria-label="Comms — notifications"
         tabIndex={-1}
         ref={panelRef}
       >
@@ -553,12 +498,12 @@ export function MessagesInbox({
           <div className="cl-headmain">
             <div className="cl-eb">Com log</div>
             <h2 className="cl-title">
-              Messages<span className="cl-title-extra"> — Crescent channel</span>
+              Comms<span className="cl-title-extra"> — Crescent channel</span>
             </h2>
           </div>
           <div className="cl-counter">
             <span className="cl-n" aria-live="polite" aria-atomic="true">
-              {rows === null ? "—" : unreadCount}
+              {items === null ? "—" : unreadCount}
               <i className="pip" aria-hidden="true" />
             </span>
             <span className="cl-k">Unread signals</span>
@@ -584,14 +529,14 @@ export function MessagesInbox({
           </div>
         </div>
 
-        <div className="cl-tabs" role="group" aria-label="Message filter">
+        <div className="cl-tabs" role="group" aria-label="Comms filter">
           <button
             type="button"
             aria-pressed={filter === "all"}
             className={`cl-tab${filter === "all" ? " on" : ""}`}
             onClick={() => setFilter("all")}
           >
-            All<i aria-hidden="true">{rows === null ? "" : (rows ?? []).length}</i>
+            All<i aria-hidden="true">{items === null ? "" : (items ?? []).length}</i>
           </button>
           <button
             type="button"
@@ -599,10 +544,10 @@ export function MessagesInbox({
             className={`cl-tab${filter === "unread" ? " on" : ""}`}
             onClick={() => setFilter("unread")}
           >
-            Unread<i aria-hidden="true">{rows === null ? "" : unreadCount}</i>
+            Unread<i aria-hidden="true">{items === null ? "" : unreadCount}</i>
           </button>
           <span className="cl-hint">
-            {rows === null ? "loading…" : `${visible.length} line${visible.length === 1 ? "" : "s"}`}
+            {items === null ? "loading…" : `${visible.length} line${visible.length === 1 ? "" : "s"}`}
           </span>
         </div>
 
@@ -613,7 +558,7 @@ export function MessagesInbox({
             </div>
           ) : visible.length === 0 ? (
             <p className="cl-empty">
-              {filter === "unread" ? "Nothing unread." : "No messages in the inbox yet."}
+              {filter === "unread" ? "You are all caught up." : "Nothing to report."}
             </p>
           ) : (
             groups.map((group) => (
@@ -621,117 +566,55 @@ export function MessagesInbox({
                 <div className="cl-divider">
                   {group.label} <span className="cnt">· {group.items.length}</span>
                 </div>
-                {group.items.map((message) => {
-                  const dest = message.recipient_id ? `to ${message.recipient_name ?? "you"}` : "to team";
-                  const sender = message.sender_name ?? (message.sender_type === "agent" ? "Agent" : "Unknown");
-                  const chipTone =
-                    message.sender_type === "agent"
-                      ? " agent"
-                      : message.recipient_id
-                        ? " bcst"
-                        : (sender.length + message.id.length) % 2 === 0
-                          ? " pair"
-                          : " alt";
-                  const isOpen = expandedId === message.id;
-                  const stampLabel =
-                    group.label === "Yesterday" ? `Yst ${age(message.created_at, now)}` : age(message.created_at, now);
+                {group.items.map((item) => {
+                  const isOpen = expandedId === item.id;
+                  const canExpand = !item.link;
+                  const stampLabel = `${relativeStamp(item.at, now)}${
+                    group.label === "Yesterday" ? " · yst" : ""
+                  }`;
                   return (
                     <article
-                      key={message.id}
+                      key={item.id}
                       className={`cl-line${isOpen ? " open" : ""}`}
                       role="button"
                       tabIndex={0}
-                      aria-expanded={isOpen}
-                      aria-controls={`cl-body-${message.id}`}
-                      data-mssg-id={message.id}
-                      onClick={() => openRow(message)}
+                      aria-expanded={canExpand ? isOpen : undefined}
+                      aria-controls={canExpand ? `cl-body-${item.id}` : undefined}
+                      data-comms-id={item.id}
+                      onClick={() => openRow(item)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          openRow(message);
+                          openRow(item);
                         }
                       }}
                     >
                       <div className="cl-line-head">
-                        <span className={`cl-dot${message.read ? " off" : ""}`} aria-hidden="true" />
+                        <KindGlyph kind={item.kind} />
+                        {item.derived ? (
+                          <span className="cl-auto" title="Generated automatically">
+                            auto
+                          </span>
+                        ) : (
+                          <span className={`cl-dot${item.read ? " off" : ""}`} aria-hidden="true" />
+                        )}
                         <span className="cl-title-caps">
-                          <b aria-hidden="true">&gt;</b> {message.title}
+                          <b aria-hidden="true">&gt;</b> {item.title}
                         </span>
-                        <span className={`cl-schip${chipTone}`}>{sender}</span>
-                        <span className="cl-dest">{dest}</span>
+                        {item.actorName && <span className="cl-schip">{item.actorName}</span>}
                         <span className="cl-time">{stampLabel}</span>
                       </div>
-                      <div className="cl-line-body" id={`cl-body-${message.id}`}>
-                        {message.body}
+                      <div className="cl-line-body" id={`cl-body-${item.id}`}>
+                        {item.body}
                       </div>
-                      {message.sender_type === "agent" && isOpen && (
-                        <div className="cl-agentnote">Automated sender · no reply expected</div>
+                      {item.derived && isOpen && (
+                        <div className="cl-agentnote">Generated reminder · read-only</div>
                       )}
                     </article>
                   );
                 })}
               </div>
             ))
-          )}
-        </div>
-
-        <div className="cl-compose">
-          <div className="cl-compose-top">
-            <span className="cl-rec">
-              <span className="sig" aria-hidden="true" />
-              <span className="rec-txt">To: {recipientLabel}</span>
-              <svg className="chev" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-              <select
-                aria-label="Message recipient"
-                value={draft.recipient}
-                onChange={(e) => setDraft((prev) => ({ ...prev, recipient: e.target.value }))}
-              >
-                <option value="team">Team broadcast</option>
-                <option value="me">Me (this mailbox)</option>
-                {activeAgents.map((agent) => (
-                  <option key={agent.id} value={agent.id} disabled>
-                    {agent.name} — agent senders connect via API
-                  </option>
-                ))}
-              </select>
-            </span>
-            <span className="cl-note">agent senders connect via API</span>
-          </div>
-          <div className="cl-compose-row">
-            <div className="cl-fields">
-              <input
-                className="cl-subject"
-                aria-label="Message title"
-                placeholder="Subject"
-                maxLength={200}
-                value={draft.title}
-                onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
-              />
-              <textarea
-                className="cl-body-in"
-                aria-label="Message body"
-                placeholder="Transmit on channel…"
-                maxLength={4000}
-                rows={1}
-                value={draft.body}
-                onChange={(e) => setDraft((prev) => ({ ...prev, body: e.target.value }))}
-              />
-            </div>
-            <button
-              type="button"
-              className="cl-send"
-              disabled={sending || !draft.title.trim() || !draft.body.trim()}
-              onClick={() => void send()}
-            >
-              {sending ? "Sending…" : "Send"}
-            </button>
-          </div>
-          {sendError && (
-            <div className="cl-err" role="alert">
-              {sendError}
-            </div>
           )}
         </div>
       </div>

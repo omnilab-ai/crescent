@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
 import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
 import type { VaultItem } from "../types";
@@ -37,7 +37,7 @@ const VAULT_CSS = `
   color: #ffffff;
   font-weight: 600;
   border-radius: 10px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 8px 15px;
   font-size: 13px;
   cursor: pointer;
@@ -182,11 +182,13 @@ const VAULT_CSS = `
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* Title block (right half of the header row) */
+/* Title block (right half of the header row). It is the only growing item in
+   .vt-top, so it takes every leftover pixel up to the card's right padding
+   (no width cap: the old 55% max left a dead strip beside the URL). The URL
+   span keeps its ellipsis, so a long address truncates instead of wrapping. */
 .vt-title {
   flex: 1 1 auto;
   min-width: 0;
-  max-width: 55%;
   text-align: right;
   display: flex; flex-direction: column; gap: 3px; align-items: flex-end;
 }
@@ -201,16 +203,21 @@ const VAULT_CSS = `
   display: block; max-width: 100%;
 }
 
-/* Tag chips (above the password strip) */
+/* Tag chips (above the password strip). The old margin-top:auto collapsed to
+   0 whenever the card's content outgrew min-height, wedging the pills flush
+   against the UPD chip; an explicit top margin always leaves a gap, and the
+   passrow's own margin-top:auto still pins the password strip to the foot. */
 .vt-tags {
   position: relative; z-index: 2;
-  margin: auto 12px 7px;
+  margin: 10px 12px 7px;
   display: flex; flex-wrap: wrap; gap: 5px;
 }
 .vt-tag {
-  display: inline-block;
-  max-width: 148px;
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 168px;
+  padding: 2px 6px 2px 8px;
   border: 1px solid rgba(14, 165, 233, 0.30);
   border-radius: 999px;
   background: var(--frost-ice-wash);
@@ -219,8 +226,41 @@ const VAULT_CSS = `
   font-size: 9px;
   letter-spacing: 0.11em;
   text-transform: uppercase;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.vt-tag-t {
+  min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Per-tag colour from prefs.tagColors, the same map the kanban board reads and
+   writes, so a tag coloured here keeps that colour on the board and back. The
+   stored value is user data: the pill tints toward it and keeps the plain cyan
+   look whenever the tag has no usable colour. */
+.vt-tag.has-colour {
+  background: color-mix(in srgb, var(--vt-tagc) 16%, transparent);
+  border-color: color-mix(in srgb, var(--vt-tagc) 45%, transparent);
+  color: color-mix(in srgb, var(--vt-tagc) 55%, var(--frost-ink));
+}
+
+/* Swatch = a native colour input sized as a small dot on desktop. Clicking it
+   opens the colour dialog; the click never reaches the pill around it. */
+.vt-tagpick {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px solid var(--frost-hair);
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.vt-tagpick::-webkit-color-swatch-wrapper { padding: 0; }
+.vt-tagpick::-webkit-color-swatch { border: none; border-radius: 50%; }
+.vt-tagpick::-moz-color-swatch { border: none; border-radius: 50%; }
+.vt-tagpick:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
 
 /* Bottom password strip */
 .vt-passrow {
@@ -369,18 +409,54 @@ const VAULT_CSS = `
 }
 @media (max-width: 760px) {
   .vt-page { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
-  /* Mobile tap targets: 21px tall actions are unusable with a thumb and
-     Delete is destructive, so grow every credential action to 40px. Widths are
-     deliberately left alone (41-63px already) — extra horizontal padding would
-     eat the password strip's only content at 390px — and the separation that
-     matters (Edit next to Delete) goes from 2px to 6px instead. */
+  /* Credentials become stacked cards on phones (the desktop card/row layout
+     above 760px is untouched). */
+  .vt-cards { grid-template-columns: 1fr; }
+  .vt-card { min-height: 0; }
+  .vt-type {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 2px 8px;
+    border: 1px solid rgba(14, 165, 233, 0.30);
+    border-radius: 999px;
+    background: var(--frost-ice-wash);
+    color: var(--frost-ice-deep);
+    font-family: var(--frost-mono);
+    font-size: 9px;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Phone-ready credential actions: every thumb target is at least 44x44 and
+     the sealed value gets its own line so names and actions never collide at
+     390px. */
+  .vt-passrow {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px;
+  }
+  .vt-pass { flex: 1 1 100%; min-height: 22px; font-size: 12.5px; }
   .vt-passrow .vt-btn {
-    min-height: 40px;
+    min-height: 44px;
+    min-width: 44px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    padding: 10px 8px;
   }
   .vt-passrow .vt-right { gap: 6px; }
+  /* The tag colour swatch is a 14px dot on desktop; on a phone it has to be a
+     44px thumb target, so the input box grows to 44px and the padding shrinks
+     the visible swatch back to a dot. The pill grows with it. */
+  .vt-tagpick {
+    width: 44px;
+    height: 44px;
+    padding: 15px;
+  }
+  .vt-tag { min-height: 44px; }
 }
 `;
 
@@ -414,6 +490,63 @@ type Draft = {
 
 const EMPTY_DRAFT: Draft = { title: "", url: "", username: "", password: "", notes: "", tags: [] };
 
+/* ---------------------------------------------------------------- tag colours
+   Vault tags share prefs.tagColors with the kanban board (tag name -> colour),
+   so a colour set here is the same entry the board reads and writes. Values are
+   user data: today the board's palette stores tone names, and any hex colour is
+   also accepted here. Nothing is written to a server other than the shared map.
+   ------------------------------------------------------------------------- */
+const PREFS_PATH = "/api/user/prefs";
+/** How long a colour pick waits before it is written, so dragging through the
+    colour dialog coalesces into one PATCH instead of one per pixel. */
+const TAG_COLOUR_SAVE_MS = 500;
+
+/** Tone names the kanban palette stores, mapped to the frost token each paints. */
+const TONE_TOKENS: Record<string, string> = {
+  ice: "--frost-ice",
+  teal: "--frost-teal",
+  amber: "--frost-amber",
+  rose: "--frost-rose",
+};
+
+/** Resolve a frost custom property (e.g. --frost-ice) to its value in the page,
+    so tone names seed the colour dialog without duplicating any hex here. The
+    result is cached: tokens never change while the page is open, and card
+    re-renders (search typing) would otherwise re-read computed style per tag. */
+const tokenCache: Record<string, string> = {};
+function frostToken(name: string): string {
+  const cached = tokenCache[name];
+  if (cached !== undefined && cached !== "") return cached;
+  const value =
+    typeof document === "undefined"
+      ? ""
+      : getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  if (value) tokenCache[name] = value;
+  return value;
+}
+
+/** Is this string something CSS will accept as a colour? (Same leniency as the
+    board: no format policing of user data, the browser does the accepting.) */
+function cssAcceptsColour(value: string): boolean {
+  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") {
+    return /^#[0-9a-f]{3,8}$/i.test(value);
+  }
+  return CSS.supports("color", value);
+}
+
+/** Expand a three-digit hex (and trim the alpha octet off an eight-digit one)
+    so the value is legal for a native colour input, whose value must be
+    six digits. Anything else is returned untouched. */
+function toInputHex(value: string): string {
+  if (/^#[0-9a-f]{6}$/i.test(value)) return value;
+  if (/^#[0-9a-f]{3}$/i.test(value)) {
+    const [r, g, b] = value.slice(1);
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  if (/^#[0-9a-f]{8}$/i.test(value)) return value.slice(0, 7);
+  return value;
+}
+
 export function VaultPage() {
   const [items, setItems] = useState<VaultItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -429,8 +562,12 @@ export function VaultPage() {
   const [searchInput, setSearchInput] = useState("");
   const [query, setQuery] = useState("");
   const [activeTags, setActiveTags] = useState<string[]>([]);
+  const [tagColors, setTagColors] = useState<Record<string, string>>({});
+  const tagColorsRef = useRef<Record<string, string>>({});
+  const tagColourTimer = useRef<number | null>(null);
   const confirmTimer = useRef<number | null>(null);
   const copyTimer = useRef<number | null>(null);
+  const cardsRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -451,6 +588,93 @@ export function VaultPage() {
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
     };
   }, [load]);
+
+  /* Tag colours live in prefs.tagColors, the same map the kanban board reads
+     and writes, so a colour set here is the colour on the board and back. The
+     endpoint is optional: an older server simply leaves every tag on its
+     default look. */
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await api<{ prefs?: Record<string, unknown> }>(PREFS_PATH);
+        const colors = res?.prefs?.tagColors;
+        if (!alive || !colors || typeof colors !== "object" || Array.isArray(colors)) return;
+        const map: Record<string, string> = {};
+        for (const [tag, value] of Object.entries(colors as Record<string, unknown>)) {
+          if (typeof value === "string" && value) map[tag] = value;
+        }
+        tagColorsRef.current = map;
+        setTagColors(map);
+      } catch {
+        /* no prefs endpoint yet: tags keep their plain cyan look */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /* Read the whole map, change only the one key, write the whole map back
+     (same shape the kanban uses), so no other tag's colour is ever clobbered. */
+  const saveTagColor = useCallback((tag: string, colour: string | null) => {
+    const previous = tagColorsRef.current;
+    const next: Record<string, string> = { ...previous };
+    if (colour) next[tag] = colour;
+    else delete next[tag];
+    tagColorsRef.current = next;
+    setTagColors(next);
+    if (tagColourTimer.current) window.clearTimeout(tagColourTimer.current);
+    tagColourTimer.current = window.setTimeout(() => {
+      tagColourTimer.current = null;
+      void (async () => {
+        try {
+          await api(PREFS_PATH, { method: "PATCH", body: JSON.stringify({ tagColors: next }) });
+        } catch {
+          /* keep the swatch honest: reload what the server actually holds */
+          try {
+            const res = await api<{ prefs?: Record<string, unknown> }>(PREFS_PATH);
+            const colors = res?.prefs?.tagColors;
+            const map: Record<string, string> = {};
+            if (colors && typeof colors === "object" && !Array.isArray(colors)) {
+              for (const [t, v] of Object.entries(colors as Record<string, unknown>)) {
+                if (typeof v === "string" && v) map[t] = v;
+              }
+            }
+            tagColorsRef.current = map;
+            setTagColors(map);
+          } catch {
+            /* leave the local map alone */
+          }
+        }
+      })();
+    }, TAG_COLOUR_SAVE_MS);
+  }, []);
+
+  /* Colour for a tag as CSS: a stored hex is used as-is, a kanban tone name is
+     resolved to its frost token, and anything unusable falls back to null so
+     the pill keeps its default cyan. */
+  const tagColour = useCallback(
+    (tag: string): string | null => {
+      const raw = tagColors[tag];
+      if (!raw) return null;
+      if (TONE_TOKENS[raw]) return `var(${TONE_TOKENS[raw]})`;
+      return cssAcceptsColour(raw) ? raw : null;
+    },
+    [tagColors],
+  );
+
+  /* Native colour inputs only take #rrggbb, so a tone name resolves to the hex
+     its frost token paints; an unset tag seeds from the default ice tone. */
+  const tagColourInputValue = useCallback(
+    (tag: string): string => {
+      const raw = tagColors[tag];
+      if (raw && TONE_TOKENS[raw]) return toInputHex(frostToken(TONE_TOKENS[raw]));
+      if (raw && raw.startsWith("#") && cssAcceptsColour(raw)) return toInputHex(raw);
+      return toInputHex(frostToken("--frost-ice"));
+    },
+    [tagColors],
+  );
 
   const draftValid = useMemo(() => draft.title.trim().length > 0, [draft.title]);
 
@@ -509,6 +733,35 @@ export function VaultPage() {
     const editing = items.find((it) => it.id === editingId);
     return editing ? [editing, ...filteredItems] : filteredItems;
   }, [filteredItems, editingId, items]);
+
+  /* Re-mask any revealed secret as soon as its card scrolls out of view, so a
+     phone left on a scrolled list never keeps plaintext on screen. */
+  useEffect(() => {
+    const root = cardsRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const cards = root.querySelectorAll<HTMLElement>("[data-vault-card]");
+    if (cards.length === 0) return;
+    const observer = new IntersectionObserver((entries) => {
+      const left = entries
+        .filter((entry) => !entry.isIntersecting)
+        .map((entry) => (entry.target as HTMLElement).dataset.vaultCard)
+        .filter((id): id is string => Boolean(id));
+      if (left.length === 0) return;
+      setRevealed((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of left) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, { threshold: 0 });
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [visibleItems]);
 
   /** Every tag already in use — so re-using one is a single click. */
   const tagVocabulary: SelectSheetOption[] = useMemo(() => {
@@ -816,16 +1069,7 @@ export function VaultPage() {
           <div className="fc-panel vt-empty">
             <h2>No credentials sealed yet</h2>
             <p>Everything you save here is AES-256-GCM encrypted on the server.</p>
-            <button
-              type="button"
-              className="vt-add"
-              onClick={() => {
-                setDraft(EMPTY_DRAFT);
-                setSheetOpen(true);
-              }}
-            >
-              Add credential
-            </button>
+            <p>Use the Add credential button in the toolbar above to seal your first password.</p>
           </div>
         ) : visibleItems.length === 0 ? (
           <div className="fc-panel vt-empty">
@@ -840,7 +1084,7 @@ export function VaultPage() {
             </button>
           </div>
         ) : (
-          <div className="vt-cards">
+          <div className="vt-cards" ref={cardsRef}>
             {visibleItems.map((item) => {
               if (editingId === item.id) {
                 return (
@@ -955,7 +1199,7 @@ export function VaultPage() {
               const isRevealed = revealed[item.id] !== undefined;
               const desc = item.url || item.notes || "";
               return (
-                <div key={item.id} className="vt-card">
+                <div key={item.id} className="vt-card" data-vault-card={item.id}>
                   <div className="vt-facet">
                     <span className="vt-crease" style={{ left: "24%", transform: "rotate(9deg)" }} />
                     <span className="vt-crease" style={{ left: "52%", transform: "rotate(-7deg)" }} />
@@ -980,6 +1224,9 @@ export function VaultPage() {
                     </div>
 
                     <div className="vt-title">
+                      <span className="vt-type" hidden>
+                        {item.hasPassword ? "Password" : "Secret"}
+                      </span>
                       <b>{item.title}</b>
                       {desc && <span title={desc}>{desc}</span>}
                     </div>
@@ -987,11 +1234,32 @@ export function VaultPage() {
 
                   {item.tags.length > 0 && (
                     <div className="vt-tags">
-                      {item.tags.map((tag) => (
-                        <span key={tag} className="vt-tag" title={tag}>
-                          {tag}
-                        </span>
-                      ))}
+                      {item.tags.map((tag) => {
+                        const colour = tagColour(tag);
+                        return (
+                          <span
+                            key={tag}
+                            className={`vt-tag${colour ? " has-colour" : ""}`}
+                            title={tag}
+                            style={
+                              colour
+                                ? ({ ["--vt-tagc" as string]: colour } as CSSProperties)
+                                : undefined
+                            }
+                          >
+                            <span className="vt-tag-t">{tag}</span>
+                            <input
+                              type="color"
+                              className="vt-tagpick"
+                              aria-label={`Colour for ${tag}`}
+                              title={`Colour for ${tag}`}
+                              value={tagColourInputValue(tag)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => saveTagColor(tag, e.target.value)}
+                            />
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
 

@@ -1,35 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { api } from "../api/client";
+import { useEffect, useState } from "react";
 import { moonIllumination, moonName, moonPhase, terminatorPath } from "../lib/moon";
-import type { Message } from "../types";
-
-const MSG_POLL_MS = 30_000;
-
-/** Compact age label — same shape the activity rows use: 45s · 4m · 3h · 2d. */
-function age(iso: string, now: Date): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "—";
-  const secs = Math.max(0, Math.round((now.getTime() - then) / 1000));
-  if (secs < 60) return secs <= 5 ? "now" : `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(then).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-}
-
-/**
- * One compact message row for the right slice; CommandBar fetches and polls
- * /api/user/messages itself so the slice stays live on its own.
- */
-type MsgRow = {
-  message: Message;
-  /** "Team" for a broadcast, otherwise the recipient name or "You". */
-  to: string;
-  at: string;
-};
 
 export type CommandBarActivityRow = {
   id: string;
@@ -38,19 +8,26 @@ export type CommandBarActivityRow = {
   at: string;
 };
 
+/** Comms slice data — fetched by CockpitPage on its own cockpit data load. */
+export type CommandBarComms = {
+  unread: number;
+  /** Newest notification's title, shown as the slice sub-line while unread > 0. */
+  newestTitle: string | null;
+};
+
 export type CommandBarProps = {
   pending: number;
   nextEvent: { title: string; startsAt: string } | null;
-  /** CockpitPage opens the Messages Inbox pop-up when the slice is clicked. */
+  /** CockpitPage opens the Comms pop-up when the slice is clicked. */
   onOpenInbox?: () => void;
-  /** Bump to force an immediate refetch (the composer refreshed the inbox). */
-  inboxNonce?: number;
-  /** Kept for CockpitPage compatibility; no longer rendered (messages slice). */
+  /** Unread count + newest title for the right-hand COMMS segment. */
+  comms?: CommandBarComms;
+  /** Kept for CockpitPage compatibility; no longer rendered (comms slice). */
   activity?: CommandBarActivityRow[];
 };
 
 const CMD_MESSAGES_CSS = `
-/* right slice: MESSAGES inbox strip (replaces the activity feed) */
+/* right slice: COMMS strip (replaces the activity feed) */
 .cmdb-msgs {
   display: flex;
   flex-direction: column;
@@ -149,57 +126,115 @@ const CMD_MESSAGES_CSS = `
 @media (max-width: 760px) {
   .cmdb-msg-sender { display: none; }
 }
+
+/* ---------- compact hero: the bar is a banner, not a poster ----------
+   Everything the bar carries stays (sky photo, moon disc, phase + zone, clock,
+   date, agent count, COMMS strip); only the internal paddings and type steps
+   shrink, so the height follows the content instead of the legacy 178px
+   min-height per segment. At ≤900px the three segments stack: 42px moon row
+   (66px), 32px clock row (≈74px), COMMS row (≈76px) ≈ 216px on a 390px phone.
+   Above 900px these rules do not apply at all: the desktop hero keeps the
+   original index.css sizing it has always had (the user asked for the mobile
+   presentation only).
+   A .ck-cmdbar-scoped selector (0,2,0) outranks index.css's bare .x (0,1,0), so
+   nothing here needs !important and index.css stays untouched. */
+@media (max-width: 900px) {
+.ck-cmdbar .cmdseg {
+  min-height: 0;
+  padding: 12px 18px;
+  gap: 14px;
+}
+.ck-cmdbar .moon-pane {
+  width: 72px;
+  height: 72px;
+}
+.ck-cmdbar .moon-info {
+  min-width: 0;
+}
+.ck-cmdbar .moon-title {
+  font-size: 12px;
+  line-height: 1.25;
+}
+.ck-cmdbar .moon-sub {
+  font-size: 10px;
+  line-height: 1.25;
+  margin-top: 2px;
+}
+.ck-cmdbar .clock-big {
+  font-size: 40px;
+  line-height: 1.1;
+}
+.ck-cmdbar .clock-date {
+  font-size: 11px;
+  line-height: 1.25;
+  margin-top: 2px;
+}
+.ck-cmdbar .cmdb-msgs-head {
+  padding-bottom: 2px;
+}
+.ck-cmdbar .cmdb-msg-row {
+  padding: 3px 0;
+}
+}
+/* The hero is an overflow:hidden poster, so a slice that keeps its max-content
+   width does not ellipsise — the frame cuts it. .stats-right is the flex item
+   whose automatic minimum size was the full nowrap title, so at 320px the COMMS
+   row ran ~17px past the segment edge and a live message died mid-word with no
+   "…". min-width:0 + max-width:100% let the slice shrink to the segment, and
+   .cmdb-msg-title's own text-overflow then lands on a real boundary. The same
+   three rules hold at 320 / 390 / 1280: nothing is dropped, nothing shrinks. */
+.ck-cmdbar .stats-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.ck-cmdbar .cmdb-msgs,
+.ck-cmdbar .cmdb-msgs-feed {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+@media (max-width: 900px) {
+  /* minmax(0, 1fr), not 1fr: a long COMMS title can never push the deck wide */
+  .ck-cmdbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ck-cmdbar .cmdseg {
+    padding: 12px 16px;
+    gap: 12px;
+  }
+  .ck-cmdbar .moon-pane {
+    width: 42px;
+    height: 42px;
+  }
+  .ck-cmdbar .moon-title {
+    font-size: 11px;
+  }
+  .ck-cmdbar .moon-sub {
+    font-size: 9.5px;
+  }
+  .ck-cmdbar .clock-big {
+    font-size: 32px;
+  }
+  .ck-cmdbar .clock-date {
+    font-size: 10px;
+  }
+}
 `;
 
-export function CommandBar({ onOpenInbox, inboxNonce = 0 }: CommandBarProps) {
+export function CommandBar({ onOpenInbox, comms }: CommandBarProps) {
   const [now, setNow] = useState(() => new Date());
-  const [messages, setMessages] = useState<MsgRow[]>([]);
-  const [unread, setUnread] = useState(0);
 
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // Messages slice: fetch on mount, poll every 30s, refetch when the tab is
-  // focused again or after the inbox composer bumped `inboxNonce`.
-  const loadMessages = useCallback(async () => {
-    try {
-      const res = await api<{ messages: Message[]; unread_count: number }>(
-        "/api/user/messages?unread=" // full list; unread_count is computed server-side
-      );
-      setMessages(
-        res.messages.slice(0, 5).map((message) => ({
-          message,
-          to: message.recipient_id ? (message.recipient_name ?? "You") : "Team",
-          at: message.created_at,
-        }))
-      );
-      setUnread(res.unread_count);
-    } catch {
-      /* the slice stays quiet on errors; the next poll retries */
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadMessages();
-    const interval = setInterval(() => void loadMessages(), MSG_POLL_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void loadMessages();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [loadMessages]);
-
-  useEffect(() => {
-    // inboxNonce starts at 0 (mount covered by loadMessages above); any bump
-    // after that is an explicit "refresh now" from the inbox composer.
-    if (inboxNonce === 0) return;
-    void loadMessages();
-  }, [inboxNonce, loadMessages]);
+  // The slice is presentational: CockpitPage fetches /api/user/notifications on
+  // its cockpit data load and again when the Comms pop-up closes. No polling.
+  const unread = comms?.unread ?? 0;
+  const newestTitle = comms?.newestTitle ?? null;
 
   const phase = moonPhase(now);
   const illumination = Math.round(moonIllumination(phase) * 100);
@@ -221,7 +256,7 @@ export function CommandBar({ onOpenInbox, inboxNonce = 0 }: CommandBarProps) {
 
   return (
     <section
-      className="cmdbar pane"
+      className="cmdbar pane ck-cmdbar"
       aria-label="Command bar"
       style={{
         backgroundImage:
@@ -280,7 +315,7 @@ export function CommandBar({ onOpenInbox, inboxNonce = 0 }: CommandBarProps) {
             className="cmdb-msgs"
             role="button"
             tabIndex={0}
-            title="Messages — click to open the inbox"
+            title="Comms — click to open notifications"
             onClick={() => onOpenInbox?.()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -290,34 +325,24 @@ export function CommandBar({ onOpenInbox, inboxNonce = 0 }: CommandBarProps) {
             }}
           >
             <div className="cmdb-msgs-head">
-              <span className="cmdb-msgs-title">Messages</span>
+              <span className="cmdb-msgs-title">COMMS</span>
               <span
                 className={`cmdb-msgs-badge${unread === 0 ? " zero" : ""}`}
-                aria-label={`${unread} unread messages`}
+                aria-label={`${unread} unread notifications`}
               >
                 {unread}
               </span>
             </div>
-            <div className="cmdb-msgs-feed" role="log" aria-label="Messages">
-              {messages.length === 0 ? (
-                <div className="cmdb-msg-row">
-                  <span className="cmdb-msg-title">Inbox empty</span>
-                </div>
-              ) : (
-                messages.map((row) => (
-                  <div
-                    key={row.message.id}
-                    className={`cmdb-msg-row${row.message.read ? "" : " unread"}`}
-                    title={`${row.message.sender_name ?? "Agent"} → ${row.to} · ${row.message.title} · ${row.at}`}
-                  >
-                    {!row.message.read && <span className="cmdb-msg-dot" aria-hidden="true" />}
-                    <span className="cmdb-msg-title">{row.message.title}</span>
-                    <span className="cmdb-msg-sender">{row.message.sender_name ?? "Agent"}</span>
-                    <span className="cmdb-msg-sep" aria-hidden="true">·</span>
-                    <span className="cmdb-msg-when">{age(row.at, now)}</span>
-                  </div>
-                ))
-              )}
+            <div className="cmdb-msgs-feed" role="log" aria-label="Comms">
+              <div
+                className={`cmdb-msg-row${unread > 0 ? " unread" : ""}`}
+                title={unread > 0 && newestTitle ? newestTitle : "All clear"}
+              >
+                {unread > 0 && <span className="cmdb-msg-dot" aria-hidden="true" />}
+                <span className="cmdb-msg-title">
+                  {unread > 0 && newestTitle ? newestTitle : "All clear"}
+                </span>
+              </div>
               <div className="ck-cmdb-live" aria-hidden="true">
                 <span className="ck-cmdb-live-dot" />
                 <span className="ck-cmdb-live-label">LIVE</span>

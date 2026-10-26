@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import type { ActivityData } from "../types";
 
 /* ---------------------------------------------------------------------------
-   RAW LOGS pop-up for the Cockpit heat widget: a flat mono who-did-what list
+   TELEMETRY pop-up for the Cockpit heat widget: a flat mono who-did-what list
    from GET /api/user/activity with a day-window filter (Today/7d/30d/90d).
    Rows are unstyled: [HH:MM] [actor] [action verb] [detail verbatim, wrapped].
    Self-contained styling: index.css is not touched.
@@ -118,7 +118,7 @@ export function ActivityLogPeek({ onClose }: { onClose: () => void }) {
       setData(res);
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load activity.");
+      setLoadError(err instanceof Error ? err.message : "Failed to load telemetry.");
     }
   }, []);
 
@@ -144,9 +144,9 @@ export function ActivityLogPeek({ onClose }: { onClose: () => void }) {
       }}
     >
       <style>{LOGS_CSS}</style>
-      <div className="ck-modal rawlogs" role="dialog" aria-label="Raw logs">
+      <div className="ck-modal rawlogs" role="dialog" aria-label="Telemetry">
         <div className="ck-modal-head">
-          <h2>Raw logs</h2>
+          <h2>Telemetry</h2>
           <button
             type="button"
             className="ck-modal-close"
@@ -170,7 +170,7 @@ export function ActivityLogPeek({ onClose }: { onClose: () => void }) {
             ))}
           </select>
           <span className="rawlogs-hint">
-            {events.length} event{events.length === 1 ? "" : "s"} · newest first
+            Full history · {events.length} event{events.length === 1 ? "" : "s"} · newest first
           </span>
         </div>
         <div className="rawlogs-list">
@@ -179,7 +179,7 @@ export function ActivityLogPeek({ onClose }: { onClose: () => void }) {
               {loadError}
             </div>
           ) : events.length === 0 ? (
-            <p className="rawlogs-empty">No activity in this window.</p>
+            <p className="rawlogs-empty">No telemetry in this window.</p>
           ) : (
             events.map((event) => {
               const at = new Date(event.at);

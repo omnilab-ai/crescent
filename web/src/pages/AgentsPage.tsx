@@ -3,7 +3,14 @@ import { api, ApiError } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
-import { SECTIONS, type Agent, type Section, type ScopeFlags, type ScopeMode } from "../types";
+import {
+  SECTIONS,
+  SECTION_LABEL,
+  type Agent,
+  type Section,
+  type ScopeFlags,
+  type ScopeMode,
+} from "../types";
 
 /* ---------------------------------------------------------------------------
    Crescent Agents page.
@@ -102,8 +109,8 @@ const AGENTS_CSS = `
   box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.16);
 }
 .ag-led.off {
-  background: rgba(15, 23, 42, 0.22);
-  box-shadow: none;
+  background: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
 }
 .ag-card-title {
   flex: 1;
@@ -130,6 +137,7 @@ const AGENTS_CSS = `
 }
 .ag-state {
   flex: none;
+  max-width: 58%;
   font-family: var(--ag-mono);
   font-size: 9px;
   letter-spacing: 0.14em;
@@ -139,11 +147,19 @@ const AGENTS_CSS = `
   border: 1px solid var(--ag-line);
   border-radius: 999px;
   padding: 2px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ag-state.on {
   color: #0f766e;
   border-color: rgba(20, 184, 166, 0.38);
   background: var(--frost-teal-wash);
+}
+.ag-state.off {
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.36);
+  background: rgba(220, 38, 38, 0.08);
 }
 .ag-facts {
   display: grid;
@@ -426,16 +442,48 @@ function flagsFromMode(section: Section, mode: ScopeMode): ScopeFlags {
   return { section, canRead: mode === "read" || mode === "write", canWrite: mode === "write" };
 }
 
-function relativeTime(iso: string | null): string {
+/** Draft scope map with every section off, derived from SECTIONS. */
+function emptyDraftScopes(): Record<Section, ScopeMode> {
+  const out = {} as Record<Section, ScopeMode>;
+  for (const section of SECTIONS) out[section] = "none";
+  return out;
+}
+
+const MONTHS_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/**
+ * Compact activity stamp. Suspicious input (null, unparseable, clock skew into
+ * the future) collapses to "never"/"just now" rather than a negative age.
+ */
+export function relativeTime(iso: string | null): string {
   if (!iso) return "never";
-  const ms = Date.now() - new Date(iso).getTime();
-  const min = Math.floor(ms / 60000);
-  if (min < 1) return "just now";
+  const at = new Date(iso).getTime();
+  if (!Number.isFinite(at)) return "never";
+  const ms = Date.now() - at;
+  if (ms < 60_000) return "just now";
+  const min = Math.floor(ms / 60_000);
   if (min < 60) return `${min}m ago`;
   const hr = Math.floor(min / 60);
   if (hr < 24) return `${hr}h ago`;
   const day = Math.floor(hr / 24);
-  return `${day}d ago`;
+  if (day === 1) return "yesterday";
+  if (day < 7) return `${day}d ago`;
+  const d = new Date(at);
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+}
+
+/**
+ * Boundary guard for every agent that enters state. The list endpoint always
+ * sends `scopes`, but the create/activate responses are built from
+ * `publicAgent()` and can arrive without one — and the card renders
+ * `agent.scopes.map(...)`, so a missing array is a hard crash. Normalise here
+ * instead of trusting each call site.
+ */
+function withScopes(agent: Agent): Agent {
+  return Array.isArray(agent.scopes) ? agent : { ...agent, scopes: [] };
 }
 
 export function AgentsPage() {
@@ -449,14 +497,13 @@ export function AgentsPage() {
   const [revokeTarget, setRevokeTarget] = useState<Agent | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftScopes, setDraftScopes] = useState<Record<Section, ScopeMode>>({
-    kanban: "none",
-    calendar: "none",
-    vault: "none",
-    docs: "none",
-    admin: "none",
-  });
+  const [draftScopes, setDraftScopes] = useState<Record<Section, ScopeMode>>(
+    // Derived from SECTIONS so a new section needs no edit here.
+    () => emptyDraftScopes()
+  );
   const [busy, setBusy] = useState(false);
+  /** revoked agent whose re-activate request is in flight */
+  const [activatingId, setActivatingId] = useState<string | null>(null);
   /**
    * Vault access for the agent whose scope editor is open: the tags granted to
    * it (draft + last saved), every tag currently used in the vault as the
@@ -474,7 +521,11 @@ export function AgentsPage() {
     setError(null);
     try {
       const res = await api<{ agents: Agent[] }>("/api/user/agents");
-      setAgents(res.agents);
+      setAgents(res.agents.map(withScopes));
+      // The shell rail polls every 60s; announce the fresh list so the rail's
+      // ACTIVE/REVOKED words and its count chip flip the moment the page does,
+      // instead of a minute later (or after a reload) on create/revoke/delete.
+      window.dispatchEvent(new Event("crescent:agents-changed"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load agents.");
     } finally {
@@ -500,6 +551,9 @@ export function AgentsPage() {
       setNewName("");
       setCopied(false);
       setCreatedToken({ token: res.token, name: res.agent.name });
+      // The create response also comes from `publicAgent()` (plus scopes today,
+      // but we do not put it in state from here): refetching the list is what
+      // guarantees the new card renders with a real `scopes` array.
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create agent.");
@@ -519,6 +573,36 @@ export function AgentsPage() {
       setError(err instanceof Error ? err.message : "Failed to revoke agent.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /**
+   * Re-activate a revoked agent. The server keeps the row (and its token hash)
+   * and simply flips the status back on, so the returned agent is authoritative
+   * — but only about the fields `publicAgent()` exposes: it carries no
+   * `scopes`. Merge it over the row the list gave us instead of replacing it,
+   * otherwise the scope pills go blank and the card dies on `agent.scopes.map`.
+   */
+  async function activateAgent(agent: Agent) {
+    setActivatingId(agent.id);
+    setError(null);
+    try {
+      const res = await api<{ agent?: Partial<Agent>; activated: boolean }>(
+        `/api/user/agents/${agent.id}/activate`,
+        { method: "POST" },
+      );
+      const fresh: Partial<Agent> = res && res.agent ? res.agent : {};
+      const updated: Agent = withScopes({
+        ...agent,
+        ...fresh,
+        active: fresh.active ?? true,
+      });
+      setAgents((list) => list.map((a) => (a.id === agent.id ? updated : a)));
+      window.dispatchEvent(new Event("crescent:agents-changed"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to re-activate agent.");
+    } finally {
+      setActivatingId(null);
     }
   }
 
@@ -703,8 +787,15 @@ export function AgentsPage() {
                     <h2>{agent.name}</h2>
                     <span className="ag-id">{agent.id}</span>
                   </div>
-                  <span className={`ag-state${agent.active ? " on" : ""}`}>
-                    {agent.active ? "active" : "revoked"}
+                  <span
+                    className={`ag-state ${agent.active ? "on" : "off"}`}
+                    title={
+                      agent.active
+                        ? `Last activity ${relativeTime(agent.lastSeenAt)}`
+                        : "Revoked"
+                    }
+                  >
+                    {agent.active ? relativeTime(agent.lastSeenAt) : "revoked"}
                   </span>
                 </header>
 
@@ -727,7 +818,7 @@ export function AgentsPage() {
                         s.canWrite ? "rw" : s.canRead ? "r" : "none"
                       }`}
                     >
-                      {s.section}: {s.canWrite ? "read+write" : s.canRead ? "read" : "—"}
+                      {SECTION_LABEL[s.section]}: {s.canWrite ? "read+write" : s.canRead ? "read" : "—"}
                     </span>
                   ))}
                 </div>
@@ -742,6 +833,15 @@ export function AgentsPage() {
                       onClick={() => setRevokeTarget(agent)}
                     >
                       Revoke
+                    </button>
+                  )}
+                  {!agent.active && (
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => void activateAgent(agent)}
+                      disabled={activatingId === agent.id}
+                    >
+                      {activatingId === agent.id ? "Re-activating…" : "Re-activate"}
                     </button>
                   )}
                   {!agent.active && (
@@ -771,7 +871,7 @@ export function AgentsPage() {
                             })
                           }
                         >
-                          <span className="ag-toggle-section">{section}</span>
+                          <span className="ag-toggle-section">{SECTION_LABEL[section]}</span>
                           <span className="ag-toggle-value">
                             {draftScopes[section] === "write"
                               ? "read+write"

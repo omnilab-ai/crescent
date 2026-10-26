@@ -39,8 +39,11 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
  * when the viewport is short, re-measured on resize and on any scroll so it
  * stays glued to its trigger), closes on Escape / outside click, arrow keys
  * move the highlight, Enter selects, Escape closes (and never leaks to a host
- * modal), focus returns to the trigger. ARIA: listbox/option + combobox with
- * aria-expanded / aria-activedescendant. No emoji, inline SVG only.
+ * modal), focus returns to the trigger. Multi mode is ADDITIVE and stays open:
+ * a tap adds an unselected option, a tap on a selected option removes only that
+ * one (so tapping the sole selection clears the list) — see toggleSelection().
+ * Single mode replaces the value and closes. ARIA: listbox/option + combobox
+ * with aria-expanded / aria-activedescendant. No emoji, inline SVG only.
  */
 export type SelectSheetOption = { id: string; label: string };
 
@@ -75,6 +78,16 @@ export function optionTone(id: string): string {
     hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   }
   return TONES[hash % TONES.length];
+}
+
+/**
+ * Multi-mode toggle: an absent id is added, a present id removes only itself
+ * (so re-tapping the sole selection empties the list — the intended "clear").
+ * Pure and order-preserving, so every multi dial (assigned, tags, filters)
+ * shares exactly one rule.
+ */
+export function toggleSelection(ids: string[], id: string): string[] {
+  return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
 }
 
 type Row = { kind: "option"; option: SelectSheetOption } | { kind: "create"; label: string };
@@ -338,6 +351,25 @@ export function SelectSheet(props: SelectSheetProps) {
     return value ? [value] : [];
   }, [value]);
 
+  /**
+   * Multi mode is ADDITIVE: each tap toggles exactly one option and the sheet
+   * stays open, so the base for the next tap has to be what the user already
+   * picked. Parents save asynchronously (CardPeek PATCHes every change), so for
+   * the beat between a tap and the echoed prop the previous array was still on
+   * screen as the base: picking a second person replaced the first and
+   * re-tapping the selected one looked like it wiped the list. `pending` holds
+   * the selection this sheet has emitted until the prop catches up; the effect
+   * drops it whenever `value` changes at all, so a rejected save falls straight
+   * back to the parent's truth. Single mode never sets it.
+   */
+  const selectedKey = selectedIds.join("\u0001");
+  const [pending, setPending] = useState<string[] | null>(null);
+  useEffect(() => {
+    setPending(null);
+  }, [selectedKey]);
+  /** what the sheet shows and toggles against right now */
+  const activeIds = isMulti && pending ? pending : selectedIds;
+
   const trimmed = query.trim();
   const lower = trimmed.toLowerCase();
   const filtered = useMemo(
@@ -357,6 +389,7 @@ export function SelectSheet(props: SelectSheetProps) {
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
     setQuery("");
+    setPending(null);
     if (refocus) triggerRef.current?.focus();
   }, []);
 
@@ -466,7 +499,11 @@ export function SelectSheet(props: SelectSheetProps) {
     if (row.kind === "option") {
       const id = row.option.id;
       if (isMulti) {
-        emit(selectedIds.includes(id) ? selectedIds.filter((x) => x !== id) : [...selectedIds, id]);
+        // additive: add when absent, remove only that id when present, and stay
+        // open so the next tap builds on this one
+        const next = toggleSelection(activeIds, id);
+        setPending(next);
+        emit(next);
       } else {
         emit(id);
         close(true);
@@ -476,7 +513,11 @@ export function SelectSheet(props: SelectSheetProps) {
     const label = row.label.trim();
     if (!label) return;
     if (isMulti) {
-      if (!selectedIds.includes(label)) emit([...selectedIds, label]);
+      if (!activeIds.includes(label)) {
+        const next = [...activeIds, label];
+        setPending(next);
+        emit(next);
+      }
       setQuery("");
       setActive(0);
     } else {
@@ -533,9 +574,9 @@ export function SelectSheet(props: SelectSheetProps) {
     }
   };
 
-  const labels = selectedIds.map((id) => options.find((o) => o.id === id)?.label ?? id);
+  const labels = activeIds.map((id) => options.find((o) => o.id === id)?.label ?? id);
   const currentText = labels.join(", ");
-  const hasValue = selectedIds.length > 0;
+  const hasValue = activeIds.length > 0;
   const showClear = clearable && hasValue && !disabled;
   const triggerAria = ariaLabel ? (currentText ? `${ariaLabel}: ${currentText}` : ariaLabel) : undefined;
 
@@ -560,8 +601,8 @@ export function SelectSheet(props: SelectSheetProps) {
           isMulti ? (
             <span className="ss-value ss-chips">
               {labels.slice(0, 2).map((label, i) => (
-                <span key={selectedIds[i]} className="ss-chip">
-                  <span className="ss-dot" style={{ background: optionTone(selectedIds[i]) }} />
+                <span key={activeIds[i]} className="ss-chip">
+                  <span className="ss-dot" style={{ background: optionTone(activeIds[i]) }} />
                   <span className="ss-chip-t">{label}</span>
                 </span>
               ))}
@@ -597,6 +638,7 @@ export function SelectSheet(props: SelectSheetProps) {
           onClick={(event) => {
             event.stopPropagation();
             emit(isMulti ? [] : "");
+            setPending(null);
             triggerRef.current?.focus();
           }}
         >
@@ -701,9 +743,9 @@ export function SelectSheet(props: SelectSheetProps) {
                     key={row.option.id}
                     id={`${listId}-o${i}`}
                     role="option"
-                    aria-selected={selectedIds.includes(row.option.id)}
+                    aria-selected={activeIds.includes(row.option.id)}
                     className={`ss-row${i === active ? " is-active" : ""}${
-                      selectedIds.includes(row.option.id) ? " is-selected" : ""
+                      activeIds.includes(row.option.id) ? " is-selected" : ""
                     }`}
                     ref={(el) => {
                       rowRefs.current[i] = el;
@@ -718,7 +760,7 @@ export function SelectSheet(props: SelectSheetProps) {
                       aria-hidden="true"
                     />
                     <span className="ss-row-t">{row.option.label}</span>
-                    {selectedIds.includes(row.option.id) ? (
+                    {activeIds.includes(row.option.id) ? (
                       <svg
                         className="ss-check"
                         width="11"
@@ -741,7 +783,7 @@ export function SelectSheet(props: SelectSheetProps) {
           </div>
 
           <div className="ss-foot">
-            <span>{isMulti ? `${selectedIds.length} selected` : "Enter to select"}</span>
+            <span>{isMulti ? `${activeIds.length} selected` : "Enter to select"}</span>
             <span>Esc to close</span>
           </div>
         </div>,

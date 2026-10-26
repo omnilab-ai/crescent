@@ -8,7 +8,9 @@ import {
   type RefObject,
 } from "react";
 import { api } from "../api/client";
+import { EventColorLabels, EventColorPalette, type PaletteEntry } from "../components/EventColorPalette";
 import { useSearchParams } from "react-router-dom";
+import { useAuth } from "../hooks/useAuth";
 import {
   dateKey,
   expandEventsByDay,
@@ -53,6 +55,8 @@ interface CalendarEvent extends RecurringEventLike {
   id: string | number;
   title: string;
   startsAt: string;
+  /** IANA zone the row is anchored in; null means "browser zone". */
+  timezone?: string | null;
 }
 
 interface EventDraft {
@@ -69,6 +73,8 @@ interface EventDraft {
   repeatOccurrence: number; // 1..5 or -1
   repeatUntil: string; // YYYY-MM-DD or ""
   color: string;
+  /** IANA zone name (e.g. "Asia/Hong_Kong"); never a UTC offset. */
+  timezone: string;
 }
 
 /** What the open draft belongs to: the edited row plus the occurrence day. */
@@ -103,11 +109,8 @@ const REPEAT_SHORT: Record<RepeatRule, string> = {
   "monthly-weekday": "Monthly · wd",
   yearly: "Yearly",
 };
-/* Frost Console palette for the colour picker: ice, teal, violet, rose, green
-   and steel. No blue, no warm amber. */
-const SWATCHES = [
-  "#0369a1", "#0f766e", "#6d28d9", "#be123c", "#15803d", "#0e7490", "#334155",
-];
+/* Frost Console palette for the colour picker lives in
+   components/EventColorPalette.tsx (EVENT_SWATCHES). */
 const MAX_CHIPS = 3;
 const TICK_HOURS = ["08:00", "11:00", "14:00", "17:00", "20:00"];
 
@@ -161,6 +164,155 @@ function hhmmToMinutes(v: string): number | null {
   return mins >= 0 && mins < 1440 ? mins : null;
 }
 
+/* ---------------------------------------------------------------------------
+   IANA zone helpers. The dial stores a zone NAME (never an offset), so every
+   wall clock is read from and written to the instant in that zone: 21:00 typed
+   in Asia/Hong_Kong must still read 21:00 after the row is re-anchored to
+   another zone, which means the INSTANT is recomputed and the text is not.
+   --------------------------------------------------------------------------- */
+
+/** The browser's own zone: the fallback when a row carries none. */
+const BROWSER_ZONE = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+})();
+
+/** A zone the runtime accepts, or the browser zone when it does not. */
+function safeZone(zone: string | null | undefined): string {
+  const z = (zone ?? "").trim();
+  if (!z) return BROWSER_ZONE;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: z });
+    return z;
+  } catch {
+    return BROWSER_ZONE;
+  }
+}
+
+/** The wall clock of an instant as seen in `zone`. */
+function zonePartsOf(
+  date: Date,
+  zone: string,
+): { y: number; mo: number; d: number; h: number; mi: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const num = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+  return {
+    y: num("year"),
+    mo: num("month"),
+    d: num("day"),
+    h: num("hour") % 24,
+    mi: num("minute"),
+  };
+}
+
+/** Offset of `zone` at the instant `utcMs`: local = utc + offset. */
+function zoneOffsetMs(utcMs: number, zone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(utcMs));
+  const num = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+  const asUtc = Date.UTC(
+    num("year"),
+    num("month") - 1,
+    num("day"),
+    num("hour") % 24,
+    num("minute"),
+    num("second"),
+  );
+  return asUtc - utcMs;
+}
+
+/**
+ * The instant a wall clock in `zone` denotes. One correction pass is enough
+ * for every offset except a DST change, which the second pass resolves.
+ */
+function instantInZone(
+  y: number,
+  mo: number,
+  d: number,
+  h: number,
+  mi: number,
+  zone: string,
+): number {
+  const asUtc = Date.UTC(y, mo, d, h, mi);
+  let offset = zoneOffsetMs(asUtc, zone);
+  let ms = asUtc - offset;
+  const again = zoneOffsetMs(ms, zone);
+  if (again !== offset) ms = asUtc - again;
+  return ms;
+}
+
+/** Wall clock of an instant read in `zone`, as "HH:MM". */
+function timePartInZone(iso: string, zone: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = zonePartsOf(d, zone);
+  return `${String(p.h).padStart(2, "0")}:${String(p.mi).padStart(2, "0")}`;
+}
+
+/** Wall clock day of an instant read in `zone`, as "YYYY-MM-DD". */
+function dateKeyInZone(iso: string, zone: string): string | null {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const p = zonePartsOf(d, zone);
+  return `${p.y}-${String(p.mo).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
+}
+
+let zoneListCache: string[] | null = null;
+/** Every zone the runtime knows, with the browser zone always present. */
+function supportedZones(): string[] {
+  if (!zoneListCache) {
+    const intl = Intl as typeof Intl & {
+      supportedValuesOf?: (key: "timeZone") => string[];
+    };
+    let list: string[] = [];
+    try {
+      list = typeof intl.supportedValuesOf === "function" ? intl.supportedValuesOf("timeZone") : [];
+    } catch {
+      list = [];
+    }
+    zoneListCache = list.includes(BROWSER_ZONE) ? list : [BROWSER_ZONE, ...list];
+  }
+  return zoneListCache;
+}
+
+const offsetLabelCache = new Map<string, string>();
+/** "UTC+8" / "UTC-5:30" / "UTC+0" for a zone, so zones read apart in the list. */
+function zoneOffsetLabel(zone: string): string {
+  const hit = offsetLabelCache.get(zone);
+  if (hit) return hit;
+  let label = "UTC+0";
+  try {
+    const mins = Math.round(zoneOffsetMs(Date.now(), zone) / 60000);
+    const abs = Math.abs(mins);
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    label = `UTC${mins < 0 ? "-" : "+"}${h}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
+  } catch {
+    /* an unrecognised zone reads as UTC rather than throwing */
+  }
+  offsetLabelCache.set(zone, label);
+  return label;
+}
+
 /** Build startsAt (and payload extras) from a draft; null when invalid. */
 function draftToTimes(draft: EventDraft): {
   startsAt: string;
@@ -171,12 +323,16 @@ function draftToTimes(draft: EventDraft): {
   const y = date.getFullYear();
   const mo = date.getMonth();
   const dd = date.getDate();
+  /* An all-day block has no zone, so it keeps the browser's midnight. A timed
+     block is anchored in draft.timezone: the typed wall clock is re-projected
+     onto that zone instead of being read in the browser's. */
+  const zone = safeZone(draft.timezone);
   const startMs = draft.allDay
     ? new Date(y, mo, dd).getTime()
     : (() => {
         const mins = draft.time ? hhmmToMinutes(draft.time) : 0;
         if (mins === null) return null;
-        return new Date(y, mo, dd, Math.floor(mins / 60), mins % 60).getTime();
+        return instantInZone(y, mo, dd, Math.floor(mins / 60), mins % 60, zone);
       })();
   if (startMs === null) return null;
   if (draft.allDay || !draft.endTime) {
@@ -185,7 +341,7 @@ function draftToTimes(draft: EventDraft): {
   const endMins = hhmmToMinutes(draft.endTime);
   if (endMins === null) return null;
   const startDayMins = draft.time ? hhmmToMinutes(draft.time) ?? 0 : 0;
-  let endMs = new Date(y, mo, dd, Math.floor(endMins / 60), endMins % 60).getTime();
+  let endMs = instantInZone(y, mo, dd, Math.floor(endMins / 60), endMins % 60, zone);
   if (endMins <= startDayMins) {
     // Sweep an end before the start into the next day so it stays valid.
     endMs += 86_400_000;
@@ -586,13 +742,20 @@ const PAGE_CSS = `
 }
 .fc-chip-title {
   flex: 1; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--fc-ink);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* no ellipsis: the title runs to the full width and fades out at the edge */
+  white-space: nowrap; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
 /* a narrow month cell keeps the title and drops the mono time, so the chip
    never collapses to a single truncated glyph */
 @container daycell (max-width: 148px) {
   .fc-chip { gap: 0; }
   .fc-chip-time { display: none; }
+  /* a task row sheds its pill, its mono time and its second marker here: the
+     icon stays beside the title and the cell hands all its width to the words */
+  .fc-remind-chip { gap: 3px; }
+  .fc-remind-dot, .fc-remind-chip-time, .fc-remind-kind { display: none; }
 }
 .fc-more {
   align-self: flex-start;
@@ -627,7 +790,10 @@ const PAGE_CSS = `
 .fc-agenda-row .fc-agenda-bar { width: 3px; align-self: stretch; border-radius: 2px; flex: none; }
 .fc-agenda-row .fc-agenda-title {
   flex: 1; min-width: 0; font-size: 12.5px; font-weight: 500;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* no ellipsis: the title runs to the full width and fades out at the edge */
+  white-space: nowrap; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
 .fc-agenda-row .fc-agenda-time {
   flex: none; font-family: var(--frost-mono); font-size: 10px; color: var(--fc-ink-3);
@@ -730,7 +896,10 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 .fc-dp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .fc-dp-name {
   font-size: 12px; font-weight: 600; color: var(--fc-ink);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* no ellipsis: same right-edge fade as the event chip title */
+  white-space: nowrap; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
 .fc-dp-evsub {
   font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.1em;
@@ -774,7 +943,7 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 /* ---------- task reminders (kanban remind_at, read-only merge) ---------- */
 .fc-remind-chip {
   display: flex; align-items: baseline; gap: 5px;
-  width: 100%; min-width: 0;
+  width: 100%; min-width: 0; overflow: hidden;
   padding: 2px 6px 2px 5px; border-radius: 6px;
   border: 1px solid rgba(14, 165, 233, 0.22);
   border-left: 3px solid var(--fc-cyan);
@@ -792,7 +961,16 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 .fc-remind-chip-title {
   flex: 1; min-width: 0; font-family: var(--frost-mono); font-size: 10px;
   font-weight: 600; color: var(--fc-ink-2);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* no ellipsis: same right-edge fade as the event chip title */
+  white-space: nowrap; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+}
+/* a task keeps its glyph next to its title: flex:none + a nowrap row, so the
+   icon can never wrap away from the words it labels */
+.fc-chip-task {
+  flex: none; align-self: center; display: block;
+  width: 9px; height: 9px; color: var(--fc-ink-3);
 }
 .fc-remind-kind {
   flex: none; font-family: var(--frost-mono); font-size: 8px; font-weight: 700;
@@ -880,6 +1058,52 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   font-family: var(--frost-mono); font-size: 10px; letter-spacing: 0.14em;
   color: var(--fc-ink-3); padding-bottom: 9px; white-space: nowrap; flex: none;
 }
+/* dropdown chips: entry type, repeat and colour moved out of the dial and
+   parked straight under the title row. Each chip is the popup's host and
+   carries its own 44px target through a vertical-only ::after overlay. */
+.fc-ev-chips {
+  position: relative; display: flex; flex-wrap: wrap;
+  column-gap: 8px; row-gap: 14px; margin-top: 10px;
+}
+.fc-ev-chip {
+  position: relative; display: inline-flex; align-items: center; gap: 7px;
+  min-height: 32px; padding: 6px 11px;
+  border: 1px solid var(--fc-hair); border-radius: 999px;
+  background: var(--fc-b); color: var(--fc-ink-2);
+  font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
+  letter-spacing: 0.12em; text-transform: uppercase; white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.fc-ev-chip:hover { border-color: var(--fc-cyan); color: var(--fc-cyan); }
+.fc-ev-chip.on {
+  border-color: rgba(14, 165, 233, 0.45); background: rgba(14, 165, 233, 0.1);
+  color: var(--fc-ink);
+}
+.fc-ev-chip:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+.fc-ev-chip::after { content: ""; position: absolute; inset: -7px 0; border-radius: inherit; }
+.fc-ev-chip-lab { color: var(--fc-ink-3); }
+.fc-ev-chip.on .fc-ev-chip-lab { color: inherit; }
+.fc-ev-chip-val { font-weight: 700; }
+.fc-ev-chip-dot {
+  width: 9px; height: 9px; flex: none; border-radius: 3px;
+  border: 1px solid rgba(14, 27, 40, 0.2);
+}
+.fc-ev-chip-chev {
+  width: 10px; height: 10px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+.fc-ev-chip.on .fc-ev-chip-chev { transform: rotate(180deg); }
+.fc-ev-pop {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 6;
+  width: max-content; max-width: 100%;
+  padding: 11px 12px; border: 1px solid var(--fc-hair-strong);
+  border-radius: 12px; background: var(--fc-grad);
+  box-shadow: 0 18px 40px -24px rgba(14, 27, 40, 0.55);
+}
+.fc-ev-pop:focus { outline: none; }
+.fc-ev-pop:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
 /* mobile-only countdown strip (desktop shows the parked side card) */
 .fc-ev-sidebar {
   display: none; align-items: center; gap: 12px;
@@ -898,9 +1122,16 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 }
 
 /* dial: hairline rail with stations */
-.fc-ev-dial { position: relative; padding-left: 26px; margin-top: 14px; }
+/* The rail's centre line and every station dot's centre are derived from the
+   same three custom properties, so the two cannot drift apart: the dot's left
+   edge is solved from the rail's centre minus the dial padding, the station
+   border and half the dot. Measured with getBoundingClientRect on both. */
+.fc-ev-dial {
+  --rail-x: 9px; --rail-w: 2px; --dial-pad: 26px; --dot-d: 12px; --station-bd: 1px;
+  position: relative; padding-left: var(--dial-pad); margin-top: 14px;
+}
 .fc-ev-rail {
-  position: absolute; left: 9px; top: 10px; bottom: 14px; width: 2px;
+  position: absolute; left: var(--rail-x); top: 10px; bottom: 14px; width: var(--rail-w);
   background: linear-gradient(180deg, var(--fc-cyan) 0%, rgba(14, 165, 233, 0.16) 100%);
   border-radius: 2px;
 }
@@ -908,14 +1139,15 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   position: relative; background: #ffffff; border: 1px solid var(--fc-hair);
   border-radius: 12px; padding: 10px 12px; margin-bottom: 11px;
 }
-.fc-ev-station::before {
-  content: ""; position: absolute; left: -21px; top: 15px;
-  width: 12px; height: 12px; border-radius: 50%;
+.fc-ev-dot {
+  position: absolute; top: 15px;
+  left: calc(var(--rail-x) + var(--rail-w) / 2 - var(--dial-pad) - var(--station-bd) - var(--dot-d) / 2);
+  width: var(--dot-d); height: var(--dot-d); border-radius: 50%;
   background: var(--fc-cyan-grad); border: 2px solid #ffffff;
   box-shadow: 0 0 0 1px var(--fc-hair-strong);
 }
-.fc-ev-station.is-off::before { background: #ffffff; border-color: #ffffff; box-shadow: 0 0 0 1px var(--fc-hair-strong); }
-.fc-ev-station.pas { margin-right: 118px; }
+.fc-ev-station.is-off .fc-ev-dot { background: var(--fc-a); border-color: var(--fc-a); box-shadow: 0 0 0 1px var(--fc-hair-strong); }
+.fc-ev-input:disabled { opacity: 0.5; cursor: not-allowed; }
 .fc-ev-side {
   position: absolute; right: -110px; top: 8px; width: 104px; text-align: right;
 }
@@ -1000,17 +1232,41 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 .fc-ev-swatch:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
 .fc-ev-input.hex { width: 112px; flex: none; }
 
-/* notes — wide, at the bottom of the dial */
-.fc-ev-notes { margin: 2px 0 12px; }
+/* notes: plain body copy, the same treatment as the mission brief's
+   description field. measureNotes() grows the field to its content and clamps
+   it at 340px (240px on the phone), and the toggle underneath opens it. */
+.fc-ev-notes { margin: 4px 0 6px; }
 .fc-ev-notes textarea {
-  width: 100%; resize: vertical; min-height: 72px;
-  font-family: inherit; font-size: 13px; line-height: 1.5; color: var(--fc-ink-2);
-  background: #ffffff; border: 1px solid var(--fc-hair); border-radius: 12px;
-  padding: 11px 12px; outline: none;
+  width: 100%; min-height: 54px; max-height: 340px;
+  padding: 2px 0 6px; border: none; border-bottom: 1px solid transparent;
+  border-radius: 2px; background: transparent;
+  font-family: inherit; font-size: 13.5px; line-height: 1.65;
+  color: var(--fc-ink-2); resize: none; overflow-y: hidden; outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
+.fc-ev-notes textarea:hover { border-bottom-color: var(--fc-hair); }
 .fc-ev-notes textarea:focus {
-  border-color: var(--fc-cyan); box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  border-bottom-color: var(--fc-cyan); background: rgba(14, 165, 233, 0.03);
 }
+.fc-ev-notes textarea::placeholder { color: var(--fc-ink-3); }
+/* the cap mirrors the one measureNotes() reads: 340 desktop / 240 phone */
+.fc-ev-notes.is-open textarea { max-height: none; }
+.fc-ev-notes-more {
+  appearance: none; display: inline-flex; align-items: center; gap: 5px;
+  margin: 0; padding: 0 2px 0 0; border: none; border-radius: 4px;
+  background: transparent; min-height: 44px;
+  font-family: var(--frost-mono); font-size: 9px; font-weight: 700;
+  letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--fc-ink-2); cursor: pointer; transition: color 0.15s ease;
+}
+.fc-ev-notes-more:hover { color: var(--fc-cyan); }
+.fc-ev-notes-more:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
+.fc-ev-notes-more svg {
+  width: 11px; height: 11px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+.fc-ev-notes-more[aria-expanded="true"] svg { transform: rotate(180deg); }
 .fc-ev-error {
   margin: 0 0 10px; font-family: var(--frost-mono); font-size: 10px;
   letter-spacing: 0.08em; text-transform: uppercase; color: #b91c1c;
@@ -1047,11 +1303,13 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 }
 
 /* ---------- phones ---------- */
-@media (max-width: 700px) {
+@media (max-width: 760px) {
   .fc-page { padding: 16px 12px; gap: 16px; }
   .fc-head { gap: 10px; }
   .fc-head-main { width: 100%; align-items: center; gap: 10px; }
-  .fc-stepper { margin-left: auto; padding-bottom: 0; }
+  .fc-stepper { margin-left: auto; padding-bottom: 0; gap: 8px; }
+  /* prev/next month: a 44x44 pad around the same 14px chevron */
+  .fc-step-btn { width: 44px; height: 44px; border-radius: 11px; }
   .fc-readout { font-size: 9.5px; padding: 5px 8px; letter-spacing: 0.12em; }
   .fc-page .fc-title { font-size: 16px; }
   .fc-panel-bd { padding: 9px; }
@@ -1065,15 +1323,28 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   .fc-week-head .fc-gh { font-size: 7.5px; letter-spacing: 0.06em; }
   .fc-day-num { font-size: 9.5px; }
   .fc-day-chips { flex-direction: row; flex-wrap: wrap; gap: 3px; }
+  /* the dot stays a 7px colour cue — a transparent 44x44 overlay carries the
+     touch target, so the tap area grows and the dot never does. overflow must
+     open up or the overlay would be clipped by the chip box. */
   .fc-chip {
+    position: relative; overflow: visible;
     width: 7px; height: 7px; min-width: 7px; padding: 0;
     border: none; border-radius: 50%;
     background: var(--chip-rail, var(--fc-cyan));
   }
+  .fc-chip::after {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 44px; height: 44px; transform: translate(-50%, -50%);
+    border-radius: 10px;
+  }
+  /* the chip under the finger/ring wins the overlap with its neighbours */
+  .fc-chip:hover::after, .fc-chip:focus-visible::after { z-index: 4; }
   .fc-chip-time, .fc-chip-title { display: none; }
   .fc-remind-chip { padding: 0; border: none; background: transparent; width: auto; }
-  .fc-remind-dot { width: 7px; height: 7px; font-size: 0; }
-  .fc-remind-chip-time, .fc-remind-chip-title, .fc-remind-kind { display: none; }
+  /* the dot is the phone's only task marker once the title is gone: it comes
+     back here even though the narrow-cell container query hides it */
+  .fc-remind-dot { display: block; width: 7px; height: 7px; font-size: 0; }
+  .fc-remind-chip-time, .fc-remind-chip-title, .fc-remind-kind, .fc-chip-task { display: none; }
   .fc-more {
     align-self: center; font-size: 8px; font-weight: 600; padding: 0 2px;
     color: var(--fc-ink-2); letter-spacing: 0;
@@ -1092,8 +1363,16 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   .fc-dp-chip { display: none; }
   .fc-head-actions { width: 100%; }
   .fc-segmented { flex: 1 1 auto; }
-  .fc-segmented button { flex: 1; padding: 6px 8px; font-size: 9px; letter-spacing: 0.08em; }
+  /* MONTH / WEEK / LIST — full 44px rows, still three equal segments */
+  .fc-segmented button {
+    flex: 1; min-height: 44px; padding: 6px 8px; font-size: 9px; letter-spacing: 0.08em;
+  }
   .fc-btn-add, .fc-btn-ghost { font-size: 9.5px; padding: 8px 12px; letter-spacing: 0.1em; }
+  /* NEW EVENT — 44px tall, the mobile floor */
+  .fc-btn-add { min-height: 44px; }
+  /* TODAY (ghost pill) — same 44px floor as the segmented control and NEW
+     EVENT; padding alone left it 29px tall */
+  .fc-btn-ghost { min-height: 44px; }
 
   /* event dial on a phone: rail hugs left, side card becomes a strip */
   .fc-ev-root { padding: 8px; align-items: flex-start; }
@@ -1105,29 +1384,44 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   .fc-ev-coord { display: none; }
   .fc-ev-sidebar { display: flex; }
   .fc-ev-side { display: none; }
-  .fc-ev-station.pas { margin-right: 0; }
-  .fc-ev-dial { padding-left: 22px; margin-top: 12px; }
-  .fc-ev-rail { left: 7px; }
+  .fc-ev-dial { --rail-x: 7px; --dial-pad: 22px; --dot-d: 11px; margin-top: 12px; }
   .fc-ev-station { padding: 9px 10px; border-radius: 11px; }
-  .fc-ev-station::before { left: -19px; top: 14px; width: 11px; height: 11px; }
+  .fc-ev-dot { top: 14px; }
   .fc-ev-input.time { width: 100px; }
+  /* notes: same body-copy treatment as the brief description, phone cap 240 */
+  .fc-ev-notes textarea { max-height: 240px; }
+  .fc-ev-notes-more { min-height: 44px; }
   .fc-ev-foot { flex-wrap: wrap; gap: 7px; padding: 11px 13px 13px; }
   .fc-ev-btn { padding: 9px 14px; font-size: 9.5px; letter-spacing: 0.12em; }
   .fc-ev-btn-del { margin-right: auto; }
   .fc-ev-foot .fc-ev-spacer { display: none; }
+  /* touch floor on a phone: every control in the dial reaches 40px. The switch
+     keeps its 22px track and grows through an invisible overlay instead, so its
+     knob does not have to move. */
+  .fc-ev-input, .fc-ev-pick, .fc-ev-btn { min-height: 40px; }
+  .fc-ev-swatch { width: 40px; height: 40px; }
+  .fc-ev-toggle::after { content: ""; position: absolute; inset: -9px 0; }
 }
 `; // eslint-disable-line no-extra-semi
 
 function draftFromEvent(event: CalendarEvent): EventDraft {
-  const day = isoToDateKey(event.startsAt) ?? dateKey(new Date());
+  /* The stored row is an instant; the dial shows the wall clock in the row's
+     own zone (or the browser's when it carries none), and the zone itself is
+     what the selector opens on. */
+  const zone = safeZone(event.timezone);
+  const day =
+    (zone === BROWSER_ZONE ? isoToDateKey(event.startsAt) : dateKeyInZone(event.startsAt, zone)) ??
+    dateKey(new Date());
   const parsed = parseDateKey(day);
+  const clockOf = (iso: string) =>
+    zone === BROWSER_ZONE ? timePart(iso) : timePartInZone(iso, zone);
   return {
     id: event.id,
     title: event.title,
     kind: event.kind ?? "event",
     date: day,
-    time: event.allDay ? "" : timePart(event.startsAt),
-    endTime: event.endsAt ? timePart(event.endsAt) : "",
+    time: event.allDay ? "" : clockOf(event.startsAt),
+    endTime: event.endsAt ? clockOf(event.endsAt) : "",
     allDay: Boolean(event.allDay),
     notes: event.notes ?? "",
     repeat: event.repeat ?? "none",
@@ -1135,6 +1429,7 @@ function draftFromEvent(event: CalendarEvent): EventDraft {
     repeatOccurrence: event.repeatOccurrence ?? 1,
     repeatUntil: (event.repeatUntil ?? "").slice(0, 10),
     color: event.color ?? "",
+    timezone: zone,
   };
 }
 
@@ -1154,6 +1449,7 @@ function draftForDay(day: string): EventDraft {
     repeatOccurrence: 1,
     repeatUntil: "",
     color: "",
+    timezone: BROWSER_ZONE,
   };
 }
 
@@ -1186,10 +1482,10 @@ type TaskRemind = {
  * Primary assignee of a task reminder: the multi-assignee list wins, the
  * legacy single `assignedTo` stays as the fallback.
  */
-function remindAssignee(remind: TaskRemind): string {
+function remindAssignee(remind: TaskRemind, selfName: string): string {
   const id = remind.assignees?.find((value) => Boolean(value)) ?? remind.assignedTo ?? "";
   if (!id) return "";
-  if (id === "user") return "Me";
+  if (id === "user") return selfName;
   return remind.assigneeNames?.[id] ?? id;
 }
 
@@ -1205,6 +1501,8 @@ interface DayCellProps {
   selected: boolean;
   occurrences: ExpandedOccurrence[];
   reminds: TaskRemind[];
+  /** what the raw "user" assignee id reads as (display only) */
+  selfName: string;
   onSelect: (key: string) => void;
   onOpenEvent: (event: CalendarEvent, key: string) => void;
 }
@@ -1217,6 +1515,7 @@ function DayCell({
   selected,
   occurrences,
   reminds,
+  selfName,
   onSelect,
   onOpenEvent,
 }: DayCellProps) {
@@ -1294,11 +1593,22 @@ function DayCell({
             key={`remind-${remind.id}`}
             className="fc-remind-chip"
             title={`Task reminder · ${remind.title}${
-              remindAssignee(remind) ? ` · ${remindAssignee(remind)}` : ""
+              remindAssignee(remind, selfName) ? ` · ${remindAssignee(remind, selfName)}` : ""
             } — ${timeLabel(remind.remindAt)}`}
           >
             <span className="fc-remind-dot" aria-hidden="true">&#967;</span>
             <span className="fc-remind-chip-time">{timeLabel(remind.remindAt)}</span>
+            <svg className="fc-chip-task" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+              <rect x="1.1" y="1.1" width="9.8" height="9.8" rx="2.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+              <path
+                d="M3.5 6.2l1.7 1.7 3.3-3.6"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
             <span className="fc-remind-chip-title">{remind.title}</span>
             <span className="fc-remind-kind">TASK</span>
           </div>
@@ -1327,6 +1637,51 @@ function DayCell({
 /* event dial — centre pop-up                                          */
 /* ------------------------------------------------------------------ */
 
+/** Which dropdown chip is open under the title row. */
+type DialChip = "kind" | "repeat" | "color";
+
+/**
+ * The palette arrives from two doors: GET /api/user/event-colors answers
+ * `{ colors: [...] }` and GET/PATCH /api/user/prefs answers
+ * `{ prefs: { eventColors: [...] } }`. Both are read defensively, mirroring the
+ * server's own parsePalette: a shape neither door recognises yields no labels
+ * and the colour chip falls back to the raw hex instead of guessing. Every
+ * list leaves here sorted by label, the order the agent-facing route uses.
+ */
+function parsePalette(res: unknown): PaletteEntry[] {
+  let raw: unknown = res;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const root = raw as Record<string, unknown>;
+    if (root.colors !== undefined) {
+      raw = root.colors;
+    } else if (root.prefs && typeof root.prefs === "object" && !Array.isArray(root.prefs)) {
+      raw = (root.prefs as Record<string, unknown>).eventColors;
+    }
+  }
+  if (!Array.isArray(raw)) return [];
+  const out: PaletteEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    if (
+      typeof entry.id !== "string" ||
+      !entry.id ||
+      typeof entry.color !== "string" ||
+      typeof entry.label !== "string"
+    ) {
+      continue;
+    }
+    const label = entry.label.trim();
+    if (label) out.push({ id: entry.id, label, color: entry.color });
+  }
+  return out.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+}
+
+/** Ids are client-made; the server only demands 1..64 characters. */
+function newPaletteId(): string {
+  return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 interface EventDialogProps {
   draft: EventDraft;
   onDraft: (d: EventDraft) => void;
@@ -1336,6 +1691,13 @@ interface EventDialogProps {
   saving: boolean;
   formError: string | null;
   firstFieldRef: RefObject<HTMLInputElement>;
+  /** The owner's labelled colour palette, owned and persisted by the page. */
+  palette: PaletteEntry[];
+  /** Palette writes: each one persists and rejects on failure. */
+  onAddColor: (label: string, color: string) => Promise<void>;
+  onRenameColor: (id: string, label: string) => Promise<void>;
+  onRecolorColor: (id: string, color: string) => Promise<void>;
+  onDeleteColor: (id: string) => Promise<void>;
 }
 
 function EventDialog({
@@ -1347,6 +1709,11 @@ function EventDialog({
   saving,
   formError,
   firstFieldRef,
+  palette,
+  onAddColor,
+  onRenameColor,
+  onRecolorColor,
+  onDeleteColor,
 }: EventDialogProps) {
   const modalRef = useRef<HTMLDivElement | null>(null);
   /* the mount effect must never re-run on a keystroke, or focus jumps back to
@@ -1357,7 +1724,79 @@ function EventDialog({
     onDraft({ ...draft, [key]: value });
 
   const isEdit = draft.id !== null;
-  const hasColor = Boolean(normalizeHex(draft.color));
+  const colorHex = normalizeHex(draft.color);
+  const hasColor = Boolean(colorHex);
+
+  /* ---------- chips: entry type / repeat / colour as dropdowns ---------- */
+  const [openChip, setOpenChip] = useState<DialChip | null>(null);
+  const openChipRef = useRef<DialChip | null>(null);
+  openChipRef.current = openChip;
+  const chipsRef = useRef<HTMLDivElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const chipRefs = useRef<Record<DialChip, HTMLButtonElement | null>>({
+    kind: null,
+    repeat: null,
+    color: null,
+  });
+
+  /* ---------- notes: body copy that grows to fit, clamps, then toggles ---------- */
+  const notesRef = useRef<HTMLTextAreaElement | null>(null);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [notesOverflow, setNotesOverflow] = useState(false);
+
+  /* ---------- the owner's labelled colour palette (owned by the page) ----------
+     The list arrives as a prop, so a label added here is on screen in the rail,
+     in the chip and in the next save without a reload. The one thing this dial
+     owes the open event is honesty about a label that has just gone: the chip
+     label is derived from the palette on every render, so it can never hold a
+     dead reference, and the note below says out loud what changed. */
+  const [colorNote, setColorNote] = useState<string | null>(null);
+
+  /* the palette entry this draft's colour currently points at, if any */
+  const matchedEntry = (color: string): PaletteEntry | null => {
+    const hex = normalizeHex(color);
+    return hex ? palette.find((entry) => normalizeHex(entry.color) === hex) ?? null : null;
+  };
+
+  /* Renaming a label the open event carries is not a break: the chip re-reads
+     the label on every render, so the event simply starts carrying the new
+     name. Say so rather than leaving the user to notice it themselves. */
+  const renameColor = async (id: string, label: string) => {
+    const before = palette.find((entry) => entry.id === id) ?? null;
+    await onRenameColor(id, label);
+    if (!before || before.label === label) return;
+    if (matchedEntry(draft.color)?.id === id) {
+      setColorNote(`"${before.label}" is now "${label}". This event carries the new label.`);
+    }
+  };
+
+  /* Removing a label the open event carries leaves the colour in place (the
+     stored hex is the event's, not the label's) but drops the label contract.
+     The chip falls back to the raw hex; this note says why. */
+  const dropColor = async (id: string) => {
+    const gone = palette.find((entry) => entry.id === id) ?? null;
+    await onDeleteColor(id);
+    if (gone && matchedEntry(draft.color)?.id === id) {
+      setColorNote(
+        `"${gone.label}" was removed. This event keeps its colour but no longer carries a label.`
+      );
+    }
+  };
+
+  /* a fresh record starts on a clean slate */
+  useEffect(() => {
+    setColorNote(null);
+  }, [draft.id]);
+
+  const zoneOptions = useMemo(() => {
+    const list = supportedZones();
+    return list.includes(draft.timezone) ? list : [draft.timezone, ...list];
+  }, [draft.timezone]);
+
+  const colorLabel = colorHex
+    ? palette.find((entry) => normalizeHex(entry.color) === colorHex)?.label ??
+      draft.color.trim().toLowerCase()
+    : null;
 
   /* Esc closes, Tab cycles inside the dialog, focus returns on close. */
   useEffect(() => {
@@ -1370,6 +1809,15 @@ function EventDialog({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        /* Escape peels one layer at a time: an open chip drops first and keeps
+           focus on its trigger, and only a bare dial closes the dialog. */
+        const open = openChipRef.current;
+        if (open) {
+          openChipRef.current = null;
+          setOpenChip(null);
+          chipRefs.current[open]?.focus();
+          return;
+        }
         cancelRef.current();
         return;
       }
@@ -1401,6 +1849,73 @@ function EventDialog({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /* An open chip dismisses on a click anywhere outside the chip row. A click
+     on ANOTHER chip is left to that chip's own onClick, which swaps over. */
+  useEffect(() => {
+    if (!openChip) return;
+    const onDown = (e: MouseEvent) => {
+      const host = chipsRef.current;
+      if (host && e.target instanceof Node && host.contains(e.target)) return;
+      setOpenChip(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [openChip]);
+
+  /* Focus follows the popup that just opened, so Tab lands on its controls and
+     the Escape layer above knows which layer to peel. */
+  useEffect(() => {
+    if (!openChip) return;
+    popRef.current?.focus();
+  }, [openChip]);
+
+  /* A fresh record starts collapsed. Declared BEFORE the measure effect so the
+     first measurement of a new id always sees the closed state. */
+  useEffect(() => {
+    setNotesExpanded(false);
+  }, [draft.id]);
+
+  /* Notes read as body copy: the field grows to fit and never scrolls. Short
+     text is untouched; past the collapsed cap (340px desktop, 240px on a
+     phone) the field clamps and the View more toggle appears, and "open" drops
+     the cap so the dialog does the scrolling. */
+  const measureNotes = useCallback(() => {
+    const el = notesRef.current;
+    if (!el) return;
+    const cap = window.matchMedia("(max-width: 760px)").matches ? 240 : 340;
+    el.style.height = "auto"; // collapse to content so scrollHeight is truthful
+    const content = el.scrollHeight;
+    const clamped = Math.min(content + 1, cap);
+    const over = content > cap + 1;
+    el.style.height = `${notesExpanded ? content + 1 : clamped}px`;
+    setNotesOverflow(over);
+    /* A clamped field must never trap the caret: focusing an overflowing field
+       opens it instead of leaving the tail hidden below the cap. */
+    if (over && !notesExpanded && document.activeElement === el) setNotesExpanded(true);
+  }, [notesExpanded]);
+
+  useEffect(() => {
+    measureNotes();
+  }, [measureNotes, draft.notes, draft.id]);
+
+  /* Re-measure when the dialog changes width (resize, phone rotation). */
+  useEffect(() => {
+    const node = modalRef.current;
+    let raf = 0;
+    const schedule = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => measureNotes());
+    };
+    window.addEventListener("resize", schedule);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    if (ro && node) ro.observe(node);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", schedule);
+      ro?.disconnect();
+    };
+  }, [measureNotes]);
 
   return (
     <div className="fc-ev-root">
@@ -1457,6 +1972,237 @@ function EventDialog({
               </span>
             </div>
 
+            {/* ALERT / CYCLE / COLOUR live here as dropdown chips, directly
+                under the title row: same state, same controls, relocated. */}
+            <div className="fc-ev-chips" ref={chipsRef}>
+              <button
+                type="button"
+                ref={(node) => {
+                  chipRefs.current.kind = node;
+                }}
+                className={`fc-ev-chip${openChip === "kind" ? " on" : ""}`}
+                aria-haspopup="dialog"
+                aria-expanded={openChip === "kind"}
+                onClick={() => setOpenChip((open) => (open === "kind" ? null : "kind"))}
+              >
+                <span className="fc-ev-chip-lab">Type</span>
+                <span className="fc-ev-chip-val">
+                  {draft.kind === "reminder" ? "Reminder" : "Event"}
+                </span>
+                <svg className="fc-ev-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                ref={(node) => {
+                  chipRefs.current.repeat = node;
+                }}
+                className={`fc-ev-chip${openChip === "repeat" ? " on" : ""}`}
+                aria-haspopup="dialog"
+                aria-expanded={openChip === "repeat"}
+                onClick={() => setOpenChip((open) => (open === "repeat" ? null : "repeat"))}
+              >
+                <span className="fc-ev-chip-lab">Repeat</span>
+                <span className="fc-ev-chip-val">
+                  {draft.repeat === "none" ? "Off" : REPEAT_SHORT[draft.repeat]}
+                </span>
+                <svg className="fc-ev-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                ref={(node) => {
+                  chipRefs.current.color = node;
+                }}
+                className={`fc-ev-chip${openChip === "color" ? " on" : ""}`}
+                aria-haspopup="dialog"
+                aria-expanded={openChip === "color"}
+                onClick={() => setOpenChip((open) => (open === "color" ? null : "color"))}
+              >
+                <span className="fc-ev-chip-lab">Colour</span>
+                {colorLabel ? (
+                  <>
+                    <span
+                      className="fc-ev-chip-dot"
+                      style={{ background: colorHex ?? "transparent" }}
+                      aria-hidden="true"
+                    />
+                    <span className="fc-ev-chip-val">{colorLabel}</span>
+                  </>
+                ) : (
+                  <span className="fc-ev-chip-val">AUTO</span>
+                )}
+                <svg className="fc-ev-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </button>
+
+              {openChip === "kind" && (
+                <div className="fc-ev-pop" role="dialog" aria-label="Entry type" tabIndex={-1} ref={popRef}>
+                  <div className="fc-ev-row">
+                    <span className="fc-ev-tag">ALERT</span>
+                    <span className="fc-ev-label">Type</span>
+                    <span className="fc-ev-spacer" />
+                    <div className="fc-ev-choice" role="radiogroup" aria-label="Entry type">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={draft.kind === "event"}
+                        className={`fc-ev-pick${draft.kind === "event" ? " on" : ""}`}
+                        onClick={() => {
+                          set("kind", "event");
+                          setOpenChip(null);
+                          chipRefs.current.kind?.focus();
+                        }}
+                      >
+                        Event
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={draft.kind === "reminder"}
+                        className={`fc-ev-pick${draft.kind === "reminder" ? " on" : ""}`}
+                        onClick={() => {
+                          set("kind", "reminder");
+                          setOpenChip(null);
+                          chipRefs.current.kind?.focus();
+                        }}
+                      >
+                        Reminder
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {openChip === "repeat" && (
+                <div
+                  className="fc-ev-pop"
+                  role="dialog"
+                  aria-label="Repeat rule"
+                  tabIndex={-1}
+                  ref={popRef}
+                >
+                  <div className="fc-ev-row">
+                    <span className={`fc-ev-tag${draft.repeat === "none" ? " off" : ""}`}>CYC</span>
+                    <span className="fc-ev-label">Repeat</span>
+                    <span className="fc-ev-spacer" />
+                    <span className={`fc-ev-val mono${draft.repeat === "none" ? " dim" : ""}`}>
+                      {draft.repeat === "none" ? "OFF" : REPEAT_SHORT[draft.repeat].toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="fc-ev-row">
+                    {REPEAT_RULES.map((r) => (
+                      <button
+                        key={r.value}
+                        type="button"
+                        className={`fc-ev-pick${draft.repeat === r.value ? " on" : ""}`}
+                        aria-pressed={draft.repeat === r.value}
+                        title={r.label}
+                        onClick={() => set("repeat", r.value)}
+                      >
+                        {REPEAT_SHORT[r.value]}
+                      </button>
+                    ))}
+                  </div>
+                  {draft.repeat === "monthly-weekday" && (
+                    <div className="fc-ev-row">
+                      <span className="fc-ev-label">Weekday</span>
+                      <select
+                        className="fc-ev-input"
+                        value={draft.repeatWeekday}
+                        aria-label="Repeat weekday"
+                        onChange={(e) => set("repeatWeekday", Number(e.target.value))}
+                      >
+                        {WEEKDAY_NAMES.map((name, i) => (
+                          <option key={name} value={i}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="fc-ev-label">Occurrence</span>
+                      <select
+                        className="fc-ev-input"
+                        value={draft.repeatOccurrence}
+                        aria-label="Repeat occurrence"
+                        onChange={(e) => set("repeatOccurrence", Number(e.target.value))}
+                      >
+                        <option value="1">1st</option>
+                        <option value="2">2nd</option>
+                        <option value="3">3rd</option>
+                        <option value="4">4th</option>
+                        <option value="5">5th</option>
+                        <option value="-1">Last</option>
+                      </select>
+                    </div>
+                  )}
+                  {draft.repeat !== "none" && (
+                    <div className="fc-ev-row">
+                      <span className="fc-ev-label">Until</span>
+                      <input
+                        type="date"
+                        className="fc-ev-input grow"
+                        value={draft.repeatUntil}
+                        aria-label="Repeat until"
+                        onChange={(e) => set("repeatUntil", e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {openChip === "color" && (
+                <div className="fc-ev-pop" role="dialog" aria-label="Colour" tabIndex={-1} ref={popRef}>
+                  <div className="fc-ev-row">
+                    <span className={`fc-ev-tag${hasColor ? "" : " off"}`}>COL</span>
+                    <span className="fc-ev-label">Colour</span>
+                    <span className="fc-ev-spacer" />
+                    <span className={`fc-ev-val mono${hasColor ? "" : " dim"}`}>
+                      {colorLabel ?? "AUTO"}
+                    </span>
+                  </div>
+                  {/* the rail leads with the owner's labelled colours, so a
+                      label picked here is the one the save sends as
+                      colorLabel and the one the chip shows above */}
+                  <EventColorPalette
+                    value={draft.color}
+                    entries={palette}
+                    onChange={(c) => {
+                      setColorNote(null);
+                      set("color", c);
+                    }}
+                  />
+                  {/* the labelled vocabulary itself: add, rename, re-colour,
+                      remove. Every write goes through the page's prefs
+                      read-modify-write, and the list is the same state the
+                      rail and the chip read, so nothing here waits on a
+                      reload to be true. */}
+                  <EventColorLabels
+                    entries={palette}
+                    initialColor={colorHex ?? undefined}
+                    onAdd={(label, color) => {
+                      setColorNote(null);
+                      return onAddColor(label, color);
+                    }}
+                    onRename={renameColor}
+                    onRecolor={onRecolorColor}
+                    onDelete={dropColor}
+                  />
+                  {colorNote && (
+                    <div className="fc-ev-row">
+                      <p className="fc-ec-flag" role="status">
+                        {colorNote}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="fc-ev-sidebar">
               <span className="fc-ev-side-big">{countdownLabel(draft.date)}</span>
               <span className="fc-ev-side-sub">{windowLabel(draft)}</span>
@@ -1467,6 +2213,7 @@ function EventDialog({
 
               {/* DAT — date + time range + all-day */}
               <div className="fc-ev-station">
+                <span className="fc-ev-dot" aria-hidden="true" />
                 <div className="fc-ev-row">
                   <span className="fc-ev-tag">DAT</span>
                   <span className="fc-ev-label">Date</span>
@@ -1520,155 +2267,58 @@ function EventDialog({
                     <span className="knob" aria-hidden="true" />
                   </button>
                 </div>
-              </div>
-
-              {/* ALERT — entry type, with the parked countdown side card */}
-              <div className={`fc-ev-station pas${draft.kind === "reminder" ? "" : " is-off"}`}>
-                <div className="fc-ev-side" aria-hidden="true">
-                  <div className="fc-ev-side-big">{countdownLabel(draft.date)}</div>
-                  <div className="fc-ev-side-sub">{windowLabel(draft)}</div>
-                </div>
                 <div className="fc-ev-row">
-                  <span className="fc-ev-tag">ALERT</span>
-                  <span className="fc-ev-label">Type</span>
-                  <span className="fc-ev-spacer" />
-                  <div className="fc-ev-choice" role="radiogroup" aria-label="Entry type">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={draft.kind === "event"}
-                      className={`fc-ev-pick${draft.kind === "event" ? " on" : ""}`}
-                      onClick={() => set("kind", "event")}
-                    >
-                      Event
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={draft.kind === "reminder"}
-                      className={`fc-ev-pick${draft.kind === "reminder" ? " on" : ""}`}
-                      onClick={() => set("kind", "reminder")}
-                    >
-                      Reminder
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* CYC — repeat rule */}
-              <div className={`fc-ev-station${draft.repeat === "none" ? " is-off" : ""}`}>
-                <div className="fc-ev-row">
-                  <span className={`fc-ev-tag${draft.repeat === "none" ? " off" : ""}`}>CYC</span>
-                  <span className="fc-ev-label">Repeat</span>
-                  <span className="fc-ev-spacer" />
-                  <span className={`fc-ev-val mono${draft.repeat === "none" ? " dim" : ""}`}>
-                    {draft.repeat === "none" ? "OFF" : REPEAT_SHORT[draft.repeat].toUpperCase()}
+                  <label className="fc-ev-label" htmlFor="fc-ev-zone">
+                    Zone
+                  </label>
+                  <select
+                    id="fc-ev-zone"
+                    className="fc-ev-input grow"
+                    value={draft.timezone}
+                    disabled={draft.allDay}
+                    onChange={(e) => set("timezone", safeZone(e.target.value))}
+                  >
+                    {zoneOptions.map((zone) => (
+                      <option key={zone} value={zone}>
+                        {zone} · {zoneOffsetLabel(zone)}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="fc-ev-val mono dim">
+                    {draft.allDay ? "not needed" : zoneOffsetLabel(draft.timezone)}
                   </span>
                 </div>
-                <div className="fc-ev-row">
-                  {REPEAT_RULES.map((r) => (
-                    <button
-                      key={r.value}
-                      type="button"
-                      className={`fc-ev-pick${draft.repeat === r.value ? " on" : ""}`}
-                      aria-pressed={draft.repeat === r.value}
-                      title={r.label}
-                      onClick={() => set("repeat", r.value)}
-                    >
-                      {REPEAT_SHORT[r.value]}
-                    </button>
-                  ))}
-                </div>
-                {draft.repeat === "monthly-weekday" && (
-                  <div className="fc-ev-row">
-                    <span className="fc-ev-label">Weekday</span>
-                    <select
-                      className="fc-ev-input"
-                      value={draft.repeatWeekday}
-                      aria-label="Repeat weekday"
-                      onChange={(e) => set("repeatWeekday", Number(e.target.value))}
-                    >
-                      {WEEKDAY_NAMES.map((name, i) => (
-                        <option key={name} value={i}>
-                          {name}
-                        </option>
-                      ))}
-                    </select>
-                    <span className="fc-ev-label">Occurrence</span>
-                    <select
-                      className="fc-ev-input"
-                      value={draft.repeatOccurrence}
-                      aria-label="Repeat occurrence"
-                      onChange={(e) => set("repeatOccurrence", Number(e.target.value))}
-                    >
-                      <option value="1">1st</option>
-                      <option value="2">2nd</option>
-                      <option value="3">3rd</option>
-                      <option value="4">4th</option>
-                      <option value="5">5th</option>
-                      <option value="-1">Last</option>
-                    </select>
-                  </div>
-                )}
-                {draft.repeat !== "none" && (
-                  <div className="fc-ev-row">
-                    <span className="fc-ev-label">Until</span>
-                    <input
-                      type="date"
-                      className="fc-ev-input grow"
-                      value={draft.repeatUntil}
-                      aria-label="Repeat until"
-                      onChange={(e) => set("repeatUntil", e.target.value)}
-                    />
-                  </div>
-                )}
               </div>
 
-              {/* COL — colour rail */}
-              <div className={`fc-ev-station${hasColor ? "" : " is-off"}`}>
-                <div className="fc-ev-row">
-                  <span className={`fc-ev-tag${hasColor ? "" : " off"}`}>COL</span>
-                  <span className="fc-ev-label">Colour</span>
-                  <span className="fc-ev-spacer" />
-                  <span className={`fc-ev-val mono${hasColor ? "" : " dim"}`}>
-                    {hasColor ? draft.color.trim().toLowerCase() : "AUTO"}
-                  </span>
-                </div>
-                <div className="fc-ev-row">
-                  {SWATCHES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className={`fc-ev-swatch${draft.color.trim().toLowerCase() === c ? " on" : ""}`}
-                      style={{ background: c }}
-                      aria-label={`Use colour ${c}`}
-                      aria-pressed={draft.color.trim().toLowerCase() === c}
-                      onClick={() => set("color", draft.color.trim().toLowerCase() === c ? "" : c)}
-                    />
-                  ))}
-                  <input
-                    type="text"
-                    className="fc-ev-input hex"
-                    value={draft.color}
-                    placeholder="#0f766e"
-                    aria-label="Custom colour hex"
-                    onChange={(e) => set("color", e.target.value)}
-                  />
-                </div>
-              </div>
             </div>
 
-            <div className="fc-ev-notes">
+            <div className={`fc-ev-notes${notesExpanded ? " is-open" : ""}`}>
               <label className="fc-ev-label" htmlFor="fc-ev-notes">
                 Notes
               </label>
               <textarea
                 id="fc-ev-notes"
+                ref={notesRef}
                 value={draft.notes}
                 onChange={(e) => set("notes", e.target.value)}
+                onFocus={() => measureNotes()}
                 rows={3}
                 placeholder="Walk-down notes, context, links…"
               />
+              {notesOverflow && (
+                <button
+                  type="button"
+                  className="fc-ev-notes-more"
+                  aria-expanded={notesExpanded}
+                  aria-controls="fc-ev-notes"
+                  onClick={() => setNotesExpanded((open) => !open)}
+                >
+                  {notesExpanded ? "View less" : "View more"}
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+              )}
             </div>
 
             {formError && (
@@ -1712,6 +2362,11 @@ function EventDialog({
 /* ------------------------------------------------------------------ */
 
 export function CalendarPage() {
+  const { user } = useAuth();
+  /* What the "user" assignee id reads as: the signed-in person's own name, or
+     "Me" while the profile has no name yet. Display only — every comparison
+     keeps comparing the raw id "user". */
+  const selfName = user?.displayName?.trim() || "Me";
   /* ---------- deep links: /calendar?date=YYYY-MM-DD&event=<uuid> ---------- */
   const [searchParams, setSearchParams] = useSearchParams();
   /* Read once, for the very first render: the events fetch is keyed on the
@@ -1753,6 +2408,71 @@ export function CalendarPage() {
      month's rows — the old guard simply dropped the second request. */
   const loadSeq = useRef(0);
   const firstFieldRef = useRef<HTMLInputElement>(null);
+
+  /* ---------- the owner's labelled colour palette (prefs.eventColors) ----------
+     One list, owned here, read once from the agent-facing route and shared by
+     the colour chip and the labels editor, so a label added in the dial is on
+     screen at once. Writes are read-modify-write through GET/PATCH
+     /api/user/prefs: re-read the array, change the one entry, write the whole
+     array back under its own key, the way every other prefs bag in the app is
+     persisted. PATCH is a shallow merge, so the other keys survive. */
+  const [palette, setPalette] = useState<PaletteEntry[]>([]);
+  /* one write at a time: two quick edits must never interleave a read and
+     clobber each other's entry */
+  const paletteWrite = useRef<Promise<unknown>>(Promise.resolve());
+
+  useEffect(() => {
+    let alive = true;
+    api<unknown>("/api/user/event-colors")
+      .then((res) => {
+        if (alive) setPalette(parsePalette(res));
+      })
+      .catch(() => {
+        /* no palette is not an error: the dial simply has no labels to offer */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const writePalette = useCallback((mutate: (list: PaletteEntry[]) => PaletteEntry[]) => {
+    const run = async () => {
+      const before = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs");
+      const next = mutate(parsePalette(before)).sort(
+        (a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id)
+      );
+      const saved = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs", {
+        method: "PATCH",
+        body: JSON.stringify({ eventColors: next }),
+      });
+      /* the answer carries the stored bag, so the list on screen is the
+         persisted one rather than the one we hoped for */
+      setPalette(parsePalette(saved));
+    };
+    const chained = paletteWrite.current.then(run, run);
+    paletteWrite.current = chained.catch(() => undefined);
+    return chained;
+  }, []);
+
+  const addColorEntry = useCallback(
+    (label: string, color: string) =>
+      writePalette((list) => [...list, { id: newPaletteId(), label, color }]),
+    [writePalette]
+  );
+  const renameColorEntry = useCallback(
+    (id: string, label: string) =>
+      writePalette((list) => list.map((entry) => (entry.id === id ? { ...entry, label } : entry))),
+    [writePalette]
+  );
+  const recolorColorEntry = useCallback(
+    (id: string, color: string) =>
+      writePalette((list) => list.map((entry) => (entry.id === id ? { ...entry, color } : entry))),
+    [writePalette]
+  );
+  const deleteColorEntry = useCallback(
+    (id: string) => writePalette((list) => list.filter((entry) => entry.id !== id)),
+    [writePalette]
+  );
 
   const { year, month } = useMemo(
     () => ({ year: viewDate.getFullYear(), month: viewDate.getMonth() }),
@@ -2145,6 +2865,17 @@ export function CalendarPage() {
     setSaving(true);
     setFormError(null);
     try {
+      /* Colour: the label is the contract, the hex the fallback. A draft whose
+         colour matches a palette entry sends that label, and the server
+         resolves it against the owner's palette, so an agent reads back the
+         same name it would have sent. The list read here is the live one, so a
+         label removed while the dial was open simply is not sent any more: a
+         dead reference cannot leave this form. An empty colour now sends null
+         rather than nothing, because on an edit "nothing" means "leave the
+         stored colour alone" and the dial means "no colour". */
+      const labelled = draft.color.trim()
+        ? palette.find((entry) => normalizeHex(entry.color) === normalizeHex(draft.color))
+        : undefined;
       const payload: Record<string, unknown> = {
         title: draft.title.trim(),
         kind: draft.kind,
@@ -2159,7 +2890,10 @@ export function CalendarPage() {
             ? `${draft.repeatUntil}T23:59:59`
             : undefined,
         excludedDates: draft.repeat !== "none" ? [] : undefined,
-        color: draft.color.trim() || undefined,
+        color: draft.color.trim() || null,
+        ...(labelled ? { colorLabel: labelled.label } : {}),
+        /* the raw IANA name, never an offset */
+        timezone: safeZone(draft.timezone),
         ...(times.endsAt ? { endsAt: times.endsAt } : {}),
       };
       const url = draft.id ? `/api/user/events/${draft.id}` : "/api/user/events";
@@ -2406,6 +3140,7 @@ export function CalendarPage() {
                           selected={cell.key === selectedDay}
                           occurrences={byDay.get(cell.key) ?? []}
                           reminds={remindsByDay.get(cell.key) ?? []}
+                          selfName={selfName}
                           onSelect={selectDay}
                           onOpenEvent={openEventFromCell}
                         />
@@ -2439,6 +3174,7 @@ export function CalendarPage() {
                             selected={d.key === selectedDay}
                             occurrences={weekOccurrences.get(d.key) ?? []}
                             reminds={remindsByDay.get(d.key) ?? []}
+                            selfName={selfName}
                             onSelect={selectDay}
                             onOpenEvent={openEventFromCell}
                           />
@@ -2518,7 +3254,7 @@ export function CalendarPage() {
                 {timedEntries.map((entry, idx) => {
                   if (entry.kind === "task") {
                     const remind = entry.remind;
-                    const assignee = remindAssignee(remind);
+                    const assignee = remindAssignee(remind, selfName);
                     return (
                       <div className="fc-dp-row" key={`remind-${remind.id}`}>
                         <span className="fc-dp-gutter">{timeLabel(remind.remindAt)}</span>
@@ -2532,7 +3268,7 @@ export function CalendarPage() {
                           <span className="fc-dp-body">
                             <span className="fc-dp-name">{remind.title}</span>
                             <span className="fc-dp-evsub">
-                              Task board{remind.column ? ` · ${remind.column}` : ""}
+                              Mission Board{remind.column ? ` · ${remind.column}` : ""}
                               {assignee ? ` · ${assignee}` : ""} · read-only
                             </span>
                           </span>
@@ -2622,6 +3358,11 @@ export function CalendarPage() {
           saving={saving}
           formError={formError}
           firstFieldRef={firstFieldRef}
+          palette={palette}
+          onAddColor={addColorEntry}
+          onRenameColor={renameColorEntry}
+          onRecolorColor={recolorColorEntry}
+          onDeleteColor={deleteColorEntry}
         />
       )}
     </div>

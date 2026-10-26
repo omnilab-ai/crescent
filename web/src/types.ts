@@ -1,11 +1,23 @@
-export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin"] as const;
+export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin", "comms"] as const;
 export type Section = (typeof SECTIONS)[number];
+
+/**
+ * Display label per scope section. Every surface that names a section reads it
+ * from here, so a new section is one entry in SECTIONS + one entry here.
+ */
+export const SECTION_LABEL: Record<Section, string> = {
+  kanban: "Kanban",
+  calendar: "Calendar",
+  vault: "Vault",
+  docs: "Docs",
+  admin: "Admin",
+  comms: "Comms",
+};
 
 export const CARD_COLUMNS = ["inbox", "backlog", "doing", "review", "done"] as const;
 export type CardColumn = (typeof CARD_COLUMNS)[number];
 
 export type TableBlock = { type: "table"; rows: string[][] };
-export type DatabaseBlock = { type: "database"; databaseId: string | null; label: string };
 export type ShortcutBlock = {
   type: "shortcut";
   label: string;
@@ -20,27 +32,67 @@ export type ShortcutBlock = {
  */
 export type AttachmentBlock = { type: "attachment"; id: string };
 
+/** A workspace page may be associated with a Kanban task (chip under a block). */
+export type TaskLink = { boardId: string; cardId: string; cardTitle: string };
+
 /**
- * A lane inside a `columns` block holds the SAME blocks as the main flow,
- * except another "columns" block (which would nest infinitely). Legacy lanes
- * stored plain text atoms — those all remain valid members of this family,
- * so old content keeps rendering unchanged.
+ * The Workstation block family. Flat on purpose: no nested page tree, no
+ * `database` links (kanban boards have their own surface) and no `columns`
+ * lanes — a row of slices was the most confusing thing in the old editor.
  */
-export type LaneAtomic =
-  | { type: "paragraph"; text: string }
-  | { type: "heading"; text: string; level?: 1 | 2 | 3 }
+export type PageBlock = { taskLink?: TaskLink } & (
+  | { type: "paragraph" | "heading"; text: string; level?: 1 | 2 | 3 }
   | { type: "todo"; text: string; checked: boolean }
   | { type: "bullet"; text: string }
   | { type: "divider" }
   | TableBlock
-  | DatabaseBlock
   | ShortcutBlock
-  | AttachmentBlock;
+  | AttachmentBlock
+);
 
-/** A Notion-style columns row: 1-5 columns of normal blocks (one level only). */
-export type ColumnsBlock = { type: "columns"; lanes: LaneAtomic[][] };
+/** A Workstation page as the API returns it (tools still send parentId: null). */
+export type PageNode = {
+  id: string;
+  parentId: string | null;
+  title: string;
+  icon: string | null;
+  content: PageBlock[] | null;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+};
 
-export type User = { id: string; email: string; createdAt: string };
+/** One attachment row (GET /api/user/pages/:id/attachments). */
+export type PageAttachment = {
+  id: string;
+  pageId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  blockId: string | null;
+  createdAt: string;
+  /** Joined by the list route so the files view can show the owning page. */
+  pageTitle?: string;
+};
+
+export type User = {
+  id: string;
+  email: string;
+  /** Profile name parts; null when that part is unset. */
+  firstName: string | null;
+  middleName: string | null;
+  lastName: string | null;
+  /** Server-derived label: "First Middle Last", falling back to the email. */
+  displayName: string;
+  createdAt: string;
+};
+
+/** Body of PATCH /auth/profile — an empty string clears that part. */
+export type ProfileUpdate = {
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+};
 
 export type ScopeFlags = { section: Section; canRead: boolean; canWrite: boolean };
 

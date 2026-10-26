@@ -1,0 +1,611 @@
+/* ---------------------------------------------------------------------------
+   Project Crescent — dependency-free i18n.
+
+   Design notes (deliberate, do not "simplify" without reading):
+
+   * Locale is an ACCOUNT-LEVEL preference. The server owns it (users.locale,
+     PATCH /api/user/profile { locale }); this module keeps a localStorage
+     mirror so the very first paint is already in the right language instead of
+     flashing English until /me resolves.
+   * English is the source of truth: `EN` below is the complete catalogue and
+     every other locale is a DeepPartial of it, deep-merged over English at
+     load time. A missing key therefore falls through to English rather than
+     rendering a raw dot-path.
+   * `t("a.b.c", { count })` interpolates `{{count}}`. Unknown keys return the
+     key itself, which makes gaps obvious in QA without crashing the shell.
+   * Setting a locale writes localStorage and <html lang/dir> synchronously (so
+     a same-frame re-render is already correct), then PATCHes the server fire
+     and forget. Offline / logged out: the PATCH is swallowed, the local
+     preference still stands.
+   * No provider? useI18n() falls back to English instead of throwing — the
+     screenshot harness and isolated previews mount pages on their own.
+   ------------------------------------------------------------------------- */
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { api } from "../api/client";
+import { CATALOGUES } from "./locales";
+
+/* --------------------------------------------------------------------------
+   Locale tags
+   ------------------------------------------------------------------------ */
+
+export const LOCALES = [
+  "en",
+  "zh-Hant",
+  "zh-Hans",
+  "ja",
+  "ko",
+  "fr",
+  "de",
+  "es",
+  "ru",
+  "hi",
+  "id",
+  "th",
+  "vi",
+  "pt",
+  "ar",
+] as const;
+
+export type Locale = (typeof LOCALES)[number];
+
+export type Direction = "ltr" | "rtl";
+
+export const DEFAULT_LOCALE: Locale = "en";
+
+/** localStorage mirror of the account preference (first-paint cache). */
+export const LOCALE_STORAGE_KEY = "crescent.locale";
+
+const RTL_LOCALES: readonly Locale[] = ["ar"];
+
+export function dirOf(locale: Locale): Direction {
+  return RTL_LOCALES.includes(locale) ? "rtl" : "ltr";
+}
+
+export function isLocale(value: unknown): value is Locale {
+  return typeof value === "string" && (LOCALES as readonly string[]).includes(value);
+}
+
+/* --------------------------------------------------------------------------
+   Messages — nested groups, English is the source of truth
+   ------------------------------------------------------------------------ */
+
+export interface NavMessages {
+  cockpit: string;
+  board: string;
+  /** The CalendarPage rendered as the chronology timeline. */
+  chronology: string;
+  calendar: string;
+  workspace: string;
+  vault: string;
+  agents: string;
+  people: string;
+  settings: string;
+  /** Bottom-nav captions: must stay <= 8 chars so they fit a 56px cell. */
+  short: {
+    cockpit: string;
+    board: string;
+    chronology: string;
+    calendar: string;
+    workspace: string;
+    vault: string;
+    agents: string;
+    settings: string;
+  };
+  /** Hamburger + the left drawer it opens (peoples/settings live in there). */
+  menu: string;
+  closeMenu: string;
+  sections: string;
+  console: string;
+  agentStatus: string;
+  noAgents: string;
+  active: string;
+  agentCount: string;
+  agentCountOne: string;
+}
+
+export interface CommonMessages {
+  save: string;
+  saving: string;
+  cancel: string;
+  delete: string;
+  add: string;
+  edit: string;
+  close: string;
+  search: string;
+  loading: string;
+  retry: string;
+  yes: string;
+  no: string;
+}
+
+export interface SettingsMessages {
+  title: string;
+  subtitle: string;
+  nameTitle: string;
+  first: string;
+  middle: string;
+  last: string;
+  optional: string;
+  shownAs: string;
+  nameError: string;
+  accountTitle: string;
+  signedInAs: string;
+  logout: string;
+  aboutTitle: string;
+  aboutBody: string;
+  languageTitle: string;
+  languageHint: string;
+  saved: string;
+  /** Panel eyebrows (9px mono uppercase) — keep these SHORT: 1-2 words. */
+  kickerProfile: string;
+  kickerLocale: string;
+  kickerSession: string;
+  kickerBuild: string;
+  /** Name-preview fallback when the account has no display name yet. */
+  emailFallback: string;
+}
+
+export interface CockpitMessages {
+  pendingTasks: string;
+  upcoming: string;
+  noEvents: string;
+  refresh: string;
+  loading: string;
+  loadError: string;
+  /** Memo Board panel + its pop-up title. */
+  memoBoard: string;
+  /** Board toolbar hint, pointer devices. */
+  memoHintDesktop: string;
+  /** Board toolbar hint, touch devices. */
+  memoHintMobile: string;
+  noMemos: string;
+  /** Fallback title for a memo saved without one. */
+  untitled: string;
+  /** "+{{count}} more" — the + is rendered by the widget, not the catalogue. */
+  moreMemos: string;
+  selected: string;
+  select: string;
+  exitSelect: string;
+  done: string;
+  /** Empty board, pointer devices. */
+  boardEmpty: string;
+  /** Empty board, touch devices. */
+  boardEmptyMobile: string;
+  missionBoard: string;
+  boardNothing: string;
+  boardNoMatch: string;
+  chronology: string;
+  scheduled: string;
+  chronologyEmpty: string;
+  /** Telemetry panel heading on the cockpit. */
+  telemetryPanel: string;
+  /** Row tag on a calendar event. */
+  event: string;
+  today: string;
+  tomorrow: string;
+  memoLoadError: string;
+  memoCreateError: string;
+  memoSaveError: string;
+  memoDeleteError: string;
+}
+
+export interface AgentsMessages {
+  title: string;
+  register: string;
+  lastSeen: string;
+  scopes: string;
+}
+
+export interface Messages {
+  nav: NavMessages;
+  common: CommonMessages;
+  settings: SettingsMessages;
+  cockpit: CockpitMessages;
+  agents: AgentsMessages;
+}
+
+/** Recursive partial: a locale only has to carry the keys it really translates. */
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends string ? string : DeepPartial<T[K]>;
+};
+
+export type LocaleMessages = DeepPartial<Messages>;
+
+export type TParams = Record<string, string | number>;
+
+/** The English catalogue: every key, never partial. */
+export const EN: Messages = {
+  nav: {
+    cockpit: "Cockpit",
+    board: "Mission Board",
+    chronology: "Chronology",
+    calendar: "Calendar",
+    workspace: "Workstation",
+    vault: "Vault",
+    agents: "Agents",
+    people: "People",
+    settings: "Settings",
+    short: {
+      cockpit: "Cockpit",
+      board: "Mission",
+      chronology: "Chrono",
+      calendar: "Calendar",
+      workspace: "Station",
+      vault: "Vault",
+      agents: "Agents",
+      settings: "Setup",
+    },
+    menu: "Menu",
+    closeMenu: "Close menu",
+    sections: "Sections",
+    console: "Console",
+    agentStatus: "Agent status",
+    noAgents: "No agents registered",
+    active: "Active",
+    agentCount: "{{count}} agents",
+    agentCountOne: "1 agent",
+  },
+  common: {
+    save: "Save",
+    saving: "Saving…",
+    cancel: "Cancel",
+    delete: "Delete",
+    add: "Add",
+    edit: "Edit",
+    close: "Close",
+    search: "Search",
+    loading: "Loading…",
+    retry: "Retry",
+    yes: "Yes",
+    no: "No",
+  },
+  settings: {
+    title: "Settings",
+    subtitle: "Console configuration",
+    nameTitle: "Your name",
+    first: "First",
+    middle: "Middle",
+    last: "Last",
+    optional: "optional",
+    shownAs: "Shown as:",
+    nameError: "Could not save your name.",
+    accountTitle: "Account",
+    signedInAs: "Signed in as",
+    logout: "Log out",
+    aboutTitle: "About",
+    aboutBody:
+      "Project Crescent Phase 1 — backend + shell. More settings in later phases.",
+    languageTitle: "Language",
+    languageHint: "Applies to this account everywhere you sign in.",
+    saved: "Saved",
+    kickerProfile: "profile",
+    kickerLocale: "locale",
+    kickerSession: "session",
+    kickerBuild: "build",
+    emailFallback: "your email",
+  },
+  cockpit: {
+    pendingTasks: "Pending tasks",
+    upcoming: "Upcoming",
+    noEvents: "Nothing scheduled",
+    refresh: "Refresh",
+    loading: "Loading cockpit…",
+    loadError: "Failed to load cockpit data.",
+    memoBoard: "Memo Board",
+    memoHintDesktop:
+      "Drag stickers to place them · click to edit — first line becomes the title",
+    memoHintMobile: "Tap + to add a memo · × on a card deletes it instantly",
+    noMemos: "No memos yet",
+    untitled: "Untitled",
+    moreMemos: "{{count}} more",
+    selected: "{{count}} selected",
+    select: "Select",
+    exitSelect: "Exit select",
+    done: "Done",
+    boardEmpty: "Click anywhere on this board to pin a note there.",
+    boardEmptyMobile: "Tap + above to add your first memo.",
+    missionBoard: "Mission Board",
+    boardNothing: "Nothing open. Done cards don’t show here.",
+    boardNoMatch: "No cards match the current filters.",
+    chronology: "Chronology",
+    scheduled: "{{count}} scheduled",
+    chronologyEmpty: "No events in the pipeline.",
+    telemetryPanel: "Telemetry",
+    event: "Event",
+    today: "Today",
+    tomorrow: "Tomorrow",
+    memoLoadError: "Failed to load memos.",
+    memoCreateError: "Could not create memo.",
+    memoSaveError: "Could not save memo.",
+    memoDeleteError: "Could not delete memo.",
+  },
+  agents: {
+    title: "Agents",
+    register: "Register agent",
+    lastSeen: "Last seen",
+    scopes: "Access",
+  },
+};
+
+/* --------------------------------------------------------------------------
+   Lookup / merge helpers (no dependencies, no ICU)
+   ------------------------------------------------------------------------ */
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Deep-merge a (partial) catalogue over the English base. */
+export function mergeMessages(base: unknown, over: unknown): unknown {
+  if (!isPlainObject(over)) return over === undefined ? base : over;
+  if (!isPlainObject(base)) return over;
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    if (value === undefined || value === null) continue;
+    out[key] = isPlainObject(value) ? mergeMessages(out[key], value) : value;
+  }
+  return out;
+}
+
+function lookup(source: unknown, path: readonly string[]): string | undefined {
+  let node: unknown = source;
+  for (const part of path) {
+    if (!isPlainObject(node)) return undefined;
+    node = node[part];
+  }
+  return typeof node === "string" ? node : undefined;
+}
+
+const INTERPOLATION = /\{\{\s*([\w.]+)\s*\}\}/g;
+
+function interpolate(template: string, params?: TParams): string {
+  if (!params) return template;
+  return template.replace(INTERPOLATION, (whole, name: string) => {
+    const value = params[name];
+    return value === undefined ? whole : String(value);
+  });
+}
+
+/** Translate a catalogue directly (used for tests/scripts and by `t`). */
+export function translate(
+  catalogue: unknown,
+  key: string,
+  params?: TParams
+): string {
+  const path = key.split(".");
+  // Locale first, then English, then the raw key so a gap is visible in QA.
+  const raw = lookup(catalogue, path) ?? lookup(EN, path);
+  if (typeof raw !== "string") return key;
+  return interpolate(raw, params);
+}
+
+/* --------------------------------------------------------------------------
+   Initial locale resolution: localStorage -> navigator.languages -> en
+   ------------------------------------------------------------------------ */
+
+/* Region/language hints that do not resolve by plain prefix matching. Chinese
+   is the important one: the script subtag decides, not the region alone, but
+   TW/HK/MO users overwhelmingly want Traditional. */
+const LOCALE_HINTS: Record<string, Locale> = {
+  zh: "zh-Hans",
+  "zh-cn": "zh-Hans",
+  "zh-sg": "zh-Hans",
+  "zh-my": "zh-Hans",
+  "zh-hans": "zh-Hans",
+  "zh-tw": "zh-Hant",
+  "zh-hk": "zh-Hant",
+  "zh-mo": "zh-Hant",
+  "zh-hant": "zh-Hant",
+  "pt-br": "pt",
+  "pt-pt": "pt",
+  "pt-ao": "pt",
+  "pt-mz": "pt",
+  ms: "id",
+  in: "id",
+  no: "en",
+  nb: "en",
+};
+
+/**
+ * Map an arbitrary BCP-47-ish tag to the closest supported locale.
+ * zh-TW/zh-HK -> zh-Hant, zh/zh-CN -> zh-Hans, pt-BR/pt-PT -> pt, ms -> id,
+ * fr-CA -> fr, and so on. Returns null when nothing sensible matches.
+ */
+export function normalizeLocale(input: string | null | undefined): Locale | null {
+  if (!input) return null;
+  const tag = String(input).trim().toLowerCase().replace(/_/g, "-");
+  if (!tag) return null;
+
+  const exact = LOCALES.find((l) => l.toLowerCase() === tag);
+  if (exact) return exact;
+
+  const hinted = LOCALE_HINTS[tag];
+  if (hinted) return hinted;
+
+  const base = tag.split("-")[0];
+  if (!base) return null;
+
+  // Script subtag inside the tag wins for Chinese (zh-Hant-*) before the
+  // region hint above would have fired.
+  if (base === "zh") {
+    return /-(hant|tw|hk|mo)\b/.test(tag) ? "zh-Hant" : "zh-Hans";
+  }
+
+  const baseHinted = LOCALE_HINTS[base];
+  if (baseHinted) return baseHinted;
+
+  return LOCALES.find((l) => l.toLowerCase() === base) ?? null;
+}
+
+function readCachedLocale(): Locale | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return normalizeLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY));
+  } catch {
+    /* private mode / storage disabled */
+    return null;
+  }
+}
+
+function cacheLocale(locale: Locale): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  } catch {
+    /* private mode / storage disabled */
+  }
+}
+
+function detectFromNavigator(): Locale | null {
+  if (typeof navigator === "undefined") return null;
+  const languages: readonly string[] =
+    navigator.languages && navigator.languages.length > 0
+      ? navigator.languages
+      : navigator.language
+        ? [navigator.language]
+        : [];
+  for (const tag of languages) {
+    const hit = normalizeLocale(tag);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Cached account preference first, then the browser, then English. */
+export function resolveInitialLocale(): Locale {
+  return readCachedLocale() ?? detectFromNavigator() ?? DEFAULT_LOCALE;
+}
+
+/** Paint <html lang/dir> before React mounts so the first frame is correct. */
+export function applyLocaleToDocument(locale: Locale): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.lang = locale;
+  root.dir = dirOf(locale);
+  root.dataset.locale = locale;
+}
+
+/** Called once from main.tsx before createRoot().render(). */
+export function initLocaleDocument(): Locale {
+  const locale = resolveInitialLocale();
+  applyLocaleToDocument(locale);
+  return locale;
+}
+
+/* --------------------------------------------------------------------------
+   React context
+   ------------------------------------------------------------------------ */
+
+export type I18nValue = {
+  locale: Locale;
+  setLocale: (locale: Locale) => void;
+  t: (key: string, params?: TParams) => string;
+  dir: Direction;
+};
+
+function catalogueFor(locale: Locale): unknown {
+  if (locale === "en") return EN;
+  const over = CATALOGUES[locale];
+  return over ? mergeMessages(EN, over) : EN;
+}
+
+const FALLBACK_VALUE: I18nValue = {
+  locale: DEFAULT_LOCALE,
+  setLocale: () => {
+    /* no provider mounted: a preview/screenshot harness — no-op */
+  },
+  t: (key, params) => translate(EN, key, params),
+  dir: "ltr",
+};
+
+const I18nContext = createContext<I18nValue>(FALLBACK_VALUE);
+
+export function I18nProvider({
+  children,
+  serverLocale = null,
+}: {
+  children: ReactNode;
+  /**
+   * The account preference once /me resolves (users.locale). When it differs
+   * from the cached locale we adopt it — the server is the source of truth —
+   * without echoing a PATCH straight back.
+   */
+  serverLocale?: string | null;
+}) {
+  const [locale, setLocaleState] = useState<Locale>(() => resolveInitialLocale());
+  const localeRef = useRef<Locale>(locale);
+  const adoptedRef = useRef<string | null>(null);
+
+  // Keep <html lang/dir> in step with React state (setLocale also does this
+  // synchronously for the same-frame case).
+  useEffect(() => {
+    localeRef.current = locale;
+    applyLocaleToDocument(locale);
+  }, [locale]);
+
+  const setLocale = useCallback((next: Locale) => {
+    if (!isLocale(next) || next === localeRef.current) return;
+    localeRef.current = next;
+    setLocaleState(next);
+    cacheLocale(next);
+    applyLocaleToDocument(next);
+    // Fire and forget: the account preference is best-effort. Offline, logged
+    // out or a 4xx must never block the UI from switching.
+    void api("/api/user/profile", {
+      method: "PATCH",
+      body: JSON.stringify({ locale: next }),
+    }).catch(() => {
+      /* keep the local choice; it re-syncs on the next successful save */
+    });
+  }, []);
+
+  // Adopt the account preference when it first resolves (or changes on the
+  // server). Local picks made in this session already mirrored to the server,
+  // so a stale /me payload is not allowed to bounce the UI back.
+  useEffect(() => {
+    if (!serverLocale) return;
+    if (adoptedRef.current === serverLocale) return;
+    adoptedRef.current = serverLocale;
+    const tag = normalizeLocale(serverLocale);
+    if (!tag || tag === localeRef.current) return;
+    localeRef.current = tag;
+    setLocaleState(tag);
+    cacheLocale(tag);
+  }, [serverLocale]);
+
+  const messages = useMemo(() => catalogueFor(locale), [locale]);
+
+  const t = useCallback(
+    (key: string, params?: TParams) => translate(messages, key, params),
+    [messages]
+  );
+
+  const value = useMemo<I18nValue>(
+    () => ({ locale, setLocale, t, dir: dirOf(locale) }),
+    [locale, setLocale, t]
+  );
+
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function useI18n(): I18nValue {
+  return useContext(I18nContext);
+}
+
+/* --------------------------------------------------------------------------
+   Picker metadata — each language in its own script, English as a hint
+   ------------------------------------------------------------------------ */
+
+export type LocaleLabel = { tag: Locale; native: string; english: string };
+
+export { LOCALE_LABELS } from "./locales";

@@ -1,12 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CardPeek } from "../components/CardPeek";
-import { FieldManager } from "../components/FieldManager";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
+import { useAuth } from "../hooks/useAuth";
 import {
   CARD_COLUMNS,
   type Agent,
@@ -16,7 +24,162 @@ import {
   type ViewFilterLogic,
 } from "../types";
 
-const PRIORITY_LABELS = ["None", "Low", "Medium", "High"];
+/* ===========================================================================
+   PRIORITIES — user-defined levels (prefs.priorities)
+   ---------------------------------------------------------------------------
+   A card's priority is an INTEGER LEVEL INDEX on disk (`cards.priority`, 0 =
+   no priority), so the levels array is POSITIONAL: index 0 is the "none" row,
+   index n is `levels[n]`. Only the label, the ranking weight (0.0–1.0) and the
+   colour are per-account data. Sorting and the priority filter read the
+   WEIGHT, never the raw index, so renaming a level changes nothing, and a card
+   whose level was deleted ranks as "none" instead of crashing.
+   =========================================================================== */
+
+export type PriorityLevel = {
+  id: string;
+  label: string;
+  /** ranking weight: 0.0 sorts below everything, 1.0 tops the board */
+  value: number;
+  /** #rrggbb — drives the chip tint and its dot */
+  color: string;
+};
+
+/** top-level key inside user_prefs.prefs */
+const PRIORITY_PREFS_KEY = "priorities";
+const PRIORITY_MAX_LEVELS = 8;
+
+/** the four levels the board shipped with: none · low · medium · high */
+const DEFAULT_PRIORITIES: PriorityLevel[] = [
+  { id: "none", label: "None", value: 0, color: "#94a3b8" },
+  { id: "low", label: "Low", value: 0.25, color: "#64748b" },
+  { id: "medium", label: "Medium", value: 0.5, color: "#d97706" },
+  { id: "high", label: "High", value: 1, color: "#e11d48" },
+];
+
+const cloneDefaultPriorities = (): PriorityLevel[] =>
+  DEFAULT_PRIORITIES.map((level) => ({ ...level }));
+
+const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/;
+
+/** 0.0 – 1.0, two decimals (the field steps by 0.1 but keeps typed precision) */
+function clampWeight(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(0, Math.round(n * 100) / 100));
+}
+
+/** weight as short text: 0 → "0", 0.5 → "0.5", 0.25 → "0.25" */
+function formatWeight(n: number): string {
+  return String(clampWeight(n));
+}
+
+/**
+ * Stored prefs -> levels. Unreadable data falls back to the defaults, and a
+ * single bad row is dropped rather than poisoning the whole list. Index 0 is
+ * pinned to weight 0: "no priority" can never outrank a real level.
+ */
+function sanitizePriorities(raw: unknown): PriorityLevel[] {
+  if (!Array.isArray(raw)) return cloneDefaultPriorities();
+  const out: PriorityLevel[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (out.length >= PRIORITY_MAX_LEVELS) break;
+    if (!entry || typeof entry !== "object") continue;
+    const row = entry as Record<string, unknown>;
+    const label = typeof row.label === "string" ? row.label.trim().slice(0, 24) : "";
+    if (!label) continue;
+    /* ids key the popover rows, so a duplicate (or blank) id is reissued */
+    let id = typeof row.id === "string" && row.id ? row.id.slice(0, 64) : `p-${out.length}`;
+    if (seen.has(id)) id = `p-${out.length}`;
+    seen.add(id);
+    const color = HEX_COLOUR.test(String(row.color ?? ""))
+      ? String(row.color).toLowerCase()
+      : "#64748b";
+    out.push({ id, label, value: clampWeight(Number(row.value)), color });
+  }
+  if (!out.length) return cloneDefaultPriorities();
+  out[0] = { ...out[0], value: 0 };
+  return out;
+}
+
+function hexRgb(hex: string): { r: number; g: number; b: number } {
+  if (!HEX_COLOUR.test(hex)) return { r: 100, g: 116, b: 139 };
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16),
+  };
+}
+
+/**
+ * Chip look for one level colour: a 10% wash, a 32% frame, and label text
+ * pulled 55% toward the frost ink so even a pale yellow stays legible.
+ */
+function priorityChipStyle(color: string): CSSProperties {
+  const { r, g, b } = hexRgb(color);
+  const mix = (c: number, target: number) => Math.round(c + (target - c) * 0.55);
+  return {
+    background: `rgba(${r}, ${g}, ${b}, 0.10)`,
+    borderColor: `rgba(${r}, ${g}, ${b}, 0.32)`,
+    color: `rgb(${mix(r, 15)}, ${mix(g, 23)}, ${mix(b, 42)})`,
+  };
+}
+
+/** ranking weight of a stored level index — 0 for none or a deleted level. */
+function priorityWeight(levels: PriorityLevel[], index: unknown): number {
+  return priorityLevelAt(levels, index)?.value ?? 0;
+}
+
+/**
+ * The level a stored index names, or null for 0 / a deleted level.
+ *
+ * The bounds test is deliberate: an index past the end of the array means that
+ * level was deleted, and it must read as NONE. Clamping it into the shorter
+ * array would silently promote the card to whichever level now happens to sit
+ * at the last index — the chip, the "load" figure and the sort would all agree
+ * on the wrong level. Nothing here writes to the card, so the stored index
+ * survives and comes back if the level is re-added.
+ */
+function priorityLevelAt(levels: PriorityLevel[], index: unknown): PriorityLevel | null {
+  const i = Number(index);
+  if (!Number.isFinite(i) || i <= 0) return null;
+  const at = Math.trunc(i);
+  if (at >= levels.length) return null;
+  return levels[at] ?? null;
+}
+
+/**
+ * A saved filter value -> the weight it names. Views saved before levels were
+ * configurable stored the raw index ("1".."3"); anything above 1 is read as an
+ * index, so those filters keep matching after the upgrade.
+ */
+function priorityRuleWeight(levels: PriorityLevel[], raw: string | undefined): number {
+  const n = Number(raw ?? "");
+  if (!Number.isFinite(n)) return Number.NaN;
+  if (n > 1) return priorityWeight(levels, Math.trunc(n));
+  return n;
+}
+
+/** the option a saved rule should highlight in the filter picker. */
+function priorityRuleDraft(levels: PriorityLevel[], raw: string | undefined): string {
+  const text = raw ?? "";
+  const n = Number(text);
+  if (text === "" || !Number.isFinite(n) || n <= 1) return text;
+  return String(priorityWeight(levels, Math.trunc(n)));
+}
+
+/** one priority chip — the level's own colour and label, never the old ramp */
+function PriorityChip({ level, className = "" }: { level: PriorityLevel; className?: string }) {
+  return (
+    <span
+      className={`kb-chip kb-chip--prio${className ? ` ${className}` : ""}`}
+      style={priorityChipStyle(level.color)}
+      title={`Priority · ${level.label}`}
+    >
+      <i className="kb-prio-dot" aria-hidden="true" style={{ background: level.color }} />
+      {level.label}
+    </span>
+  );
+}
 
 const COLUMN_LABELS: Record<CardColumn, string> = {
   inbox: "Inbox",
@@ -37,6 +200,54 @@ const COLUMN_CAPS: Record<CardColumn, string> = {
 
 /** said once when a /kanban?card=<id> link no longer resolves */
 const LINK_CARD_NOTICE = "That card could not be found";
+
+/**
+ * The chevron inside a filter / sort rule cell. The select keeps its native
+ * element for keyboard and screen-reader support; this only replaces the
+ * browser's own dropdown chrome.
+ */
+function RuleCaret() {
+  return (
+    <svg
+      className="kb-rule-caret"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 6.2 8 10.2l4-4" />
+    </svg>
+  );
+}
+
+/** phone breakpoint for the stacked list that replaces a table-kind view. */
+const MOBILE_LIST_QUERY = "(max-width: 760px)";
+
+/** live matchMedia flag; false without a window (SSR) or matchMedia support. */
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia(query).matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mql = window.matchMedia(query);
+    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
+    setMatches(mql.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [query]);
+
+  return matches;
+}
 
 
 const MONTH_SHORT = [
@@ -125,15 +336,23 @@ type ViewConfigBag = {
 type FiltAttr = {
   code: string;
   label: string;
-  kind: "column" | "priority" | "date" | "datetime" | "assigned" | "text";
+  kind: "column" | "priority" | "date" | "datetime" | "assigned" | "text" | "bool";
   /** for kind "date"/"datetime" fields embedded directly on the card */
   cardKey?: "dueDate" | "remindAt";
-  /** for kind "text": attr is a field:<id> custom field */
-  fieldId?: string;
-  fieldType?: CardField["type"];
   /** raw stored value -> the label people see and type (select option ids,
    *  agent/member ids); identity when absent */
   labelOf?: (raw: string) => string;
+  /** kind "priority": a stored level index -> its ranking WEIGHT (0 when the
+   *  level was deleted). Sorting and filtering compare weights, never the raw
+   *  indexes, so renaming or reordering levels can never corrupt a sort. */
+  weightOf?: (raw: unknown) => number;
+  /** kind "priority": a stored rule value -> the weight it names. Rules saved
+   *  by older builds hold the raw index, which this maps forward. */
+  ruleWeightOf?: (raw: string | undefined) => number;
+  /** kind "priority": is this stored index "none"? A level that was deleted
+   *  reads as none (its index no longer names a level), so "is empty" must not
+   *  treat an orphaned card as an assigned level. */
+  isNoneOf?: (raw: unknown) => boolean;
 };
 
 const OPS: { value: FilterOp; label: string }[] = [
@@ -148,6 +367,11 @@ const OPS: { value: FilterOp; label: string }[] = [
 const OPS_FOR_TEXT = ["is", "is_not", "contains", "is_empty"] as const;
 const OPS_FOR_DATE = ["is", "is_not", "before", "after", "is_empty"] as const;
 const OPS_FOR_PICK = ["is", "is_not", "is_empty"] as const;
+/* a boolean attribute (unread) answers only is / is not against true or false:
+   the server-side filter rule understands nothing else. */
+const OPS_FOR_BOOL = ["is", "is_not"] as const;
+/** the two words a boolean rule stores: the same strings the API accepts. */
+const BOOL_VALUES = ["true", "false"] as const;
 
 /** Flakey-card sort: cards with the attribute first (nulls last). */
 function nullsLast(a: unknown, b: unknown): number | null {
@@ -173,13 +397,9 @@ function rawAttrValue(card: WorkingCard, attr: FiltAttr): unknown {
   if (attr.kind === "column") return card.column;
   if (attr.kind === "priority") return card.priority;
   if (attr.kind === "assigned") return assigneesFor(card)[0] ?? "";
+  if (attr.kind === "bool") return card.unread === true;
   if (attr.cardKey) return card[attr.cardKey];
   if (attr.code === "updatedAt") return card.updatedAt;
-  if (attr.fieldId) {
-    const v = card.customFields?.[attr.fieldId];
-    if (Array.isArray(v)) return v.map(String).join(", ");
-    return v;
-  }
   return "";
 }
 
@@ -200,10 +420,10 @@ function cardMs(value: unknown): number | null {
 }
 
 /**
- * Raw value as comparable text. Select / multi-select fields store option ids
- * and agent / member fields store agent ids, while the filter editor has people
- * typing labels — comparing ids to labels is why those rules never matched, so
- * every id goes through `labelOf` first.
+ * Raw value as comparable text. Stored ids (a priority level index, for
+ * instance) differ from the labels people type in the filter editor, so every
+ * id goes through `labelOf` first: comparing ids to labels is why such rules
+ * never matched.
  */
 function attrText(card: WorkingCard, attr: FiltAttr): string {
   const raw = rawAttrValue(card, attr);
@@ -229,8 +449,9 @@ function ruleComplete(rule: ViewFilter, attrs: FiltAttr[]): boolean {
 
 /**
  * One rule against one card, resolved against the card's real value:
- *   priority  compares the numeric rank (the editor stores "0".."3", so
- *             comparing the label was why priority filters never matched);
+ *   priority  compares the configured WEIGHT of the card's level (the editor
+ *             stores the weight; older rules stored the raw index and are
+ *             mapped forward), so a renamed or deleted level never breaks it;
  *   assigned  reads the whole assignee list, so a multi-assigned card matches
  *             any of its people;
  *   date/time compares whole calendar days — the editor has no time picker,
@@ -242,7 +463,8 @@ function ruleMatches(card: WorkingCard, rule: ViewFilter, attr: FiltAttr): boole
 
   if (rule.op === "is_empty") {
     if (attr.kind === "assigned") return assigneesFor(card).length === 0;
-    if (attr.kind === "priority") return card.priority === 0;
+    if (attr.kind === "priority")
+      return attr.isNoneOf ? attr.isNoneOf(raw) : card.priority === 0;
     if (Array.isArray(raw)) return raw.length === 0;
     return raw === null || raw === undefined || raw === "";
   }
@@ -258,7 +480,19 @@ function ruleMatches(card: WorkingCard, rule: ViewFilter, attr: FiltAttr): boole
   }
 
   if (attr.kind === "priority") {
-    const hit = card.priority === Number(rule.value);
+    const want = attr.ruleWeightOf
+      ? attr.ruleWeightOf(rule.value)
+      : Number(rule.value);
+    const got = attr.weightOf ? attr.weightOf(raw) : Number(raw);
+    const hit = Number.isFinite(want) && got === want;
+    return rule.op === "is" ? hit : !hit;
+  }
+
+  if (attr.kind === "bool") {
+    /* the rule stores the words "true" / "false"; the card holds a boolean,
+       so both sides are normalised before they meet. Equality, never OR: a
+       "true" rule must not match every card. */
+    const hit = (raw === true) === ((rule.value ?? "").toLowerCase() === "true");
     return rule.op === "is" ? hit : !hit;
   }
 
@@ -298,6 +532,11 @@ function compareBy(attr: FiltAttr, a: WorkingCard, b: WorkingCard): number {
   const vb = rawAttrValue(b, attr);
   const nn = nullsLast(va, vb);
   if (nn !== null) return nn;
+  /* a priority sorts by the configured weight of its level, not by index:
+     index 3 renamed to "P1" must not outrank index 1 at 0.9 */
+  if (attr.kind === "priority" && attr.weightOf) {
+    return attr.weightOf(va) - attr.weightOf(vb);
+  }
   if (attr.kind === "column") return String(va).localeCompare(String(vb));
   if (typeof va === "number" && typeof vb === "number") return va - vb;
   if (attr.kind === "date" || attr.cardKey) {
@@ -733,16 +972,6 @@ const PAGE_CSS = `
   font-weight: 700;
   line-height: 1;
 }
-.kb-tbtn--wide {
-  width: auto;
-  min-height: 30px;
-  padding: 0 11px;
-  font-family: var(--kb-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
 .kb-search {
   display: flex;
   align-items: center;
@@ -784,8 +1013,7 @@ const PAGE_CSS = `
   background: var(--kb-panel);
 }
 
-/* add split button — glass, tab height, ice hairline */
-.kb-split-wrap { position: relative; flex: none; }
+/* add button: glass, tab height, ice hairline */
 .kb-split {
   display: inline-flex;
   align-items: stretch;
@@ -802,8 +1030,7 @@ const PAGE_CSS = `
   border-color: var(--kb-ice);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 12px -6px rgba(14, 165, 233, 0.45);
 }
-.kb-split-main,
-.kb-split-more {
+.kb-split-main {
   appearance: none;
   border: none;
   background: transparent;
@@ -812,8 +1039,6 @@ const PAGE_CSS = `
   display: inline-flex;
   align-items: center;
   transition: background 0.16s ease, color 0.16s ease;
-}
-.kb-split-main {
   min-height: 30px;
   padding: 0 11px;
   gap: 6px;
@@ -824,20 +1049,7 @@ const PAGE_CSS = `
   text-transform: uppercase;
   white-space: nowrap;
 }
-.kb-split-more {
-  width: 26px;
-  justify-content: center;
-  border-left: 1px solid rgba(14, 165, 233, 0.28);
-}
-.kb-split-more::after {
-  content: "";
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
-  border-top: 4px solid var(--kb-ice-deep);
-}
-.kb-split-main:hover,
-.kb-split-more:hover { background: rgba(14, 165, 233, 0.1); }
-.kb-split-more[aria-expanded="true"] { background: rgba(14, 165, 233, 0.16); }
+.kb-split-main:hover { background: rgba(14, 165, 233, 0.1); }
 
 /* ---------- stat strip (meta ticker) ---------- */
 
@@ -1308,27 +1520,16 @@ const PAGE_CSS = `
   color: #0369a1;
   border-color: #bae6fd;
 }
-.kb-chip--field {
-  background: #eef2f7;
-  color: #475569;
-  border-color: #dbe3ec;
-}
-/* priority ramp: steel · amber · rose, marked with a dot */
-.kb-chip--p1 { background: #eef2f7; color: #475569; border-color: #dbe3ec; }
-.kb-chip--p2 { background: #fff8eb; color: #b45309; border-color: #fde68a; }
-.kb-chip--p3 { background: #fff1f3; color: #be123c; border-color: #fecdd3; }
-.kb-chip--p1::before,
-.kb-chip--p2::before,
-.kb-chip--p3::before {
-  content: "";
+/* priority chip: tinted and dot-marked from the level's own colour
+   (prefs.priorities) — inline styles supply the wash/frame/text colour */
+.kb-chip--prio { border-style: solid; }
+.kb-prio-dot {
   flex: none;
+  display: block;
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--kb-steel);
 }
-.kb-chip--p2::before { background: var(--kb-amber); }
-.kb-chip--p3::before { background: var(--kb-rose); }
 
 /* ---------- blocked · tags · assignees ---------- */
 
@@ -1341,6 +1542,45 @@ const PAGE_CSS = `
 .kb-card.is-blocked:hover {
   border-color: rgba(190, 18, 60, 0.32);
   box-shadow: inset 2px 0 0 var(--kb-amber), 0 4px 8px rgba(15, 32, 52, 0.08),
+    0 24px 40px -26px rgba(14, 42, 70, 0.5);
+}
+
+/* ---------- unread · blue glow ----------
+   An unread card is one the signed-in person has not opened since it last
+   changed. The glow is an OUTSET ring, never inset: the blocked amber rail and
+   the priority frame are inset, so an inset blue would fight them. Opening the
+   card fires the read stamp and the ring is gone in place. These rules sit
+   after both .kb-card:hover and .kb-card.is-blocked so they win at equal
+   specificity, and the blocked+unread pair repeats the amber rail on purpose.
+   ------------------------------------------------------------------------ */
+.kb-card.is-unread {
+  border-color: var(--kb-ice);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--kb-ice) 34%, transparent),
+    0 0 16px 2px color-mix(in srgb, var(--kb-ice-bright) 34%, transparent),
+    0 1px 2px rgba(15, 32, 52, 0.04);
+}
+.kb-card.is-unread:hover {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--kb-ice) 46%, transparent),
+    0 0 18px 3px color-mix(in srgb, var(--kb-ice-bright) 44%, transparent),
+    0 4px 8px rgba(15, 32, 52, 0.08),
+    0 24px 40px -26px rgba(14, 42, 70, 0.5);
+}
+.kb-card.is-blocked.is-unread {
+  border-color: var(--kb-ice);
+  box-shadow:
+    inset 2px 0 0 var(--kb-amber),
+    0 0 0 2px color-mix(in srgb, var(--kb-ice) 34%, transparent),
+    0 0 16px 2px color-mix(in srgb, var(--kb-ice-bright) 34%, transparent),
+    0 1px 2px rgba(15, 32, 52, 0.04);
+}
+.kb-card.is-blocked.is-unread:hover {
+  box-shadow:
+    inset 2px 0 0 var(--kb-amber),
+    0 0 0 2px color-mix(in srgb, var(--kb-ice) 46%, transparent),
+    0 0 18px 3px color-mix(in srgb, var(--kb-ice-bright) 44%, transparent),
+    0 4px 8px rgba(15, 32, 52, 0.08),
     0 24px 40px -26px rgba(14, 42, 70, 0.5);
 }
 .kb-chip--blocked {
@@ -1520,7 +1760,7 @@ const PAGE_CSS = `
   white-space: nowrap;
   letter-spacing: 0.04em;
 }
-.kb-table :is(.cell-input, .cell-field input, .cell-field select) {
+.kb-table .cell-input {
   min-height: 30px;
   padding: 5px 8px;
   border: 1px solid transparent;
@@ -1531,17 +1771,16 @@ const PAGE_CSS = `
   color: var(--kb-ink);
   transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
 }
-.kb-table :is(.cell-input, .cell-field input, .cell-field select):hover {
+.kb-table .cell-input:hover {
   border-color: var(--kb-hair);
   background: var(--kb-panel);
 }
-.kb-table :is(.cell-input, .cell-field input, .cell-field select):focus {
+.kb-table .cell-input:focus {
   outline: none;
   border-color: rgba(14, 165, 233, 0.5);
   background: #ffffff;
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
-.kb-table .cell-field { min-width: 132px; }
 .kb-table .cell-title { font-weight: 600; color: var(--kb-ink); }
 
 /* blocked rows: amber rail + warm wash, the hover lift is preserved */
@@ -1865,45 +2104,122 @@ const PAGE_CSS = `
   color: var(--kb-ice-deep);
   background: #eaf6fd;
 }
+/* ---------- filter / sort rule rows ---------- */
+/* one rule reads as one row: every cell shares a height and the native
+   element keeps its keyboard / screen-reader support under our chrome */
 .kb-rule-row {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
+/* a cell is just a box so the caret can live inside the row */
+.kb-rule-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.kb-rule-cell > select,
+.kb-rule-cell > input,
+.kb-rule-cell > .dp-root {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
 .kb-rule-row select,
 .kb-rule-row input {
-  min-height: 30px;
-  padding: 5px 8px;
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 6px 10px;
   border: 1px solid var(--kb-hair);
   border-radius: 8px;
   background: var(--kb-panel);
   color: var(--kb-ink);
-  font-family: inherit;
-  font-size: 12px;
+  font-family: var(--kb-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.kb-rule-row select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 26px; /* room for the caret */
+  cursor: pointer;
+}
+.kb-rule-row select option {
+  background: var(--kb-panel);
+  color: var(--kb-ink);
+  font-family: var(--kb-mono);
+  letter-spacing: 0.06em;
+}
+.kb-rule-row select:hover,
+.kb-rule-row input:hover {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--kb-panel-2);
 }
 .kb-rule-row select:focus,
 .kb-rule-row input:focus {
   outline: none;
-  border-color: rgba(14, 165, 233, 0.5);
+  border-color: rgba(14, 165, 233, 0.7);
+  background: var(--kb-panel);
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
-.kb-rule-attr { flex: 0 0 auto; min-width: 130px; }
-.kb-rule-op { flex: 0 0 auto; min-width: 90px; }
-.kb-rule-value { flex: 1 1 110px; min-width: 100px; }
+/* the sheet's chevron, dropped in the cell so it never shifts the rhythm */
+.kb-rule-caret {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--kb-ink-3);
+  transition: color 0.14s ease;
+}
+.kb-rule-cell:hover .kb-rule-caret,
+.kb-rule-cell:focus-within .kb-rule-caret { color: var(--kb-ice-deep); }
+.kb-rule-attr { flex: 1 1 140px; min-width: 110px; }
+.kb-rule-op { flex: 1 1 104px; min-width: 92px; }
+.kb-rule-value { flex: 2 1 120px; min-width: 92px; }
+/* the remove control is part of the row, not a floating button */
 .kb-rule-x {
+  position: relative;
   appearance: none;
   flex: none;
-  width: 24px;
-  height: 24px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--kb-panel-2);
   color: var(--kb-ink-3);
   font-family: var(--kb-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1;
   cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
-.kb-rule-x:hover { color: #be123c; border-color: rgba(225, 29, 72, 0.28); }
+/* a 40px hit area without eating the row's 6px gutter */
+.kb-rule-x::after { content: ""; position: absolute; inset: -3px; }
+.kb-rule-x:hover {
+  border-color: rgba(225, 29, 72, 0.35);
+  background: rgba(225, 29, 72, 0.07);
+  color: var(--kb-rose);
+}
+.kb-rule-x:focus-visible {
+  outline: none;
+  border-color: var(--kb-rose);
+  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
+}
 .kb-popover-foot {
   display: flex;
   align-items: center;
@@ -1985,15 +2301,153 @@ const PAGE_CSS = `
 }
 .kb-seg-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.35); }
 
-/* a rule's date value is a DatePicker chip, sized like the other rule fields */
-.kb-rule-row .dp-root.kb-rule-date { flex: 1 1 118px; min-width: 104px; }
+/* a rule's date value is a DatePicker, dressed like its neighbour cells */
 .kb-rule-row .kb-rule-date .dp-trigger {
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--kb-panel);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.kb-rule-row .kb-rule-date .dp-trigger:hover {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--kb-panel-2);
+}
+.kb-rule-row .kb-rule-date .dp-value { color: var(--kb-ink); }
+
+/* ---------- priorities popover: one row per level ---------- */
+
+.kb-popover--prio {
+  min-width: 360px;
+  max-width: min(430px, calc(100vw - 26px));
+  /* eight levels is a tall panel: cap it to the viewport and let it scroll
+     rather than run off the bottom of a short laptop screen */
+  max-height: min(70vh, calc(100vh - 150px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kb-prio-note {
+  margin: -2px 0 1px;
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--kb-ink-4);
+}
+.kb-prio-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: none;
+}
+/* the swatch IS the colour input: a native picker layered invisibly on top */
+.kb-prio-swatch {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  border-radius: 7px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  overflow: hidden;
+}
+.kb-prio-swatch input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+}
+.kb-prio-swatch:focus-within { box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.22); }
+.kb-prio-label {
+  flex: 1 1 92px;
+  min-width: 80px;
   min-height: 30px;
   padding: 5px 8px;
-  border-color: var(--kb-hair);
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
   background: var(--kb-panel);
+  color: var(--kb-ink);
+  font-family: inherit;
+  font-size: 12px;
 }
-.kb-rule-row .kb-rule-date .dp-trigger:hover { border-color: rgba(14, 165, 233, 0.45); }
+.kb-prio-value {
+  flex: none;
+  width: 60px;
+  min-height: 30px;
+  padding: 5px 6px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--kb-panel);
+  color: var(--kb-ink);
+  font-family: var(--kb-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.kb-prio-label:focus,
+.kb-prio-value:focus {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.5);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+}
+.kb-prio-value:disabled {
+  background: var(--kb-panel-3);
+  color: var(--kb-ink-4);
+  cursor: not-allowed;
+}
+.kb-prio-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.kb-prio-btn {
+  appearance: none;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-prio-btn:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.35);
+  color: var(--kb-ice-deep);
+  background: #eaf6fd;
+}
+.kb-prio-btn:disabled { opacity: 0.3; cursor: default; }
+.kb-prio-btn--x:hover:not(:disabled) {
+  border-color: rgba(225, 29, 72, 0.28);
+  color: #be123c;
+  background: #fff1f3;
+}
+.kb-prio-err {
+  flex: 1 1 100%;
+  margin: 1px 0 0;
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #be123c;
+}
+@media (max-width: 480px) {
+  .kb-popover--prio { min-width: 0; }
+  .kb-prio-label { flex: 1 1 60px; }
+}
 
 
 /* ---------- narrow screens ---------- */
@@ -2046,18 +2500,119 @@ const PAGE_CSS = `
   .kb-tab-rename { min-width: 76px; max-width: 132px; }
   .kb-chip--tag,
   .kb-chip--who { max-width: 104px; }
+  /* table-kind views: stacked touch rows instead of the nine-column sheet */
+  .kb-mlist {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+  }
+  .kb-mlist-row {
+    appearance: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 11px;
+    border: 1px solid var(--kb-hair-soft);
+    border-radius: 8px;
+    background: var(--kb-panel);
+    color: var(--kb-ink);
+    font-family: var(--kb-sans);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  }
+  .kb-mlist-row:hover,
+  .kb-mlist-row:focus-visible {
+    border-color: rgba(14, 165, 233, 0.45);
+    background: var(--kb-panel-2);
+  }
+  .kb-mlist-row:active { background: #f0f8fe; }
+  .kb-mlist-row--blocked {
+    border-color: rgba(245, 158, 11, 0.42);
+    box-shadow: inset 2px 0 0 var(--kb-amber);
+  }
+  /* unread: the same outset blue ring the board cards carry */
+  .kb-mlist-row--unread {
+    border-color: var(--kb-ice);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--kb-ice) 34%, transparent),
+      0 0 14px 2px color-mix(in srgb, var(--kb-ice-bright) 32%, transparent);
+  }
+  .kb-mlist-row--blocked.kb-mlist-row--unread {
+    box-shadow:
+      inset 2px 0 0 var(--kb-amber),
+      0 0 0 2px color-mix(in srgb, var(--kb-ice) 34%, transparent),
+      0 0 14px 2px color-mix(in srgb, var(--kb-ice-bright) 32%, transparent);
+  }
+  .kb-mlist-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kb-mlist-id {
+    flex: none;
+    font-family: var(--kb-mono);
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    color: var(--kb-ink-3);
+    white-space: nowrap;
+  }
+  .kb-mlist-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--kb-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kb-mlist-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .kb-mlist-chip { max-width: 100%; }
+  .kb-mlist-desc {
+    min-width: 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--kb-ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* view tabs, the ⋯/+ tab actions and the toolbar buttons measured 26–30px
+     tall on a 390px phone. Grow the boxes only: the 10.5px mono labels, the
+     13px glyphs and every colour stay as they are, and .kb-tabs already wraps
+     at 900px so the strip takes the extra height rather than clipping. */
+  .kb-tab,
+  .kb-tbtn,
+  .kb-tab-more,
+  .kb-tab-add { min-height: 44px; }
+  /* filter / sort rules: attr + op share the first line at touch size, then the
+     value and its remove control; every cell is the same 44px tall */
+  .kb-rule-row select,
+  .kb-rule-row input,
+  .kb-rule-row .kb-rule-date .dp-trigger { min-height: 44px; }
+  /* attr + op own the first line, the value and its remove control the second */
+  .kb-rule-attr,
+  .kb-rule-op { flex: 1 1 calc(50% - 30px); min-width: 0; }
+  /* the value and its remove control share the second line */
+  .kb-rule-value { flex: 1 1 calc(100% - 46px); min-width: 0; }
+  .kb-rule-x { width: 38px; height: 44px; margin-left: auto; }
+  /* the sheet stays inside the 390px column */
+  .kb-popover { max-width: calc(100vw - 28px); }
   .kb-toast { bottom: 14px; max-width: calc(100vw - 28px); }
 }
 `;
-
-/** A custom-field definition on a board (Notion-database style). */
-type CardField = {
-  id: string;
-  name: string;
-  type: "date" | "time" | "select" | "multi_select" | "agent" | "member";
-  options?: { id: string; label: string }[];
-  position?: number;
-};
 
 /** A saved view of a board (kanban or table). */
 type BoardView = {
@@ -2070,11 +2625,10 @@ type BoardView = {
   position?: number;
 };
 
-/** Card plus the custom-field values map the detailed board endpoint returns. */
+/** Card plus the relations the detailed board endpoint returns. */
 type WorkingCard = Card & {
   remindAt?: string | null; // first-class remind timestamp (ISO)
   assignedTo?: string | null; // first-class assignment: "user" or an agent id
-  customFields?: Record<string, unknown>;
   /* --- relations the board payload now carries (see server publicCard) --- */
   tags?: string[];
   /** multi-assignee list; falls back to `assignedTo` when empty */
@@ -2084,124 +2638,17 @@ type WorkingCard = Card & {
   blockedBy?: string[];
   /** true while at least one blocker is still outside the done lane */
   blocked?: boolean;
+  /** read state for the signed-in user: unread until they open the card
+   *  (POST /api/user/cards/:id/read). Per-user, so it rides the board payload
+   *  rather than a card column. */
+  unread?: boolean;
 };
-
-type CustomFieldValue = string | number | string[];
 
 type BoardResponse = {
   board: { id: string; name: string; createdAt?: string };
   cards: WorkingCard[];
-  fields?: CardField[];
   views?: BoardView[];
 };
-
-type CustomFieldInputProps = {
-  field: CardField;
-  value: CustomFieldValue | undefined;
-  onChange: (value: CustomFieldValue) => void;
-  agents: Agent[];
-};
-
-function CustomFieldInput({ field, value, onChange, agents }: CustomFieldInputProps) {
-  const options = field.options ?? [];
-  const current = typeof value === "string" ? value : "";
-  /* picking the value that is already set must not write: a native <select>
-     never fired for that, and a redundant PATCH would bump updatedAt. */
-  const commitText = (next: string) => {
-    if (next !== current) onChange(next);
-  };
-  const commitList = (next: string[]) => {
-    const prev = Array.isArray(value) ? value : [];
-    if (
-      next.length !== prev.length ||
-      next.some((id, i) => id !== prev[i])
-    ) {
-      onChange(next);
-    }
-  };
-  switch (field.type) {
-    case "date":
-      return (
-        <input
-          type="date"
-          value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      );
-    case "time":
-      return (
-        <input
-          type="time"
-          value={typeof value === "string" ? value : ""}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      );
-    case "select": {
-      const sheetOptions = options.map((option) => ({
-        id: option.id || option.label,
-        label: option.label,
-      }));
-      return (
-        <SelectSheet
-          mode="single"
-          aria-label={field.name}
-          placeholder="—"
-          clearable
-          value={typeof value === "string" ? value : ""}
-          options={sheetOptions}
-          onChange={commitText}
-        />
-      );
-    }
-    case "multi_select": {
-      const sheetOptions = options.map((option) => ({
-        id: option.id || option.label,
-        label: option.label,
-      }));
-      return (
-        <SelectSheet
-          mode="multi"
-          aria-label={field.name}
-          placeholder="—"
-          clearable
-          value={Array.isArray(value) ? value : []}
-          options={sheetOptions}
-          onChange={commitList}
-        />
-      );
-    }
-    case "agent": {
-      const active = agents.filter((a) => a.active);
-      return (
-        <SelectSheet
-          mode="single"
-          aria-label={field.name}
-          placeholder="—"
-          clearable
-          value={typeof value === "string" ? value : ""}
-          options={active.map((a) => ({ id: a.name, label: a.name }))}
-          onChange={commitText}
-        />
-      );
-    }
-    case "member":
-    default:
-      /* no member directory yet: the sheet is creatable, so a typed name is
-         the value — same commit path as before, without a native control. */
-      return (
-        <SelectSheet
-          mode="single"
-          aria-label={field.name}
-          placeholder="Name…"
-          clearable
-          creatable
-          value={typeof value === "string" ? value : ""}
-          options={[]}
-          onChange={commitText}
-        />
-      );
-  }
-}
 
 /* --- account-scoped board state ------------------------------------------
    Saved views themselves already live server-side (board_views.config holds
@@ -2239,11 +2686,15 @@ function saveKanbanPrefs(next: KanbanPrefs): void {
 }
 
 export function KanbanPage() {
+  const { user } = useAuth();
+  /* What the "user" assignee id reads as: the signed-in person's own name, or
+     "Me" while the profile has no name yet. Display only — every filter, search
+     and comparison keeps comparing the raw id "user". */
+  const selfName = user?.displayName?.trim() || "Me";
   const [boards, setBoards] = useState<Board[]>([]);
   const [boardId, setBoardId] = useState<string | null>(null);
   const [boardName, setBoardName] = useState("");
   const [cards, setCards] = useState<WorkingCard[]>([]);
-  const [fields, setFields] = useState<CardField[]>([]);
   const [views, setViews] = useState<BoardView[]>([]);
   const [activeViewId, setActiveViewId] = useState<string | null>(null);
   /* Account-scoped board state: filled from user_prefs before the first board
@@ -2252,12 +2703,19 @@ export function KanbanPage() {
   const [prefsLoaded, setPrefsLoaded] = useState(false);
   const prefsTimerRef = useRef<number | null>(null);
   const prefsQueuedRef = useRef<KanbanPrefs | null>(null);
+  /* Account priority levels (prefs.priorities). Loaded before the board's
+     first paint so cards never flash the default ramp over the user's own. */
+  const [priorityLevels, setPriorityLevels] = useState<PriorityLevel[]>(
+    cloneDefaultPriorities
+  );
+  const priorityLevelsRef = useRef<PriorityLevel[]>(priorityLevels);
+  const priorityTimerRef = useRef<number | null>(null);
+  const priorityQueuedRef = useRef<PriorityLevel[] | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [boardModalOpen, setBoardModalOpen] = useState(false);
   const [newBoardName, setNewBoardName] = useState("");
-  const [fieldModalOpen, setFieldModalOpen] = useState(false);
   /* CardPeek ("Mission dock") fully replaces the old create/edit card modal */
   const [peekId, setPeekId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WorkingCard | null>(null);
@@ -2308,6 +2766,7 @@ export function KanbanPage() {
   }, [searchParams]);
 
   const activeAgents = useMemo(() => agents.filter((a) => a.active), [agents]);
+  const isNarrowViewport = useMediaQuery(MOBILE_LIST_QUERY);
 
   const loadBoards = useCallback(async (): Promise<Board[]> => {
     const res = await api<{ boards: Board[] }>("/api/user/boards");
@@ -2326,7 +2785,6 @@ export function KanbanPage() {
     /* Stamped with the board the rows belong to: a deep link waits for this to
        match the board on screen before it judges — or focuses — a card id. */
     setCardsBoardId(id);
-    setFields(res.fields ?? []);
     setViews(res.views ?? []);
     setActiveViewId((prev) => {
       if (prev && res.views?.some((v) => v.id === prev)) return prev;
@@ -2359,6 +2817,11 @@ export function KanbanPage() {
           kanbanPrefsRef.current = sanitizeKanbanPrefs(raw);
           if (kanbanPrefsRef.current.search) setSearch(kanbanPrefsRef.current.search);
         }
+        /* Priority levels ride the same prefs bag, under their own key, so a
+           board write and a levels write can never clobber each other. */
+        const levels = sanitizePriorities(res.prefs?.[PRIORITY_PREFS_KEY]);
+        priorityLevelsRef.current = levels;
+        setPriorityLevels(levels);
         setPrefsLoaded(true);
       } catch {
         /* prefs unreachable: local defaults, and no account clobbering */
@@ -2381,7 +2844,6 @@ export function KanbanPage() {
     void loadBoard(boardId).catch((err) => {
       setCards([]);
       setCardsBoardId(null);
-      setFields([]);
       setViews([]);
       setError(err instanceof Error ? err.message : "Failed to load board.");
     });
@@ -2428,6 +2890,159 @@ export function KanbanPage() {
     },
     []
   );
+
+  /* ---------- priority levels (prefs.priorities) ---------- */
+
+  /**
+   * One debounced PATCH of `{ priorities: [...] }`. Levels are a small array,
+   * so the whole list goes each time; every other prefs key is untouched by
+   * the server's shallow merge. The local list is the source of truth for this
+   * session, so a failed write never reverts what the user just typed.
+   */
+  function commitPriorities(next: PriorityLevel[], immediate = false) {
+    priorityLevelsRef.current = next;
+    priorityQueuedRef.current = next;
+    setPriorityLevels(next);
+    if (priorityTimerRef.current !== null) window.clearTimeout(priorityTimerRef.current);
+    priorityTimerRef.current = null;
+    const flush = () => {
+      priorityTimerRef.current = null;
+      const pending = priorityQueuedRef.current;
+      priorityQueuedRef.current = null;
+      if (!pending) return;
+      void api(PREFS_PATH, {
+        method: "PATCH",
+        body: JSON.stringify({ [PRIORITY_PREFS_KEY]: pending }),
+      }).catch(() => {
+        /* best-effort: the next edit retries, this device keeps its levels */
+      });
+    };
+    if (immediate) flush();
+    else priorityTimerRef.current = window.setTimeout(flush, PREFS_SAVE_MS);
+  }
+
+  /* a value edit that is still being typed, keyed by level id, plus the one
+     inline error the popover shows — a rejected entry never reaches prefs */
+  const [prioDraft, setPrioDraft] = useState<Record<string, string>>({});
+  /* label text while it is being typed: a blank field must not reach prefs
+     (an empty label is dropped on the next load), so it commits on non-blank */
+  const [prioLabelDraft, setPrioLabelDraft] = useState<Record<string, string>>({});
+  const [prioError, setPrioError] = useState<{ id: string; message: string } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (priorityTimerRef.current !== null) {
+        window.clearTimeout(priorityTimerRef.current);
+        const pending = priorityQueuedRef.current;
+        priorityTimerRef.current = null;
+        priorityQueuedRef.current = null;
+        if (pending) {
+          void api(PREFS_PATH, {
+            method: "PATCH",
+            body: JSON.stringify({ [PRIORITY_PREFS_KEY]: pending }),
+          }).catch(() => undefined);
+        }
+      }
+    },
+    []
+  );
+
+  const patchPriorityLevel = (id: string, patch: Partial<PriorityLevel>) => {
+    commitPriorities(
+      priorityLevelsRef.current.map((level) => (level.id === id ? { ...level, ...patch } : level))
+    );
+  };
+
+  const addPriorityLevel = () => {
+    const current = priorityLevelsRef.current;
+    if (current.length >= PRIORITY_MAX_LEVELS) return;
+    const level: PriorityLevel = {
+      id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      label: `P${current.length}`,
+      value: 0.5,
+      color: "#14b8a6",
+    };
+    commitPriorities([...current, level], true);
+  };
+
+  /** index 0 is the "none" row: it can never be deleted or moved, and the
+   *  board always keeps at least one real level beside it. */
+  const canDeletePriority = (index: number) =>
+    index > 0 && priorityLevelsRef.current.length > 2;
+
+  const deletePriorityLevel = (index: number) => {
+    if (!canDeletePriority(index)) return;
+    const level = priorityLevelsRef.current[index];
+    if (!level) return;
+    setPrioError(null);
+    setPrioDraft((prev) => {
+      if (!(level.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[level.id];
+      return next;
+    });
+    commitPriorities(priorityLevelsRef.current.filter((_, i) => i !== index), true);
+  };
+
+  /** Swap two levels. Cards keep their stored INDEX, so a card's level is the
+   *  one that now sits at its index — reordering is a re-mapping by design. */
+  const movePriorityLevel = (index: number, delta: -1 | 1) => {
+    const current = priorityLevelsRef.current;
+    const target = index + delta;
+    if (index <= 0 || target <= 0 || target >= current.length) return;
+    const next = [...current];
+    [next[index], next[target]] = [next[target], next[index]];
+    commitPriorities(next, true);
+  };
+
+  const resetPriorities = () => {
+    setPrioDraft({});
+    setPrioLabelDraft({});
+    setPrioError(null);
+    commitPriorities(cloneDefaultPriorities(), true);
+  };
+
+  /**
+   * Typed text -> a stored weight, or an inline rejection (never a silent 0).
+   * The draft text is the field's own buffer, so an entry the account would not
+   * store must also leave the field: every rejection below drops the draft (the
+   * input then re-renders the last COMMITTED value) and keeps `prioError` on
+   * screen until the next keystroke clears it. Without that the field kept
+   * showing 1.5 while prefs still held 0.5.
+   */
+  const dropPrioDraft = (id: string) => {
+    setPrioDraft((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const commitPriorityValue = (level: PriorityLevel, text: string) => {
+    if (level.id === priorityLevelsRef.current[0]?.id) return; // "none" is pinned at 0
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      setPrioError({ id: level.id, message: "Enter a number from 0.0 to 1.0." });
+      dropPrioDraft(level.id);
+      return;
+    }
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) {
+      setPrioError({ id: level.id, message: "Not a number — use 0.0 to 1.0." });
+      dropPrioDraft(level.id);
+      return;
+    }
+    if (n < 0 || n > 1) {
+      setPrioError({ id: level.id, message: "Out of range — use 0.0 to 1.0." });
+      dropPrioDraft(level.id);
+      return;
+    }
+    setPrioError(null);
+    const value = clampWeight(n);
+    if (value !== level.value) patchPriorityLevel(level.id, { value });
+    dropPrioDraft(level.id);
+  };
 
   const activeView = useMemo(
     () => views.find((v) => v.id === activeViewId) ?? null,
@@ -2505,23 +3120,34 @@ export function KanbanPage() {
 
   const activeKind = activeView ? viewKindOf(activeView) : "board";
   const tableMode = activeKind === "table";
+  const mobileTable = tableMode && isNarrowViewport;
 
   /* ---------- view config (filters + sorts, db-backed on the view row) ---------- */
 
-  const [popover, setPopover] = useState<"filter" | "sort" | null>(null);
+  const [popover, setPopover] = useState<"filter" | "sort" | "priority" | null>(null);
   const [ruleDrafts, setRuleDrafts] = useState<ViewFilter[]>([]);
   const [filterLogicDraft, setFilterLogicDraft] = useState<ViewFilterLogic>("and");
   const [sortDrafts, setSortDrafts] = useState<ViewSort[]>([]);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
 
-  /* view-actions (⋯) menu, add split-button menu, search and kind confirm */
+  /* view-actions (⋯) menu, search and kind confirm */
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLSpanElement | null>(null);
-  const [addCardMenuOpen, setAddCardMenuOpen] = useState(false);
-  const addCardMenuRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
+
+  /* the priorities panel holds text and number fields, so Esc has to close it
+     (the click-only filter/sort panels keep their own behaviour) */
+  useEffect(() => {
+    if (popover !== "priority") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPopover(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [popover]);
+
   /* The free-text search narrows both view kinds but is not part of the view
      config, so until now it only ever existed on the device that typed it. */
   useEffect(() => {
@@ -2565,12 +3191,11 @@ export function KanbanPage() {
   }, [renamingViewId]);
 
   useEffect(() => {
-    if (!addViewMenuOpen && !viewMenuOpen && !addCardMenuOpen) return;
+    if (!addViewMenuOpen && !viewMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setAddViewMenuOpen(false);
         setViewMenuOpen(false);
-        setAddCardMenuOpen(false);
       }
     };
     const onDown = (e: MouseEvent) => {
@@ -2581,9 +3206,6 @@ export function KanbanPage() {
       if (viewMenuRef.current && !viewMenuRef.current.contains(target)) {
         setViewMenuOpen(false);
       }
-      if (addCardMenuRef.current && !addCardMenuRef.current.contains(target)) {
-        setAddCardMenuOpen(false);
-      }
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
@@ -2591,7 +3213,7 @@ export function KanbanPage() {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [addViewMenuOpen, viewMenuOpen, addCardMenuOpen]);
+  }, [addViewMenuOpen, viewMenuOpen]);
 
   /* "/" focuses the ribbon search, the way the console reads */
   useEffect(() => {
@@ -2619,41 +3241,51 @@ export function KanbanPage() {
   const filtAttrs = useMemo<FiltAttr[]>(() => {
     const list: FiltAttr[] = [
       { code: "column", label: "Status", kind: "column" },
-      { code: "priority", label: "Priority", kind: "priority" },
+      {
+        code: "priority",
+        label: "Priority",
+        kind: "priority",
+        labelOf: (raw) => priorityLevelAt(priorityLevels, Number(raw))?.label ?? "None",
+        weightOf: (raw) => priorityWeight(priorityLevels, raw),
+        ruleWeightOf: (raw) => priorityRuleWeight(priorityLevels, raw),
+        isNoneOf: (raw) => priorityLevelAt(priorityLevels, raw) === null,
+      },
       { code: "dueDate", label: "Due", kind: "date", cardKey: "dueDate" },
       { code: "remindAt", label: "Remind", kind: "datetime", cardKey: "remindAt" },
       { code: "assignedTo", label: "Assigned", kind: "assigned" },
       { code: "updatedAt", label: "Updated", kind: "datetime" },
+      /* per-user read state from the board payload; the same code is what the
+         server filter understands, so a saved view survives any reload. */
+      { code: "unread", label: "Unread", kind: "bool" },
     ];
-    for (const field of fields) {
-      const options = field.options ?? [];
-      list.push({
-        code: `field:${field.id}`,
-        label: field.name,
-        kind: field.type === "date" || field.type === "time" ? "date" : "text",
-        fieldId: field.id,
-        fieldType: field.type,
-        labelOf: (raw) => {
-          if (field.type === "agent" || field.type === "member") {
-            if (raw === "user") return "Me";
-            return options.find((o) => o.id === raw)?.label
-              ?? agents.find((a) => a.id === raw)?.name
-              ?? raw;
-          }
-          return options.find((o) => o.id === raw)?.label ?? raw;
-        },
-      });
-    }
     return list;
-  }, [fields, agents]);
+  }, [priorityLevels]);
+
+  /**
+   * Filter options for priority: one row per distinct WEIGHT (two levels may
+   * share one, and the rule matches by weight, so a duplicate is noise).
+   * A rule saved by an older build holds the raw index; `priorityRuleDraft`
+   * shows the weight that index now maps to.
+   */
+  const priorityFilterOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { id: string; label: string; value: string }[] = [];
+    for (const level of priorityLevels) {
+      const value = String(level.value);
+      if (seen.has(value)) continue;
+      seen.add(value);
+      out.push({ id: level.id, label: level.label, value });
+    }
+    return out;
+  }, [priorityLevels]);
 
   const assignedName = useCallback(
     (value: string | null | undefined): string => {
       if (!value) return "";
-      if (value === "user") return "Me";
+      if (value === "user") return selfName;
       return agents.find((a) => a.id === value)?.name ?? value;
     },
-    [agents]
+    [agents, selfName]
   );
 
   /* free-text search: title, description, assignee — narrows both views alike */
@@ -2675,7 +3307,7 @@ export function KanbanPage() {
             card.description ?? "",
             assignedName(assigneesFor(card)[0]),
             ...(card.assignees ?? []).map((id) =>
-              id === "user" ? "Me" : card.assigneeNames?.[id] ?? assignedName(id) ?? id
+              id === "user" ? selfName : card.assigneeNames?.[id] ?? assignedName(id) ?? id
             ),
             ...(card.tags ?? []),
             cardTag(card.id),
@@ -2686,7 +3318,7 @@ export function KanbanPage() {
         })
       : revealed;
     return applySorts(searched, viewConfig.sorts ?? [], filtAttrs);
-  }, [cards, viewConfig, filtAttrs, filterLogic, searchTerm, assignedName, linkReveal]);
+  }, [cards, viewConfig, filtAttrs, filterLogic, searchTerm, assignedName, selfName, linkReveal]);
 
   /** card count per saved view tab (each view keeps its own filters + logic). */
   const viewCounts = useMemo(() => {
@@ -2867,12 +3499,19 @@ export function KanbanPage() {
 
   const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 
-  function openPopover(kind: "filter" | "sort") {
+  function openPopover(kind: "filter" | "sort" | "priority") {
     if (kind === "filter") {
       setRuleDrafts((viewConfig.filters ?? []).map((f) => ({ ...f })));
       setFilterLogicDraft(viewConfig.filterLogic === "or" ? "or" : "and");
     }
     if (kind === "sort") setSortDrafts((viewConfig.sorts ?? []).map((s) => ({ ...s })));
+    /* the levels popover edits live state, so it opens on whatever is stored
+       and closes on esc — its first keystroke is what writes */
+    if (kind === "priority") {
+      setPrioDraft({});
+      setPrioLabelDraft({});
+      setPrioError(null);
+    }
     setPopover(kind);
   }
 
@@ -3110,27 +3749,6 @@ export function KanbanPage() {
     }
   }
 
-  function fieldDisplay(field: CardField, value: unknown): string {
-    if (value === undefined || value === null) return "";
-    if (field.type === "select") {
-      const option = field.options?.find(
-        (o) => o.id === value || o.label === value
-      );
-      if (option) return option.label;
-    }
-    if (field.type === "multi_select" && Array.isArray(value)) {
-      return value
-        .map(
-          (v) =>
-            field.options?.find(
-              (o) => o.id === v || o.label === v
-            )?.label ?? String(v)
-        )
-        .join(", ");
-    }
-    return String(value);
-  }
-
   /** a due chip turns rose once the due day is within 48h (or past). */
   function isDueSoon(card: WorkingCard): boolean {
     if (!card.dueDate) return false;
@@ -3235,9 +3853,10 @@ export function KanbanPage() {
     return assigneesFor(card);
   }
 
-  /** "user" → Me, an agent id → its name, anything else → the raw value. */
-  function assigneeLabel(card: WorkingCard, id: string): string {
-    if (id === "user") return "Me";
+  /** the "user" sentinel → the signed-in person's name, an agent id → its name,
+   *  anything else → the raw value. Pure: `selfName` is the caller's display name. */
+  function assigneeLabel(card: WorkingCard, id: string, selfName: string): string {
+    if (id === "user") return selfName;
     return card.assigneeNames?.[id] || assignedName(id) || id;
   }
 
@@ -3481,6 +4100,22 @@ export function KanbanPage() {
                   </span>
                 )}
               </button>
+              {/* account-level priority levels: a tool button like filter/sort,
+                  opening the same frost popover as its neighbours */}
+              <button
+                type="button"
+                className={`kb-tbtn${popover === "priority" ? " kb-open" : ""}`}
+                onClick={() =>
+                  popover === "priority" ? setPopover(null) : openPopover("priority")
+                }
+                aria-label="Priorities"
+                aria-expanded={popover === "priority"}
+                title="Priorities · labels, weights and colours"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M6 20V9M12 20V4M18 20v-7" />
+                </svg>
+              </button>
               {(viewConfig.filters?.length || viewConfig.sorts?.length) ? (
                 <button
                   type="button"
@@ -3537,124 +4172,167 @@ export function KanbanPage() {
                   const opsAllowed =
                     attr?.kind === "column" || attr?.kind === "priority" || attr?.kind === "assigned"
                       ? OPS_FOR_PICK
-                      : attr?.kind === "date" || attr?.kind === "datetime"
-                        ? OPS_FOR_DATE
-                        : OPS_FOR_TEXT;
+                      : attr?.kind === "bool"
+                        ? OPS_FOR_BOOL
+                        : attr?.kind === "date" || attr?.kind === "datetime"
+                          ? OPS_FOR_DATE
+                          : OPS_FOR_TEXT;
                   return (
                     <div className="kb-rule-row" key={i}>
-                      <select
-                        className="kb-rule-attr"
-                        value={rule.attr}
-                        onChange={(e) =>
-                          setRuleDrafts((prev) =>
-                            prev.map((r, j) =>
-                              j === i ? { attr: e.target.value, op: "is", value: "" } : r
-                            )
-                          )
-                        }
-                      >
-                        {filtAttrs.map((a) => (
-                          <option key={a.code} value={a.code}>
-                            {a.label}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        className="kb-rule-op"
-                        value={rule.op}
-                        onChange={(e) =>
-                          setRuleDrafts((prev) =>
-                            prev.map((r, j) =>
-                              j === i
-                                ? { ...r, op: e.target.value as FilterOp }
-                                : r
-                            )
-                          )
-                        }
-                      >
-                        {OPS.filter((o) => (opsAllowed as readonly string[]).includes(o.value)).map(
-                          (o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
+                      <span className="kb-rule-attr kb-rule-cell">
+                        <select
+                          value={rule.attr}
+                          onChange={(e) => {
+                            /* a boolean rule starts at "unread is true", never
+                               blank: an empty value would filter nothing. */
+                            const next = e.target.value;
+                            const startsBool =
+                              filtAttrs.find((a) => a.code === next)?.kind === "bool";
+                            setRuleDrafts((prev) =>
+                              prev.map((r, j) =>
+                                j === i
+                                  ? { attr: next, op: "is", value: startsBool ? "true" : "" }
+                                  : r
+                              )
+                            );
+                          }}
+                        >
+                          {filtAttrs.map((a) => (
+                            <option key={a.code} value={a.code}>
+                              {a.label}
                             </option>
-                          )
-                        )}
-                      </select>
+                          ))}
+                        </select>
+                        <RuleCaret />
+                      </span>
+                      <span className="kb-rule-op kb-rule-cell">
+                        <select
+                          value={rule.op}
+                          onChange={(e) =>
+                            setRuleDrafts((prev) =>
+                              prev.map((r, j) =>
+                                j === i
+                                  ? { ...r, op: e.target.value as FilterOp }
+                                  : r
+                              )
+                            )
+                          }
+                        >
+                          {OPS.filter((o) => (opsAllowed as readonly string[]).includes(o.value)).map(
+                            (o) => (
+                              <option key={o.value} value={o.value}>
+                                {o.label}
+                              </option>
+                            )
+                          )}
+                        </select>
+                        <RuleCaret />
+                      </span>
                       {rule.op !== "is_empty" && (
                         <>
-                          {attr?.kind === "column" ? (
-                            <select
-                              className="kb-rule-value"
-                              value={rule.value ?? ""}
-                              onChange={(e) =>
-                                setRuleDrafts((prev) =>
-                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
-                                )
-                              }
-                            >
-                              {CARD_COLUMNS.map((col) => (
-                                <option key={col} value={col}>
-                                  {COLUMN_LABELS[col]}
-                                </option>
-                              ))}
-                            </select>
+                          {attr?.kind === "bool" ? (
+                            <span className="kb-rule-value kb-rule-cell">
+                              <select
+                                value={(rule.value ?? "true") === "false" ? "false" : "true"}
+                                aria-label={`${attr.label} value`}
+                                onChange={(e) =>
+                                  setRuleDrafts((prev) =>
+                                    prev.map((r, j) =>
+                                      j === i ? { ...r, value: e.target.value } : r
+                                    )
+                                  )
+                                }
+                              >
+                                {BOOL_VALUES.map((v) => (
+                                  <option key={v} value={v}>
+                                    {v}
+                                  </option>
+                                ))}
+                              </select>
+                              <RuleCaret />
+                            </span>
+                          ) : attr?.kind === "column" ? (
+                            <span className="kb-rule-value kb-rule-cell">
+                              <select
+                                value={rule.value ?? ""}
+                                onChange={(e) =>
+                                  setRuleDrafts((prev) =>
+                                    prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                  )
+                                }
+                              >
+                                {CARD_COLUMNS.map((col) => (
+                                  <option key={col} value={col}>
+                                    {COLUMN_LABELS[col]}
+                                  </option>
+                                ))}
+                              </select>
+                              <RuleCaret />
+                            </span>
                           ) : attr?.kind === "priority" ? (
-                            <select
-                              className="kb-rule-value"
-                              value={rule.value ?? ""}
-                              onChange={(e) =>
-                                setRuleDrafts((prev) =>
-                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
-                                )
-                              }
-                            >
-                              {PRIORITY_LABELS.map((label, p) => (
-                                <option key={label} value={String(p)}>
-                                  {label}
-                                </option>
-                              ))}
-                            </select>
+                            <span className="kb-rule-value kb-rule-cell">
+                              <select
+                                value={priorityRuleDraft(priorityLevels, rule.value)}
+                                onChange={(e) =>
+                                  setRuleDrafts((prev) =>
+                                    prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                  )
+                                }
+                              >
+                                {priorityFilterOptions.map((option) => (
+                                  <option key={option.id} value={option.value}>
+                                    {option.label} · {formatWeight(Number(option.value))}
+                                  </option>
+                                ))}
+                              </select>
+                              <RuleCaret />
+                            </span>
                           ) : attr?.kind === "assigned" ? (
-                            <select
-                              className="kb-rule-value"
-                              value={rule.value ?? ""}
-                              onChange={(e) =>
-                                setRuleDrafts((prev) =>
-                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
-                                )
-                              }
-                            >
-                              <option value="user">Me</option>
-                              {activeAgents.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                  {a.name}
-                                </option>
-                              ))}
-                            </select>
+                            <span className="kb-rule-value kb-rule-cell">
+                              <select
+                                value={rule.value ?? ""}
+                                onChange={(e) =>
+                                  setRuleDrafts((prev) =>
+                                    prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                  )
+                                }
+                              >
+                                <option value="user">{selfName}</option>
+                                {activeAgents.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <RuleCaret />
+                            </span>
                           ) : attr?.kind === "date" || attr?.kind === "datetime" ? (
-                            <DatePicker
-                              mode="date"
-                              className="kb-rule-date"
-                              aria-label={`${attr.label} value`}
-                              placeholder="any date"
-                              value={rule.value ?? ""}
-                              onChange={(next) =>
-                                setRuleDrafts((prev) =>
-                                  prev.map((r, j) => (j === i ? { ...r, value: next ?? "" } : r))
-                                )
-                              }
-                            />
+                            <span className="kb-rule-value kb-rule-cell">
+                              <DatePicker
+                                mode="date"
+                                className="kb-rule-date"
+                                aria-label={`${attr.label} value`}
+                                placeholder="any date"
+                                value={rule.value ?? ""}
+                                onChange={(next) =>
+                                  setRuleDrafts((prev) =>
+                                    prev.map((r, j) => (j === i ? { ...r, value: next ?? "" } : r))
+                                  )
+                                }
+                              />
+                            </span>
                           ) : (
-                            <input
-                              className="kb-rule-value"
-                              type="text"
-                              value={rule.value ?? ""}
-                              onChange={(e) =>
-                                setRuleDrafts((prev) =>
-                                  prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
-                                )
-                              }
-                            />
+                            <span className="kb-rule-value kb-rule-cell">
+                              <input
+                                type="text"
+                                value={rule.value ?? ""}
+                                onChange={(e) =>
+                                  setRuleDrafts((prev) =>
+                                    prev.map((r, j) => (j === i ? { ...r, value: e.target.value } : r))
+                                  )
+                                }
+                              />
+                            </span>
                           )}
                         </>
                       )}
@@ -3711,35 +4389,39 @@ export function KanbanPage() {
                 </div>
                 {sortDrafts.map((sort, i) => (
                   <div className="kb-rule-row" key={i}>
-                    <select
-                      className="kb-rule-attr"
-                      value={sort.attr}
-                      onChange={(e) =>
-                        setSortDrafts((prev) =>
-                          prev.map((s, j) => (j === i ? { ...s, attr: e.target.value } : s))
-                        )
-                      }
-                    >
-                      {filtAttrs.map((a) => (
-                        <option key={a.code} value={a.code}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="kb-rule-op"
-                      value={sort.dir}
-                      onChange={(e) =>
-                        setSortDrafts((prev) =>
-                          prev.map((s, j) =>
-                            j === i ? { ...s, dir: e.target.value as "asc" | "desc" } : s
+                    <span className="kb-rule-attr kb-rule-cell">
+                      <select
+                        value={sort.attr}
+                        onChange={(e) =>
+                          setSortDrafts((prev) =>
+                            prev.map((s, j) => (j === i ? { ...s, attr: e.target.value } : s))
                           )
-                        )
-                      }
-                    >
-                      <option value="asc">asc</option>
-                      <option value="desc">desc</option>
-                    </select>
+                        }
+                      >
+                        {filtAttrs.map((a) => (
+                          <option key={a.code} value={a.code}>
+                            {a.label}
+                          </option>
+                        ))}
+                      </select>
+                      <RuleCaret />
+                    </span>
+                    <span className="kb-rule-op kb-rule-cell">
+                      <select
+                        value={sort.dir}
+                        onChange={(e) =>
+                          setSortDrafts((prev) =>
+                            prev.map((s, j) =>
+                              j === i ? { ...s, dir: e.target.value as "asc" | "desc" } : s
+                            )
+                          )
+                        }
+                      >
+                        <option value="asc">asc</option>
+                        <option value="desc">desc</option>
+                      </select>
+                      <RuleCaret />
+                    </span>
                     <button
                       type="button"
                       className="kb-rule-x"
@@ -3782,66 +4464,147 @@ export function KanbanPage() {
                 </div>
               </div>
             )}
-            </div>
-
-            <div className="kb-split-wrap" ref={addCardMenuRef}>
-              <div className="kb-split">
-                <button
-                  type="button"
-                  className="kb-split-main"
-                  onClick={() => {
-                    setAddCardMenuOpen(false);
-                    openCreate("inbox");
-                  }}
-                >
-                  + Add task
-                </button>
-                <button
-                  type="button"
-                  className="kb-split-more"
-                  aria-label="Add options"
-                  aria-haspopup="menu"
-                  aria-expanded={addCardMenuOpen}
-                  title="Add options"
-                  onClick={() => setAddCardMenuOpen((open) => !open)}
-                />
-              </div>
-              {addCardMenuOpen && (
-                <div className="kb-menu kb-menu--right" role="menu" aria-label="Add task">
+            {popover === "priority" && (
+              <div className="kb-popover kb-popover--prio" role="group" aria-label="Priority levels">
+                <div className="kb-popover-head">
+                  <span className="kb-popover-title">Priorities · account</span>
                   <button
                     type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAddCardMenuOpen(false);
-                      openCreate("inbox");
-                    }}
+                    className="kb-popover-close"
+                    onClick={() => setPopover(null)}
                   >
-                    Board card
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="kb-menu-teal"
-                    onClick={() => {
-                      setAddCardMenuOpen(false);
-                      openCreate("inbox");
-                    }}
-                  >
-                    Table row
+                    esc
                   </button>
                 </div>
-              )}
+                <p className="kb-prio-note">
+                  weight ranks cards · 0.0 low · 1.0 high · a card's level is its row
+                </p>
+                {priorityLevels.map((level, index) => {
+                  const isNone = index === 0;
+                  const valueText = isNone ? "0" : prioDraft[level.id] ?? String(level.value);
+                  const labelText = prioLabelDraft[level.id] ?? level.label;
+                  return (
+                    <div className="kb-prio-row" key={level.id}>
+                      <label
+                        className="kb-prio-swatch"
+                        style={{ background: level.color }}
+                        title={`${labelText || "Level"} colour`}
+                      >
+                        <input
+                          type="color"
+                          value={level.color}
+                          aria-label={`${labelText || "Level"} colour`}
+                          onChange={(e) => patchPriorityLevel(level.id, { color: e.target.value })}
+                        />
+                      </label>
+                      <input
+                        className="kb-prio-label"
+                        type="text"
+                        value={labelText}
+                        maxLength={24}
+                        aria-label={`Level ${index} label`}
+                        onChange={(e) => {
+                          const text = e.target.value;
+                          setPrioLabelDraft((prev) => ({ ...prev, [level.id]: text }));
+                          /* a blank label is legal to type, never legal to store */
+                          if (text.trim()) patchPriorityLevel(level.id, { label: text });
+                        }}
+                        onBlur={() => {
+                          setPrioLabelDraft((prev) => {
+                            if (!(level.id in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[level.id];
+                            return next;
+                          });
+                          if (!labelText.trim()) {
+                            patchPriorityLevel(level.id, { label: isNone ? "None" : `P${index}` });
+                          }
+                        }}
+                      />
+                      <input
+                        className="kb-prio-value"
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        max={1}
+                        step={0.1}
+                        value={valueText}
+                        disabled={isNone}
+                        aria-label={`${labelText || "Level"} weight`}
+                        title={isNone ? "No priority always ranks 0" : "0.0 – 1.0"}
+                        onChange={(e) => {
+                          setPrioDraft((prev) => ({ ...prev, [level.id]: e.target.value }));
+                          setPrioError(null);
+                        }}
+                        onBlur={(e) => commitPriorityValue(level, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                        }}
+                      />
+                      <div className="kb-prio-actions">
+                        <button
+                          type="button"
+                          className="kb-prio-btn"
+                          aria-label={`Move ${labelText || "level"} up`}
+                          disabled={index <= 1}
+                          onClick={() => movePriorityLevel(index, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="kb-prio-btn"
+                          aria-label={`Move ${labelText || "level"} down`}
+                          disabled={isNone || index >= priorityLevels.length - 1}
+                          onClick={() => movePriorityLevel(index, 1)}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className="kb-prio-btn kb-prio-btn--x"
+                          aria-label={`Delete ${labelText || "level"}`}
+                          disabled={!canDeletePriority(index)}
+                          onClick={() => deletePriorityLevel(index)}
+                        >
+                          x
+                        </button>
+                      </div>
+                      {prioError?.id === level.id && (
+                        <p className="kb-prio-err" role="alert">
+                          {prioError.message}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="kb-popover-foot">
+                  <button
+                    type="button"
+                    className="kb-preset-btn"
+                    onClick={addPriorityLevel}
+                    disabled={priorityLevels.length >= PRIORITY_MAX_LEVELS}
+                  >
+                    + level
+                  </button>
+                  <span className="spacer" style={{ flex: 1 }} />
+                  <button type="button" className="btn" onClick={resetPriorities}>
+                    Reset
+                  </button>
+                </div>
+              </div>
+            )}
             </div>
 
-            <button
-              type="button"
-              className="kb-tbtn kb-tbtn--wide"
-              onClick={() => setFieldModalOpen(true)}
-              title="Fields"
-              aria-label="Fields"
-            >
-              Fields
-            </button>
+            <div className="kb-split">
+              <button
+                type="button"
+                className="kb-split-main"
+                onClick={() => openCreate("inbox")}
+              >
+                + Add task
+              </button>
+            </div>
 
             <label className="kb-search">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -3933,8 +4696,7 @@ export function KanbanPage() {
               board view
               <span className="kb-note-rule" aria-hidden="true" />
               <span>
-                {totalCards} card{totalCards === 1 ? "" : "s"} · {fields.length} field
-                {fields.length === 1 ? "" : "s"}
+                {totalCards} card{totalCards === 1 ? "" : "s"}
               </span>
             </div>
             <svg
@@ -4001,7 +4763,7 @@ export function KanbanPage() {
                         data-card-id={card.id}
                         className={`kb-card ${
                           dragCardId === card.id ? "is-dragging" : ""
-                        }${card.blocked ? " is-blocked" : ""}`}
+                        }${card.blocked ? " is-blocked" : ""}${card.unread ? " is-unread" : ""}`}
                         draggable
                         onDragStart={(e) => {
                           e.dataTransfer.setData("text/card-id", card.id);
@@ -4027,11 +4789,10 @@ export function KanbanPage() {
                               BLOCKED
                             </span>
                           )}
-                          {card.priority > 0 && (
-                            <span className={`kb-chip kb-chip--p${card.priority}`}>
-                              {PRIORITY_LABELS[card.priority]}
-                            </span>
-                          )}
+                          {(() => {
+                            const level = priorityLevelAt(priorityLevels, card.priority);
+                            return level ? <PriorityChip level={level} /> : null;
+                          })()}
                           {card.dueDate && (
                             <span
                               className={`kb-chip kb-chip--due${
@@ -4067,9 +4828,9 @@ export function KanbanPage() {
                               <span
                                 key={`who-${who}`}
                                 className="kb-chip kb-chip--who"
-                                title={`Assigned to ${assigneeLabel(card, who)}`}
+                                title={`Assigned to ${assigneeLabel(card, who, selfName)}`}
                               >
-                                {assigneeLabel(card, who)}
+                                {assigneeLabel(card, who, selfName)}
                               </span>
                             ))}
                           {assigneesOf(card).length > 3 && (
@@ -4077,7 +4838,7 @@ export function KanbanPage() {
                               className="kb-chip kb-chip--who"
                               title={assigneesOf(card)
                                 .slice(3)
-                                .map((who) => assigneeLabel(card, who))
+                                .map((who) => assigneeLabel(card, who, selfName))
                                 .join(", ")}
                             >
                               +{assigneesOf(card).length - 3}
@@ -4100,18 +4861,6 @@ export function KanbanPage() {
                               +{(card.tags ?? []).length - 3}
                             </span>
                           )}
-                          {fields.map((field) => {
-                            const shown = fieldDisplay(
-                              field,
-                              card.customFields?.[field.id]
-                            );
-                            if (!shown) return null;
-                            return (
-                              <span key={field.id} className="kb-chip kb-chip--field">
-                                {field.name}: {shown}
-                              </span>
-                            );
-                          })}
                         </div>
 
                         <div
@@ -4161,19 +4910,70 @@ export function KanbanPage() {
               table view
               <span className="kb-note-rule" aria-hidden="true" />
               <span>
-                {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} · etched
-                column keys · hover to lift
+                {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} ·{" "}
+                {mobileTable ? "tap a row to open" : "etched column keys · hover to lift"}
               </span>
             </div>
             <section className="kb-sheet">
               <div className="kb-sheet-hd">
                 <h3>{activeView?.name ?? "All tasks"}</h3>
                 <span className="kb-hint">
-                  {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} · cell
-                  editing on blur
+                  {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} ·{" "}
+                  {mobileTable ? "tap a row to open" : "cell editing on blur"}
                 </span>
               </div>
               <div className="kb-sheet-scroll">
+            {mobileTable ? (
+              visibleCards.length === 0 ? (
+                <p className="kb-table-note">No cards in this view yet. Add one from a board view.</p>
+              ) : (
+                <div className="kb-mlist">
+                  {visibleCards.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      data-card-id={card.id}
+                      className={`kb-mlist-row${card.blocked ? " kb-mlist-row--blocked" : ""}${
+                        card.unread ? " kb-mlist-row--unread" : ""
+                      }`}
+                      onClick={() => openCard(card.id)}
+                      aria-label={`Open ${cardTag(card.id)} · ${card.title}`}
+                    >
+                      <span className="kb-mlist-top">
+                        <span className="kb-mlist-id" title={`Card ${cardTag(card.id)}`}>
+                          {cardTag(card.id)}
+                        </span>
+                        <span className="kb-mlist-title">{card.title}</span>
+                      </span>
+                      <span className="kb-mlist-chips">
+                        <span className="kb-chip kb-mlist-chip">
+                          {COLUMN_LABELS[card.column]}
+                        </span>
+                        {(() => {
+                          const level = priorityLevelAt(priorityLevels, card.priority);
+                          return level ? (
+                            <PriorityChip level={level} className="kb-mlist-chip" />
+                          ) : null;
+                        })()}
+                        {card.dueDate && (
+                          <span
+                            className={`kb-chip kb-chip--due kb-mlist-chip${
+                              isDueSoon(card) ? " is-soon" : ""
+                            }`}
+                          >
+                            {formatDue(card.dueDate)}
+                          </span>
+                        )}
+                      </span>
+                      {card.description && (
+                        <span className="kb-mlist-desc">{card.description}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : (
+              <>
             <table className="kb-table">
               <thead>
                 <tr>
@@ -4185,12 +4985,6 @@ export function KanbanPage() {
                   <th>Due<span className="kb-etch"> ·</span></th>
                   <th>Remind<span className="kb-etch"> ·</span></th>
                   <th>Assigned<span className="kb-etch"> ·</span></th>
-                  {fields.map((field) => (
-                    <th key={field.id}>
-                      {field.name}
-                      <span className="kb-etch"> ·</span>
-                    </th>
-                  ))}
                   <th aria-label="Actions" />
                 </tr>
               </thead>
@@ -4286,10 +5080,12 @@ export function KanbanPage() {
                           mode="single"
                           className="kb-cell-ss"
                           aria-label="Priority"
-                          value={String(card.priority)}
-                          options={PRIORITY_LABELS.map((label, i) => ({
+                          value={String(
+                            priorityLevelAt(priorityLevels, card.priority) ? card.priority : 0
+                          )}
+                          options={priorityLevels.map((level, i) => ({
                             id: String(i),
-                            label,
+                            label: level.label,
                           }))}
                           onChange={(next) => {
                             if (next && Number(next) !== card.priority) {
@@ -4331,7 +5127,7 @@ export function KanbanPage() {
                           clearable
                           value={assigneesFor(card)}
                           options={[
-                            { id: "user", label: "Me" },
+                            { id: "user", label: selfName },
                             ...activeAgents.map((a) => ({ id: a.id, label: a.name })),
                           ]}
                           onChange={(next) => {
@@ -4355,64 +5151,6 @@ export function KanbanPage() {
                           }}
                         />
                       </td>
-                      {fields.map((field) => {
-                        const value = card.customFields?.[field.id];
-                        if (field.type === "multi_select") {
-                          return (
-                            <td key={field.id}>
-                              <SelectSheet
-                                mode="multi"
-                                className="kb-cell-ss"
-                                aria-label={field.name}
-                                placeholder="—"
-                                clearable
-                                value={
-                                  Array.isArray(value)
-                                    ? (value as unknown[]).map(String)
-                                    : []
-                                }
-                                options={(field.options ?? []).map((option) => ({
-                                  id: option.id || option.label,
-                                  label: option.label,
-                                }))}
-                                onChange={(next) =>
-                                  void patchCard(card, {
-                                    customFields:
-                                      next.length > 0
-                                        ? {
-                                            [field.id]: next,
-                                          }
-                                        : { [field.id]: null },
-                                  })
-                                }
-                              />
-                            </td>
-                          );
-                        }
-                        return (
-                          <td key={field.id}>
-                            <div className="cell-field">
-                              <CustomFieldInput
-                                field={field}
-                                value={
-                                  typeof value === "string" ||
-                                  typeof value === "number" ||
-                                  Array.isArray(value)
-                                    ? (value as CustomFieldValue)
-                                    : undefined
-                                }
-                                onChange={(next) =>
-                                  void patchCard(card, {
-                                    customFields:
-                                      next === "" ? { [field.id]: null } : { [field.id]: next },
-                                  })
-                                }
-                                agents={agents}
-                              />
-                            </div>
-                          </td>
-                        );
-                      })}
                       <td>
                         {dirty && <span className="muted"> •</span>}
                         <button
@@ -4447,6 +5185,8 @@ export function KanbanPage() {
             {visibleCards.length === 0 && (
               <p className="kb-table-note">No cards in this view yet. Add one from a board view.</p>
             )}
+              </>
+            )}
               </div>
               <div className="kb-sheet-ft">
                 <span>
@@ -4467,23 +5207,6 @@ export function KanbanPage() {
         )}
       </div>
 
-      {canShowBoard && fieldModalOpen && (
-        <Modal
-          title={`Fields · ${boardName || "board"}`}
-          onClose={() => setFieldModalOpen(false)}
-          wide
-        >
-          <FieldManager
-            boardId={boardId}
-            fields={fields}
-            onChanged={async (next) => {
-              setFields(next);
-              if (boardId) await loadBoard(boardId);
-            }}
-          />
-        </Modal>
-      )}
-
       {peekId && (
         <CardPeek
           cardId={peekId}
@@ -4497,6 +5220,13 @@ export function KanbanPage() {
           }}
           onChanged={() => {
             if (boardId) void loadBoard(boardId);
+          }}
+          onRead={(id) => {
+            /* the dock stamps the card read server-side; the board drops its
+               glow here so the card never relights before the reload lands. */
+            setCards((prev) =>
+              prev.map((c) => (c.id === id ? { ...c, unread: false } : c))
+            );
           }}
         />
       )}
@@ -4535,8 +5265,8 @@ export function KanbanPage() {
           title={`Switch view to ${kindConfirm.to}`}
           message={
             kindConfirm.to === "table"
-              ? `Switch "${kindConfirm.viewName}" from the board to the table view? The cards, fields and filters stay exactly as they are — only the presentation changes.`
-              : `Switch "${kindConfirm.viewName}" from the table back to the board view? The cards, fields and filters stay exactly as they are — only the presentation changes.`
+              ? `Switch "${kindConfirm.viewName}" from the board to the table view? The cards and filters stay exactly as they are. Only the presentation changes.`
+              : `Switch "${kindConfirm.viewName}" from the table back to the board view? The cards and filters stay exactly as they are. Only the presentation changes.`
           }
           confirmLabel={kindSaving ? "Switching…" : `Switch to ${kindConfirm.to}`}
           danger={false}

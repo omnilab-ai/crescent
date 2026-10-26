@@ -6,6 +6,7 @@ import { cards, cardComments, cardLinks } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope, setAgentActivityDetail } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
+import { displayName } from "../lib/displayName.js";
 import type { AppEnv } from "../lib/types.js";
 
 // ---------------------------------------------------------------------------
@@ -141,7 +142,7 @@ cardExtrasRoutes.post("/cards/:cardId/comments", async (c) => {
       cardId: card.id,
       authorType,
       authorId: body.authorType === "agent" ? body.authorId ?? null : user.id,
-      authorName: body.authorName ?? (authorType === "user" ? user.email : null),
+      authorName: body.authorName ?? (authorType === "user" ? displayName(user) : null),
       body: body.body,
       parentId,
     })

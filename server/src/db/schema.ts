@@ -16,7 +16,12 @@ import {
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
-export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin"] as const;
+/**
+ * Scope sections an agent token can be granted. `comms` is the agent-facing
+ * Comms feed (POST/GET /api/agent/notifications): a grant lets that agent push
+ * notifications into its owner's feed and read the feed back.
+ */
+export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin", "comms"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 // Sections that can appear on an activity_log row. Wider than SECTIONS (scopes)
@@ -28,6 +33,7 @@ export const ACTIVITY_SECTIONS = [
   "vault",
   "docs",
   "admin",
+  "comms",
   "cockpit",
 ] as const;
 export type ActivitySection = (typeof ACTIVITY_SECTIONS)[number];
@@ -40,6 +46,7 @@ export const ACTIVITY_ACTIONS = [
   "move",
   "delete",
   "revoke",
+  "activate",
   "scope_change",
   "api_call",
 ] as const;
@@ -100,6 +107,18 @@ export const users = pgTable("users", {
   id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
+  // Optional display names. Nullable, no defaults: a user may never set them,
+  // in which case every surface falls back to the email local part
+  // (see lib/displayName.ts). `email` stays the login/uniqueness identifier.
+  firstName: text("first_name"),
+  middleName: text("middle_name"),
+  lastName: text("last_name"),
+  /**
+   * Account-level UI language ("en", "en-GB", "pt-BR"). NULL means "follow the
+   * browser"; the client is the only thing that interprets it, the server just
+   * stores what PATCH /auth/profile validated.
+   */
+  locale: text("locale"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -112,11 +131,122 @@ export const sessions = pgTable("sessions", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/**
+ * Spaces are the container everything is filed under: boards, events and pages
+ * carry a `space_id` from day one so a later team/shared-space feature is a new
+ * row, not a migration.
+ *
+ * Every user gets exactly one PRIVATE personal space, created lazily by
+ * lib/spaces.ts (and swept for all users at boot). The partial unique index on
+ * (owner_id) WHERE kind = 'personal' is what makes that create idempotent and
+ * race-safe. `kind` stays open ('personal' today) so 'team' / 'shared' can be
+ * added without reshaping rows.
+ */
+export const SPACE_KINDS = ["personal", "team", "shared"] as const;
+export type SpaceKind = (typeof SPACE_KINDS)[number];
+
+export const spaces = pgTable(
+  "spaces",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    ownerId: uuid("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull().default("Personal"),
+    kind: text("kind").$type<SpaceKind>().default("personal").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("spaces_owner_idx").on(t.ownerId),
+    index("spaces_kind_idx").on(t.kind),
+    // One personal space per user; also the ON CONFLICT target for
+    // "resolve-or-create" so two concurrent requests cannot race a duplicate.
+    uniqueIndex("spaces_personal_owner_uidx")
+      .on(t.ownerId)
+      .where(sql`${t.kind} = 'personal'`),
+  ]
+);
+
+/**
+ * Membership of a space. The owner is a member with role 'owner' so that read
+ * paths can be written once against membership instead of two columns. Sharing
+ * (space_members / resource ACLs) is a later layer; the table exists now so it
+ * can ship without reshaping.
+ */
+export const spaceMembers = pgTable(
+  "space_members",
+  {
+    spaceId: uuid("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role").$type<"owner" | "member">().default("owner").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.spaceId, t.userId], name: "space_members_pk" }),
+    index("space_members_user_idx").on(t.userId),
+  ]
+);
+
+/**
+ * Friendships are bidirectional but stored as a single directed request row:
+ * requester asks, addressee accepts. Both sides read the relationship by
+ * probing both columns, so there is never a mirrored duplicate row.
+ *
+ * status: pending -> accepted | declined; 'blocked' is the terminal "do not
+ * contact" state. UNIQUE(requester_id, addressee_id) stops duplicate asks in
+ * the same direction, and the partial unique index on the normalised pair
+ * (least, greatest) WHERE status = 'accepted' stops a reciprocal accepted pair
+ * from existing in both directions.
+ */
+export const FRIENDSHIP_STATUSES = ["pending", "accepted", "declined", "blocked"] as const;
+export type FriendshipStatus = (typeof FRIENDSHIP_STATUSES)[number];
+
+export const friendships = pgTable(
+  "friendships",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    requesterId: uuid("requester_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    addresseeId: uuid("addressee_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    status: text("status").$type<FriendshipStatus>().default("pending").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    respondedAt: timestamp("responded_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("friendships_pair_uidx").on(t.requesterId, t.addresseeId),
+    // Direction-free uniqueness for accepted pairs.
+    uniqueIndex("friendships_accepted_pair_uidx")
+      .on(sql`least(${t.requesterId}, ${t.addresseeId})`, sql`greatest(${t.requesterId}, ${t.addresseeId})`)
+      .where(sql`${t.status} = 'accepted'`),
+    index("friendships_addressee_idx").on(t.addresseeId, t.status),
+    index("friendships_requester_idx").on(t.requesterId, t.status),
+    check("friendships_status_chk", sql`${t.status} in ('pending','accepted','declined','blocked')`),
+    check("friendships_no_self_chk", sql`${t.requesterId} <> ${t.addresseeId}`),
+  ]
+);
+
 export const agents = pgTable("agents", {
   id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
   name: text("name").notNull().unique(),
   tokenHash: text("token_hash").notNull().unique(),
   active: boolean("active").default(true).notNull(),
+  /**
+   * The human this key belongs to. Set from the session user that created the
+   * agent, so agent-initiated writes know whose data to touch — the Comms feed
+   * in particular (a notification always belongs to exactly one user's feed).
+   *
+   * Nullable: keys created before this column existed have no recorded owner.
+   * SET NULL on user delete, so removing an account never orphans/blocks agent
+   * rows (their tokens simply stop having an owner-scoped Comms feed).
+   */
+  ownerId: uuid("owner_id").references(() => users.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
 });
@@ -134,11 +264,22 @@ export const scopes = pgTable(
   (t) => [primaryKey({ columns: [t.agentId, t.section], name: "scopes_agent_section_pk" })]
 );
 
-export const boards = pgTable("boards", {
-  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
-  name: text("name").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+export const boards = pgTable(
+  "boards",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    name: text("name").notNull(),
+    /**
+     * Invisible container. Nullable on purpose: rows that predate spaces (or
+     * were created by an agent, which has no owning user) stay NULL rather than
+     * blocking a write. Cards inherit the board's space, so cards have no
+     * space_id of their own.
+     */
+    spaceId: uuid("space_id").references(() => spaces.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("boards_space_idx").on(t.spaceId)]
+);
 
 export const cards = pgTable(
   "cards",
@@ -189,6 +330,22 @@ export const cards = pgTable(
     repeatUntil: timestamp("repeat_until", { withTimezone: true }),
     /** Step size for the rule, in days/weeks/months/years. */
     repeatInterval: integer("repeat_interval").default(1).notNull(),
+    /**
+     * Deadlines for a recurring task are RELATIVE to the moment the occurrence
+     * is created, not carried forward from the previous occurrence.
+     *
+     * Advancing the previous absolute due date is how a recurring task ends up
+     * permanently in the past: complete a daily report three days late and the
+     * next occurrence is still due before you started. Both fields are minute
+     * offsets from the occurrence's own `createdAt` (the spawn anchor), which
+     * is also the only anchor that survives "the series started long ago".
+     *
+     * NULL means the card uses an absolute `dueDate` / `remindAt` instead, so
+     * one-off tasks and legacy rows keep working unchanged. When a card has a
+     * repeat rule AND an offset, the offset wins.
+     */
+    dueOffsetMinutes: integer("due_offset_minutes"),
+    remindOffsetMinutes: integer("remind_offset_minutes"),
     position: doublePrecision("position").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -294,8 +451,20 @@ export const events = pgTable("events", {
     .notNull(),
   /** UI accent colour (hex). */
   color: text("color"),
+  /**
+   * IANA zone the event is anchored in (e.g. "Asia/Hong_Kong"). The wall-clock
+   * date+time the user typed is interpreted in this zone; NULL means "whoever
+   * is looking at it", which is the browser's own zone. Storing it keeps a 9pm
+   * dinner at 9pm when the same row is read from another zone, and lets an
+   * agent write an event in the owner's zone without guessing.
+   */
+  timezone: text("timezone"),
+  /** Invisible container; NULL for rows that predate spaces / agent writes. */
+  spaceId: uuid("space_id").references(() => spaces.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+  },
+  (t) => [index("events_space_idx").on(t.spaceId)]
+);
 
 /**
  * Append-only activity trail behind the Cockpit heatmap.
@@ -355,9 +524,13 @@ export const pages = pgTable("pages", {
     .default(sql`'[]'::jsonb`)
     .notNull(),
   position: doublePrecision("position").default(0).notNull(),
+  /** Invisible container; NULL for rows that predate spaces / agent writes. */
+  spaceId: uuid("space_id").references(() => spaces.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-});
+  },
+  (t) => [index("pages_space_idx").on(t.spaceId)]
+);
 
 /**
  * Documents attached to a workspace page. `filename` is the original name and
@@ -591,6 +764,59 @@ export const messages = pgTable(
   (t) => [index("messages_owner_recipient_idx").on(t.ownerId, t.recipientId)]
 );
 
+/**
+ * Notifications — the feed behind the Comms pop-up (formerly "Messages").
+ *
+ * Stored rows are events that happened *to* the user (a friend request, a new
+ * agent key). Time-based nudges (a card due today, an event starting in the
+ * next 48h) are NOT rows: they are derived at read time in
+ * routes/notifications.ts, so they can never go stale and need no scheduler.
+ *
+ * user_id cascades (deleting a user takes their feed with them); actor_id is
+ * SET NULL so "Alice added you" survives Alice deleting her account.
+ * read_at NULL = unread; the partial index below is exactly that predicate.
+ */
+export const NOTIFICATION_KINDS = [
+  "friend_request",
+  "friend_accept",
+  "task_due",
+  "event_soon",
+  "agent_key",
+  "system",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<NotificationKind>().notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    /** In-app path to open when the item is clicked ("/agents", "/kanban"). */
+    link: text("link"),
+    /** Who caused it, when that is a person. NULL for system/time-based rows. */
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    // The only read pattern: this user's feed, newest first.
+    index("notifications_user_created_idx").on(t.userId, t.createdAt.desc()),
+    // Unread badge: partial index so it stays tiny as the feed grows.
+    index("notifications_user_unread_idx")
+      .on(t.userId)
+      .where(sql`${t.readAt} is null`),
+    check(
+      "notifications_kind_chk",
+      sql`${t.kind} in ('friend_request','friend_accept','task_due','event_soon','agent_key','system')`
+    ),
+  ]
+);
+
 export type UserPrefsRow = typeof userPrefs.$inferSelect;
 export type Agent = typeof agents.$inferSelect;
 export type Scope = typeof scopes.$inferSelect;
@@ -604,4 +830,8 @@ export type Event = typeof events.$inferSelect;
 export type ActivityRow = typeof activityLog.$inferSelect;
 export type Page = typeof pages.$inferSelect;
 export type Link = typeof links.$inferSelect;
+export type Space = typeof spaces.$inferSelect;
+export type SpaceMember = typeof spaceMembers.$inferSelect;
+export type Friendship = typeof friendships.$inferSelect;
+export type Notification = typeof notifications.$inferSelect;
 

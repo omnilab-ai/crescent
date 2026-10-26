@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { api } from "../api/client";
-import type { User } from "../types";
+import type { ProfileUpdate, User } from "../types";
 
 type AuthState = {
   user: User | null;
@@ -17,6 +17,8 @@ type AuthState = {
   register: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  /** PATCH /auth/profile; the server returns the canonical user we then hold. */
+  updateProfile: (payload: ProfileUpdate) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -61,9 +63,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const updateProfile = useCallback(async (payload: ProfileUpdate) => {
+    const res = await api<{ user: User }>("/api/user/profile", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    setUser(res.user);
+  }, []);
+
   const value = useMemo(
-    () => ({ user, loading, login, register, logout, refresh }),
-    [user, loading, login, register, logout, refresh]
+    () => ({ user, loading, login, register, logout, refresh, updateProfile }),
+    [user, loading, login, register, logout, refresh, updateProfile]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

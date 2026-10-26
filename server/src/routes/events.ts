@@ -3,11 +3,18 @@ import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { and, asc, eq, gte, isNull, lte, ne, or } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { events, EVENT_KINDS, REPEAT_RULES, type RepeatRule } from "../db/schema.js";
+import {
+  events,
+  userPrefs,
+  EVENT_KINDS,
+  REPEAT_RULES,
+  type RepeatRule,
+} from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
 import { deleteLinksFor } from "./links.js";
+import { personalSpaceId } from "../lib/spaces.js";
 import type { AppEnv } from "../lib/types.js";
 
 const isoDateTime = z.string().datetime({ offset: true });
@@ -30,6 +37,26 @@ const createEventSchema = z.object({
   repeatUntil: isoDateTime.optional().nullable(),
   excludedDates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(1000).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{3,8}$/).optional().nullable(),
+  /**
+   * Preferred way for agents (and the labelled-colour UI) to colour an event:
+   * name a label from the owner's palette ("exam", "important occasions")
+   * instead of a hex. Resolution happens in the handler against prefs.eventColors
+   * — see resolveColorLabel below for why that lives server-side.
+   * Wins over `color` when both are sent; "" means "no colour".
+   */
+  colorLabel: z.string().max(200).optional(),
+  /**
+   * IANA zone the event is anchored in (e.g. "Asia/Hong_Kong"). Free text on
+   * purpose: the frontend offers the full Intl.supportedValuesOf('timeZone')
+   * list, so the server doesn't hardcode a zone table — it only checks shape.
+   */
+  timezone: z
+    .string()
+    .trim()
+    .max(64)
+    .regex(/^[A-Za-z0-9_+\-/ ]+$/, "must look like an IANA zone (e.g. Asia/Hong_Kong)")
+    .optional()
+    .nullable(),
 });
 
 const updateEventSchema = z.object({
@@ -45,9 +72,90 @@ const updateEventSchema = z.object({
   repeatUntil: isoDateTime.optional().nullable(),
   excludedDates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(1000).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{3,8}$/).optional().nullable(),
+  /** Same contract as create: palette label, wins over `color`, "" clears. */
+  colorLabel: z.string().max(200).optional(),
+  /** Same contract as create: free-text IANA zone, shape-checked only. */
+  timezone: z
+    .string()
+    .trim()
+    .max(64)
+    .regex(/^[A-Za-z0-9_+\-/ ]+$/, "must look like an IANA zone (e.g. Asia/Hong_Kong)")
+    .optional()
+    .nullable(),
 });
 
 const eventIdSchema = z.string().uuid();
+
+/**
+ * The owner's labelled colour palette, stored under the `eventColors` key of
+ * the user_prefs jsonb bag: [{ id, label, color }]. The human defines the
+ * mapping in the UI ("exam" -> #d33); agents read it and apply it by label.
+ *
+ * WHY THIS LIVES SERVER-SIDE: the point of the feature is that the owner's
+ * palette never gets hard-coded into a prompt. An agent writes
+ * `colorLabel: "exam"` on create/update and the server resolves that to the
+ * owner's current hex, so the owner can re-colour "exam" any time without the
+ * agent knowing or caring — the label is the stable contract, the hex is
+ * private account data resolved at write time.
+ *
+ * The bag is user-editable UI state, so every read here is defensive: a
+ * missing key, a wrong shape, or a malformed entry degrades to an empty
+ * palette (no colours, labels unresolvable) rather than ever throwing.
+ */
+const paletteEntrySchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().trim().min(1).max(100),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/i),
+});
+
+export type EventColorEntry = z.infer<typeof paletteEntrySchema>;
+
+/** Malformed prefs degrade to [] — a bad `eventColors` must never 500 a write. */
+function parsePalette(raw: unknown): EventColorEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: EventColorEntry[] = [];
+  for (const item of raw) {
+    const parsed = paletteEntrySchema.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out;
+}
+
+/** Caller's palette, deterministically sorted by label (id breaks ties). */
+async function readEventColors(userId: string | null | undefined): Promise<EventColorEntry[]> {
+  if (!userId) return [];
+  const rows = await db
+    .select({ prefs: userPrefs.prefs })
+    .from(userPrefs)
+    .where(eq(userPrefs.userId, userId));
+  const bag = rows[0]?.prefs as unknown;
+  const raw =
+    bag && typeof bag === "object" && !Array.isArray(bag)
+      ? (bag as Record<string, unknown>).eventColors
+      : undefined;
+  return parsePalette(raw).sort(
+    (a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id)
+  );
+}
+
+/**
+ * Resolve a caller-supplied label against the palette (case-insensitive,
+ * trimmed). Returns { color: hex } on a match, { color: null } for "no
+ * colour" (""), or null when nothing matches — the caller turns null into a
+ * 422 that lists the valid labels so the agent can self-correct on the next
+ * call. `colorLabel` beats a bare `color` hex when both are sent: a label is
+ * the caller's intent ("this is an exam"), a hex is a fallback for palettes
+ * that don't apply.
+ */
+function resolveColorLabel(
+  palette: EventColorEntry[],
+  rawLabel: string
+): { color: string | null } | null {
+  const label = rawLabel.trim().toLowerCase();
+  if (!label) return { color: null };
+  const hit = palette.find((e) => e.label.toLowerCase() === label);
+  return hit ? { color: hit.color } : null;
+}
 
 function publicEvent(event: {
   id: string;
@@ -64,6 +172,8 @@ function publicEvent(event: {
   repeatUntil: Date | null;
   excludedDates: string[];
   color: string | null;
+  timezone: string | null;
+  spaceId: string | null;
 }) {
   return {
     id: event.id,
@@ -80,6 +190,8 @@ function publicEvent(event: {
     repeatUntil: event.repeatUntil,
     excludedDates: event.excludedDates,
     color: event.color,
+    timezone: event.timezone,
+    spaceId: event.spaceId,
   };
 }
 
@@ -104,6 +216,22 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     if (!user) return;
     logActivity({ actorType: "user", userId: user.id, section: "calendar", action, detail });
   }
+
+  /**
+   * The owner's labelled colour palette, sorted by label so an agent's dump of
+   * it is stable across calls. Mounted on both /api/user and /api/agent via the
+   * shared builder: same guard pattern as the rest of the file (session user or
+   * calendar-read bearer token). This is the discovery half of labelled
+   * colours — the agent reads labels here, then applies one by sending
+   * `colorLabel` on create/update; the hex itself is resolved server-side.
+   */
+  r.get("/event-colors", guard("read"), async (c) => {
+    // Agents authenticate as an agent row, not a user row: their palette is
+    // the owning human's (ownerId is null only for keys predating that column,
+    // which simply have no palette to read).
+    const userId = auth === "user" ? c.get("user")?.id : c.get("agent")?.ownerId;
+    return c.json({ colors: await readEventColors(userId) });
+  });
 
   r.get("/events", guard("read"), async (c) => {
     const parsed = listQuerySchema.safeParse({
@@ -163,6 +291,32 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
       );
     }
     const body = parsed.data;
+    /**
+     * Colour: a `colorLabel` (agent-friendly, resolved against the palette)
+     * wins over a bare `color` hex when both are sent — see resolveColorLabel.
+     * No palette match is a 422 that echoes the valid labels, so an agent can
+     * self-correct on the next call instead of guessing silently. An empty
+     * colorLabel means "no colour" (null).
+     */
+    let color = body.color ?? null;
+    if (body.colorLabel !== undefined) {
+      const palette = await readEventColors(c.get("user")?.id ?? c.get("agent")?.ownerId);
+      const resolved = resolveColorLabel(palette, body.colorLabel);
+      if (!resolved) {
+        return c.json(
+          {
+            error: "unknown_color_label",
+            message: `No palette entry labelled "${body.colorLabel}". Use one of the valid labels below, or send a hex "color" instead.`,
+            colorLabel: body.colorLabel,
+            validLabels: palette.map((e) => e.label),
+          },
+          422
+        );
+      }
+      color = resolved.color;
+    }
+    // File the event under the creator's personal space (agents have none).
+    const spaceId = await personalSpaceId(c.get("user")?.id);
     const [event] = await db
       .insert(events)
       .values({
@@ -177,7 +331,9 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
         repeatOccurrence: body.repeatOccurrence ?? null,
         repeatUntil: body.repeatUntil ? new Date(body.repeatUntil) : null,
         excludedDates: body.excludedDates ?? [],
-        color: body.color ?? null,
+        color,
+        timezone: body.timezone ?? null,
+        spaceId,
       })
       .returning();
     logCalendar(c, "create", `event "${event.title}"`);
@@ -223,7 +379,29 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     if (parsed.data.excludedDates !== undefined) {
       patch.excludedDates = parsed.data.excludedDates;
     }
-    if (parsed.data.color !== undefined) patch.color = parsed.data.color;
+    // Same colour rules as create: `colorLabel` resolves against the palette
+    // and wins over `color`; unknown label -> 422 with the valid labels.
+    if (parsed.data.colorLabel !== undefined) {
+      const palette = await readEventColors(c.get("user")?.id ?? c.get("agent")?.ownerId);
+      const resolved = resolveColorLabel(palette, parsed.data.colorLabel);
+      if (!resolved) {
+        return c.json(
+          {
+            error: "unknown_color_label",
+            message: `No palette entry labelled "${parsed.data.colorLabel}". Use one of the valid labels below, or send a hex "color" instead.`,
+            colorLabel: parsed.data.colorLabel,
+            validLabels: palette.map((e) => e.label),
+          },
+          422
+        );
+      }
+      patch.color = resolved.color;
+    } else if (parsed.data.color !== undefined) {
+      patch.color = parsed.data.color;
+    }
+    if (parsed.data.timezone !== undefined) {
+      patch.timezone = parsed.data.timezone;
+    }
 
     const [event] = await db.update(events).set(patch).where(eq(events.id, id)).returning();
     logCalendar(c, "update", `event "${event.title}"`);

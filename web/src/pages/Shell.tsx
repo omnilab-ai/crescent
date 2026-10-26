@@ -1,13 +1,47 @@
-import { Fragment, useEffect, useId, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { NavLink, Navigate, Outlet, useLocation } from "react-router-dom";
 import { api } from "../api/client";
 import { SwUpdateBadge } from "../components/SwUpdateBadge";
 import { BG_PRESET_KEYS, BG_PRESET_STORAGE } from "../components/CabinBackground";
 import { useAuth } from "../hooks/useAuth";
+import { useI18n } from "../i18n";
+import { displayNameOf, initialsOf } from "../lib/user";
+import { relativeTime } from "./AgentsPage";
 import type { Agent } from "../types";
 import "../shell.css";
 
 const AGENTS_REFRESH_MS = 60_000;
+
+/* Inputs that never raise a keyboard: focusing them must not hide the bottom
+   nav, so they are excluded from the "user is typing" signal below. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "range",
+  "color",
+  "file",
+]);
+
+/* True for the controls that open the on-screen keyboard (or otherwise accept
+   text): a textarea, a non-button-ish input, or a contentEditable element. */
+function isTextEntry(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(target.type);
+  return false;
+}
 
 /* The section glyphs: one shaped icon per destination, drawn on a 24px grid
    with ~30px of usable area. They are stroke-only and inherit `currentColor`,
@@ -24,13 +58,34 @@ const ICON = {
   focusable: false,
 } as const;
 
-/* Template nav order: cockpit, board, calendar, workspace, (sep), vault, agents, settings.
-   `icon` is the glyph the sidebar shows — it is the only mark left when the
-   sidebar collapses into the 56px icon rail. */
-const NAV: { to: string; label: string; icon: JSX.Element }[] = [
-  {
+export type NavId =
+  | "cockpit"
+  | "board"
+  | "chronology"
+  | "workspace"
+  | "vault"
+  | "agents"
+  | "people"
+  | "settings";
+
+type NavEntry = {
+  to: string;
+  /* Full label — sidebar row, aria-label, tooltip, topbar title. */
+  labelKey: string;
+  /* Bottom-nav caption. Only the five bar destinations carry one (every
+     translation is validated to <= 8 characters so it fits one phone cell);
+     everything else falls back to the full label. */
+  shortKey?: string;
+  icon: JSX.Element;
+};
+
+/* `icon` is the glyph the sidebar shows — the only mark left when the sidebar
+   collapses into the icon rail. */
+const NAV: Record<NavId, NavEntry> = {
+  cockpit: {
     to: "/cockpit",
-    label: "Cockpit",
+    labelKey: "nav.cockpit",
+    shortKey: "nav.short.cockpit",
     /* crosshair / reticle */
     icon: (
       <svg {...ICON}>
@@ -39,9 +94,10 @@ const NAV: { to: string; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
-  {
+  board: {
     to: "/kanban",
-    label: "Task board",
+    labelKey: "nav.board",
+    shortKey: "nav.short.board",
     /* kanban: three columns of different heights inside a frame */
     icon: (
       <svg {...ICON}>
@@ -50,22 +106,24 @@ const NAV: { to: string; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
-  {
-    to: "/calendar",
-    label: "Calendar",
-    /* calendar: frame, header rule, two filled day dots */
+  chronology: {
+    to: "/chronology",
+    labelKey: "nav.chronology",
+    shortKey: "nav.short.chronology",
+    /* chronology: a vertical rail with two stops and their entry lines */
     icon: (
       <svg {...ICON}>
-        <rect x="3.2" y="4.8" width="17.6" height="15.4" rx="2.6" />
-        <path d="M3.2 9.7h17.6" />
-        <circle cx="8.3" cy="14.4" r="1.15" fill="currentColor" stroke="none" />
-        <circle cx="12" cy="14.4" r="1.15" fill="currentColor" stroke="none" />
+        <path d="M6.6 4.4v15.2" />
+        <circle cx="6.6" cy="8.4" r="1.9" />
+        <circle cx="6.6" cy="16.2" r="1.9" />
+        <path d="M11.2 8.4h7.2M11.2 16.2h4.8" />
       </svg>
     ),
   },
-  {
+  workspace: {
     to: "/docs",
-    label: "Workspace",
+    labelKey: "nav.workspace",
+    shortKey: "nav.short.workspace",
     /* workspace: a sheet with a folded corner and two text lines */
     icon: (
       <svg {...ICON}>
@@ -75,9 +133,10 @@ const NAV: { to: string; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
-  {
+  vault: {
     to: "/vault",
-    label: "Vault",
+    labelKey: "nav.vault",
+    shortKey: "nav.short.vault",
     /* vault: a hexagonal gem with a keyhole at its heart */
     icon: (
       <svg {...ICON}>
@@ -86,9 +145,9 @@ const NAV: { to: string; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
-  {
+  agents: {
     to: "/agents",
-    label: "Agents",
+    labelKey: "nav.agents",
     /* agents: two small nodes linked to one larger hub */
     icon: (
       <svg {...ICON}>
@@ -99,9 +158,22 @@ const NAV: { to: string; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
-  {
+  people: {
+    to: "/friends",
+    labelKey: "nav.people",
+    /* people: two figures, the nearer one filled at the shoulder */
+    icon: (
+      <svg {...ICON}>
+        <circle cx="9.5" cy="8.6" r="2.9" />
+        <path d="M4.4 19.4c0-2.7 2.3-4.6 5.1-4.6s5.1 1.9 5.1 4.6" />
+        <path d="M15.9 6.3a2.7 2.7 0 0 1 0 5.2" />
+        <path d="M17.2 15.2c1.6.6 2.6 2.1 2.6 4.2" />
+      </svg>
+    ),
+  },
+  settings: {
     to: "/settings",
-    label: "Settings",
+    labelKey: "nav.settings",
     /* settings: two slider rails with an offset knob each */
     icon: (
       <svg {...ICON}>
@@ -111,12 +183,39 @@ const NAV: { to: string; label: string; icon: JSX.Element }[] = [
       </svg>
     ),
   },
-];
+};
+
+/* One navigation model, three presentations. The sidebar and the phone bar are
+   different cuts of the same catalogue, so a destination can never exist in one
+   and be missing from the other:
+
+     sidebar primary    Cockpit, Mission Board, Chronology, Workstation, Vault
+     sidebar secondary  Agents, People, Settings      (below the hairline rule)
+     bottom bar         Board, Chronology, COCKPIT, Workstation, Vault
+     drawer (phones)    Agents, People, Settings
+
+   The phone bar deliberately stops at five: everything beyond the five daily
+   destinations lives in the top-left drawer so the centre tab stays the point
+   of gravity. */
+const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "workspace", "vault"];
+const SIDEBAR_SECONDARY: NavId[] = ["agents", "people", "settings"];
+const BOTTOM_BAR: NavId[] = ["board", "chronology", "cockpit", "workspace", "vault"];
+const DRAWER: NavId[] = ["agents", "people", "settings"];
+
+const ALL_NAV: NavId[] = [...SIDEBAR_PRIMARY, ...SIDEBAR_SECONDARY];
+
+/* /calendar stays a working alias of the chronology page; the topbar title has
+   to resolve both to the one label. */
+const ROUTE_ALIAS: Record<string, string> = { "/calendar": "/chronology" };
 
 /* Below 900px the sidebar collapses into the icon rail. */
 const STACK_QUERY = "(max-width: 900px)";
 /* Below 760px the fixed bottom nav replaces the sidebar entirely. */
 const COMPACT_QUERY = "(max-width: 760px)";
+
+/* Tab order inside the drawer: the first/last real controls, so Tab and
+   Shift+Tab cycle inside the panel instead of walking out into the page. */
+const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(
@@ -187,8 +286,12 @@ function readStoredPreset(): string | null {
 }
 
 export function Shell() {
+  const { t } = useI18n();
   const { user, loading } = useAuth();
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const location = useLocation();
   const railed = useMediaQuery(STACK_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
@@ -199,8 +302,9 @@ export function Shell() {
     const load = () => {
       api<{ agents: Agent[] }>("/api/user/agents")
         .then((res) => {
-          // Revoked (and purged) agents must not show up in the status list.
-          if (!cancelled) setAgents(res.agents.filter((a) => a.active));
+          // Revoked keys stay in the list: the rail names each key's own state
+          // (ACTIVE / REVOKED), so the filtering happens in the render, not here.
+          if (!cancelled) setAgents(res.agents);
         })
         .catch(() => {
           if (!cancelled) setAgents([]);
@@ -208,9 +312,13 @@ export function Shell() {
     };
     load();
     const interval = setInterval(load, AGENTS_REFRESH_MS);
+    // An agents mutation on the Agents page fires this so the rail's per-key
+    // words and the active count update immediately rather than on the next tick.
+    window.addEventListener("crescent:agents-changed", load);
     return () => {
       cancelled = true;
       clearInterval(interval);
+      window.removeEventListener("crescent:agents-changed", load);
     };
   }, [user]);
 
@@ -253,99 +361,238 @@ export function Shell() {
     };
   }, [user]);
 
+  // Mobile: while a text field has focus the on-screen keyboard covers the
+  // fixed .bottom-nav, so flag the body and let CSS stand the nav down. The
+  // flag is on <body> (not the shell subtree) because the focused field can
+  // live in a portal, e.g. a dialog rendered outside the shell.
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      if (isTextEntry(event.target)) document.body.dataset.typing = "1";
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (isTextEntry(event.target)) delete document.body.dataset.typing;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+      delete document.body.dataset.typing;
+    };
+  }, []);
+
+  /* The drawer closes itself on every route change: the tapped row is a link,
+     so leaving the panel open would hide the page it just navigated to. */
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname]);
+
+  /* Widening past 760px hands navigation back to the sidebar, so an open drawer
+     would only be a stranded overlay over the desktop layout. */
+  useEffect(() => {
+    if (!compact) setMenuOpen(false);
+  }, [compact]);
+
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false);
+    // Focus goes back to the control that opened the panel (a11y: the drawer
+    // is a dialog, so dismissing it must not drop focus onto <body>).
+    requestAnimationFrame(() => menuButtonRef.current?.focus());
+  }, []);
+
+  /* While the drawer is open: lock the page behind it, move focus inside, and
+     let ESC dismiss it. Restores the previous body overflow on close so the
+     lock never leaks onto the page. */
+  useEffect(() => {
+    if (!menuOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const node = drawerRef.current;
+    const first = node?.querySelector<HTMLElement>(FOCUSABLE);
+    (first ?? node)?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setMenuOpen(false);
+        requestAnimationFrame(() => menuButtonRef.current?.focus());
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [menuOpen]);
+
+  // Keep Tab inside the drawer while it is modal.
+  const trapFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const node = drawerRef.current;
+    if (!node) return;
+    const items = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE));
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   // The status strip titles itself from the route.
   const route = location.pathname.replace(/\/+$/, "");
-  const pageTitle = useMemo(
-    () => NAV.find((item) => item.to === route)?.label ?? "Project Crescent",
-    [route]
-  );
+  const titleRoute = ROUTE_ALIAS[route] ?? route;
+  const pageTitle = useMemo(() => {
+    const hit = ALL_NAV.map((id) => NAV[id]).find((item) => item.to === titleRoute);
+    // Unrouted / nested paths fall back to the product name, which stays
+    // untranslated (it is a brand).
+    return hit ? t(hit.labelKey) : "Project Crescent";
+  }, [titleRoute, t]);
+
+  /* Only live keys light the topbar LEDs and feed the count chip — the rail
+     below still lists revoked keys so their own state stays visible. */
+  const activeAgents = useMemo(() => agents.filter((a) => a.active), [agents]);
 
   if (loading) {
-    return <div className="boot-screen">Loading Project Crescent…</div>;
+    return <div className="boot-screen">{t("common.loading")}</div>;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
   }
 
-  // Poor man's middle truncation: keep the local prefix, elide the rest, keep
-  // the domain readable — always exactly one line. Clicking is a no-op.
-  const emailAt = user.email.lastIndexOf("@");
-  const emailDomain = emailAt >= 0 ? user.email.slice(emailAt) : "";
-  const emailLocal = emailAt >= 0 ? user.email.slice(0, emailAt) : user.email;
-  const truncatedEmail =
-    emailLocal.length > 12 ? `${emailLocal.slice(0, 1)}…${emailDomain}` : user.email;
+  // Sidebar identity: the display name ("Carson Yeung") plus a two-letter mark.
+  // The email stays the login identifier and rides on the title tooltip.
+  const identityName = displayNameOf(user);
+  const identityInitials = initialsOf(identityName);
 
-  return (    <div className={`dashboard fc-shell${railed ? " fc-shell--rail" : ""}`}>
+  /* One row renderer, shared by the sidebar (twice: primary + secondary) and
+     the drawer, so a destination's label/glyph can never drift between them. */
+  const navRow = (id: NavId, variant: "sidebar" | "drawer") => {
+    const item = NAV[id];
+    const label = t(item.labelKey);
+    return (
+      <NavLink
+        key={id}
+        to={item.to}
+        title={label}
+        aria-label={label}
+        className={({ isActive }) =>
+          `${variant === "drawer" ? "fc-drawer-link" : "fc-nav-link"}${isActive ? " active" : ""}`
+        }
+      >
+        <span className={variant === "drawer" ? "fc-drawer-glyph" : "fc-nav-glyph"} aria-hidden="true">
+          {item.icon}
+        </span>
+        <span className={variant === "drawer" ? "fc-drawer-label" : "fc-nav-label"}>{label}</span>
+      </NavLink>
+    );
+  };
+
+  return (
+    <div className={`dashboard fc-shell${railed ? " fc-shell--rail" : ""}`}>
       <aside className="sidebar fc-sidebar" style={compact ? { display: "none" } : undefined}>
         <div className="fc-brand">
           <span className="fc-brand-text">
             <b>Project Crescent</b>
-            <span>Console</span>
+            <span>{t("nav.console")}</span>
           </span>
         </div>
 
-        <nav className="fc-nav" aria-label="Sections">
-          {NAV.map((item) => (
-            <Fragment key={item.to}>
-              {item.to === "/vault" && <div className="fc-nav-sep" role="presentation" />}
-              <NavLink
-                to={item.to}
-                title={item.label}
-                aria-label={item.label}
-                className={({ isActive }) => `fc-nav-link${isActive ? " active" : ""}`}
-              >
-                <span className="fc-nav-glyph" aria-hidden="true">
-                  {item.icon}
-                </span>
-                <span className="fc-nav-label">{item.label}</span>
-              </NavLink>
-            </Fragment>
-          ))}
+        <nav className="fc-nav" aria-label={t("nav.sections")}>
+          {/* primary: the five daily destinations, Vault last of them */}
+          {SIDEBAR_PRIMARY.map((id) => navRow(id, "sidebar"))}
+          <div className="fc-nav-sep" role="presentation" />
+          {/* secondary: account-scoped destinations, behind the rule */}
+          {SIDEBAR_SECONDARY.map((id) => navRow(id, "sidebar"))}
         </nav>
 
         <div className="fc-agents">
-          <div className="fc-agents-title">Agent status</div>
+          <div className="fc-agents-title">{t("nav.agentStatus")}</div>
           <div className="fc-agents-list">
             {agents.length === 0 && (
               <div className="fc-agent-row">
                 <span className="fc-agent-dot idle" aria-hidden="true" />
-                <span className="fc-agent-name">No agents registered</span>
+                <span className="fc-agent-name">{t("nav.noAgents")}</span>
               </div>
             )}
             {agents.map((agent) => (
-              <div key={agent.id} className="fc-agent-row" title="Active">
-                <span className="fc-agent-dot" aria-hidden="true" />
+              <div
+                key={agent.id}
+                className="fc-agent-row"
+                title={`${agent.name} · ${
+                  agent.active ? t("nav.active") : "REVOKED"
+                } · ${relativeTime(agent.lastSeenAt)}`}
+              >
+                <span
+                  className={`fc-agent-dot${agent.active ? "" : " idle"}`}
+                  aria-hidden="true"
+                />
                 <span className="fc-agent-name">{agent.name}</span>
-                <span className="fc-agent-status">Active</span>
+                <span className="fc-agent-status">
+                  {agent.active ? t("nav.active") : "REVOKED"} ·{" "}
+                  {relativeTime(agent.lastSeenAt)}
+                </span>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="fc-sidebar-footer">
-          <span
-            className="fc-user-email"
-            title={user.email}
-            onClick={(e) => e.preventDefault()}
-          >
-            {truncatedEmail}
+        <div className="fc-sidebar-footer" title={user.email}>
+          <span className="fc-user-chip">
+            <span className="fc-user-avatar" aria-hidden="true">
+              {identityInitials}
+            </span>
+            <span
+              className="fc-user-email fc-user-name"
+              title={user.email}
+              onClick={(e) => e.preventDefault()}
+            >
+              {identityName}
+            </span>
           </span>
         </div>
       </aside>
 
       <header className="fc-topbar">
+        {/* Phones only (CSS-hidden above 760px): the drawer entry point. It sits
+            first in the strip so the thumb reaches it from either edge. */}
+        <button
+          ref={menuButtonRef}
+          type="button"
+          className="fc-menu-btn"
+          aria-label={t("nav.menu")}
+          aria-expanded={menuOpen}
+          aria-controls="fc-nav-drawer"
+          title={t("nav.menu")}
+          onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}
+        >
+          <span className="fc-menu-glyph" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+        </button>
         <span className="fc-topbar-title">{pageTitle}</span>
         <span className="fc-topbar-path">{route}</span>
         <div className="fc-topbar-meta">
           <span className="fc-topbar-leds" aria-hidden="true">
-            {agents.length === 0 ? (
+            {activeAgents.length === 0 ? (
               <span className="fc-led idle" />
             ) : (
-              agents.map((agent) => <span key={agent.id} className="fc-led" />)
+              activeAgents.map((agent) => <span key={agent.id} className="fc-led" />)
             )}
           </span>
           <span className="fc-topbar-count">
-            {agents.length} agent{agents.length === 1 ? "" : "s"}
+            {/* Singular/plural are separate keys: {{count}} interpolation with
+                no ICU keeps every catalogue a flat string table. */}
+            {activeAgents.length === 1
+              ? t("nav.agentCountOne")
+              : t("nav.agentCount", { count: activeAgents.length })}
           </span>
         </div>
       </header>
@@ -359,19 +606,82 @@ export function Shell() {
         <SwUpdateBadge />
       </main>
 
-      <nav className="bottom-nav" aria-label="Sections">
-        {NAV.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            aria-label={item.label}
-            title={item.label}
-            className={({ isActive }) => `bottom-nav-item${isActive ? " active" : ""}`}
-          >
-            <span className="bottom-nav-code" aria-hidden="true">{item.icon}</span>
-          </NavLink>
-        ))}
+      {/* Phones only: five cells, the centre one (Cockpit) raised and filled. */}
+      <nav className="bottom-nav" aria-label={t("nav.sections")}>
+        {BOTTOM_BAR.map((id) => {
+          const item = NAV[id];
+          const label = t(item.labelKey);
+          const core = id === "cockpit";
+          return (
+            <NavLink
+              key={id}
+              to={item.to}
+              aria-label={label}
+              title={label}
+              className={({ isActive }) =>
+                `bottom-nav-item${core ? " bottom-nav-item--core" : ""}${isActive ? " active" : ""}`
+              }
+            >
+              {core ? (
+                <span className="bottom-nav-core" aria-hidden="true">
+                  {item.icon}
+                </span>
+              ) : (
+                <span className="bottom-nav-code" aria-hidden="true">
+                  {item.icon}
+                </span>
+              )}
+              <span className="bottom-nav-lab">{t(item.shortKey ?? item.labelKey)}</span>
+            </NavLink>
+          );
+        })}
       </nav>
+
+      {/* The drawer exists in the DOM at all widths (it transitions, and a
+          display:none toggle cannot animate); CSS only reveals it ≤760px. */}
+      <div
+        className={`fc-scrim${menuOpen ? " is-open" : ""}`}
+        onClick={closeMenu}
+        aria-hidden="true"
+      />
+      <div
+        id="fc-nav-drawer"
+        ref={drawerRef}
+        className={`fc-drawer${menuOpen ? " is-open" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("nav.sections")}
+        aria-hidden={!menuOpen}
+        tabIndex={-1}
+        onKeyDown={trapFocus}
+      >
+        <div className="fc-drawer-head">
+          <span className="fc-drawer-kicker">{t("nav.menu")}</span>
+          <button
+            type="button"
+            className="fc-drawer-close"
+            aria-label={t("nav.closeMenu")}
+            title={t("nav.closeMenu")}
+            onClick={closeMenu}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+
+        <nav className="fc-drawer-nav" aria-label={t("nav.sections")}>
+          {DRAWER.map((id) => navRow(id, "drawer"))}
+        </nav>
+
+        <div className="fc-drawer-user" title={user.email}>
+          <span className="fc-user-avatar" aria-hidden="true">
+            {identityInitials}
+          </span>
+          <span className="fc-drawer-user-text">
+            <span className="fc-drawer-user-name">{identityName}</span>
+            <span className="fc-drawer-user-email">{user.email}</span>
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

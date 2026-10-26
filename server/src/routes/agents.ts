@@ -8,6 +8,7 @@ import { SECTIONS, type Section } from "../db/schema.js";
 import { generateAgentToken, sha256Hex } from "../lib/crypto.js";
 import { requireUserSession } from "../middleware/session.js";
 import { logActivity } from "../lib/activity.js";
+import { notify } from "../lib/notify.js";
 import type { AppEnv } from "../lib/types.js";
 
 const scopeEntrySchema = z.object({
@@ -79,18 +80,41 @@ function fullScopeList(rows: ScopeRow[]): ScopeRow[] {
   );
 }
 
+/**
+ * One-line scope summary ("kanban:rw calendar:r vault:- …"), used as the
+ * activity detail on a scope change and as the body of the agent-key
+ * notification, so both read identically.
+ */
+function scopeSummary(rows: ScopeRow[]): string {
+  const bySection = new Map(rows.map((r) => [r.section, r]));
+  return SECTIONS.map((section) => {
+    const flags = bySection.get(section);
+    const mode = !flags ? "-" : flags.canWrite ? "rw" : flags.canRead ? "r" : "-";
+    return `${section}:${mode}`;
+  }).join(" ");
+}
+
 export const agentAdminRoutes = new Hono<AppEnv>();
 agentAdminRoutes.use("*", requireUserSession);
 
-/** Activity rows for human agent-admin actions (create / revoke / delete / scope_change). */
+/**
+ * Activity rows for human agent-admin actions
+ * (create / activate / revoke / delete / scope_change).
+ */
 function logAgentAction(
   c: Context<AppEnv>,
-  action: "create" | "revoke" | "delete" | "scope_change",
+  action: "create" | "activate" | "revoke" | "delete" | "scope_change",
   detail: string
 ): void {
   const user = c.get("user");
   if (!user) return;
-  logActivity({ actorType: "user", userId: user.id, section: "agents", action, detail });
+  logActivity({
+    actorType: "user",
+    userId: user.id,
+    section: "agents",
+    action,
+    detail,
+  });
 }
 
 agentAdminRoutes.get("/agents", async (c) => {
@@ -122,11 +146,14 @@ agentAdminRoutes.post("/agents", async (c) => {
 
   const token = generateAgentToken();
   const tokenHash = sha256Hex(token);
+  // The session user owns the key: it is what an owner-scoped agent write (the
+  // Comms feed) resolves to. Legacy keys predate this column and stay NULL.
+  const ownerId = c.get("user")?.id ?? null;
 
   try {
     const [agent] = await db
       .insert(agents)
-      .values({ name, tokenHash })
+      .values({ name, tokenHash, ownerId })
       .returning({
         id: agents.id,
         name: agents.name,
@@ -149,6 +176,21 @@ agentAdminRoutes.post("/agents", async (c) => {
     const scopeRows = await db.select().from(scopes).where(eq(scopes.agentId, agent.id));
 
     logAgentAction(c, "create", `agent "${agent.name}"`);
+
+    // Owner-facing Comms row: the token is only ever shown in this response, so
+    // the feed entry is the reminder that a new key now exists for this agent.
+    const owner = c.get("user");
+    if (owner) {
+      await notify({
+        userId: owner.id,
+        kind: "agent_key",
+        title: `New agent key "${agent.name}" created`,
+        body: `Scopes ${scopeSummary(
+          scopeRows.map((s) => ({ section: s.section, canRead: s.canRead, canWrite: s.canWrite }))
+        )}`,
+        link: "/agents",
+      });
+    }
 
     return c.json(
       {
@@ -238,6 +280,65 @@ agentAdminRoutes.delete("/agents/:id", async (c) => {
   return c.json({ agent: publicAgent(updated), revoked: true });
 });
 
+// Inverse of the soft revoke above: `active = true`. The token hash is never
+// rotated, so the agent's existing token starts authenticating again. Idempotent
+// — activating an already-active agent is a no-op that writes no activity row,
+// so a retried/double-clicked request cannot fabricate a transition.
+agentAdminRoutes.post("/agents/:id/activate", async (c) => {
+  const id = c.req.param("id");
+
+  const [existing] = await db
+    .select({
+      id: agents.id,
+      name: agents.name,
+      active: agents.active,
+      createdAt: agents.createdAt,
+      lastSeenAt: agents.lastSeenAt,
+    })
+    .from(agents)
+    .where(eq(agents.id, id));
+  if (!existing) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+  if (existing.active) {
+    return c.json({ agent: publicAgent(existing), activated: false });
+  }
+
+  const [updated] = await db
+    .update(agents)
+    .set({ active: true })
+    .where(eq(agents.id, id))
+    .returning({
+      id: agents.id,
+      name: agents.name,
+      active: agents.active,
+      createdAt: agents.createdAt,
+      lastSeenAt: agents.lastSeenAt,
+    });
+  if (!updated) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+
+  logAgentAction(c, "activate", `agent "${updated.name}"`);
+
+  // Re-activation is the other half of the key lifecycle (revoke -> activate):
+  // the agent's existing token starts authenticating again, which the feed says
+  // out loud. An already-active agent returns earlier and writes nothing, so a
+  // double-click cannot fabricate this row.
+  const owner = c.get("user");
+  if (owner) {
+    await notify({
+      userId: owner.id,
+      kind: "agent_key",
+      title: `Agent key "${updated.name}" re-activated`,
+      body: "The agent's existing token is accepted again.",
+      link: "/agents",
+    });
+  }
+
+  return c.json({ agent: publicAgent(updated), activated: true });
+});
+
 agentAdminRoutes.get("/agents/:id/scopes", async (c) => {
   const id = c.req.param("id");
   const [agent] = await db.select({ id: agents.id }).from(agents).where(eq(agents.id, id));
@@ -291,11 +392,7 @@ agentAdminRoutes.put("/agents/:id/scopes", async (c) => {
     );
   }
 
-  const summary = SECTIONS.map((section) => {
-    const flags = merged.get(section);
-    const mode = !flags ? "-" : flags.canWrite ? "rw" : flags.canRead ? "r" : "-";
-    return `${section}:${mode}`;
-  }).join(" ");
+  const summary = scopeSummary(parsed.data.scopes);
   logAgentAction(c, "scope_change", `agent "${agent.name}" ${summary}`);
 
   return c.json({

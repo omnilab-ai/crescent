@@ -195,6 +195,14 @@
   text-transform: uppercase;
 }
 
+/* the glyph box is 20px, but the inline svg has no intrinsic size: without an
+   explicit width/height it resolves to 0x0 and the nav reads as empty cells */
+.fc-nav-glyph svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
 .fc-nav-link.active .fc-nav-glyph {
   border-color: rgba(14, 165, 233, 0.45);
   background: #e8f6fd;
@@ -316,6 +324,45 @@
   text-align: left;
   cursor: default;
   user-select: none;
+}
+
+/* Identity row: initials mark + display name, one line, never wider than the
+   224px sidebar. The base class middle-truncates emails with direction: rtl,
+   so a name (read left to right) resets it and lets the ellipsis fall right. */
+.fc-user-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.fc-user-avatar {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--frost-hair);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--frost-ink-2);
+  user-select: none;
+}
+
+.fc-user-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  direction: ltr;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--frost-ink);
 }
 
 /* ---------- top status strip ---------- */
@@ -486,6 +533,219 @@
 }
 
 /* ===========================================================================
+   PHONE NAVIGATION DRAWER (≤760px only)
+   ---------------------------------------------------------------------------
+   The bar carries the five daily destinations; everything account-scoped
+   (Agents, People, Settings) lives behind the hamburger in the top strip and
+   slides in from the left. Both the scrim and the panel are always mounted so
+   the transform can animate — below 761px they are `display:none`, and the
+   media query further down flips them on.
+   =========================================================================== */
+
+.fc-menu-btn {
+  display: none;
+}
+
+.fc-menu-glyph {
+  display: grid;
+  gap: 3px;
+  width: 15px;
+}
+
+.fc-menu-glyph > span {
+  display: block;
+  height: 1.6px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.fc-menu-glyph > span:nth-child(2) {
+  width: 11px;
+}
+
+.fc-scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(15, 23, 42, 0.34);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.fc-scrim.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.fc-drawer {
+  display: none;
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  width: min(78vw, 292px);
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 12px calc(14px + env(safe-area-inset-bottom));
+  border-right: 1px solid var(--frost-hair);
+  background: linear-gradient(180deg, #f2f7fb 0%, #fbfdff 100%);
+  box-shadow: 22px 0 46px -26px rgba(15, 23, 42, 0.5);
+  /* off-canvas at rest; the open class slides it to x=0 */
+  transform: translateX(-102%);
+  visibility: hidden;
+  transition: transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1), visibility 220ms;
+  outline: none;
+}
+
+.fc-drawer.is-open {
+  transform: none;
+  visibility: visible;
+}
+
+.fc-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 10px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+}
+
+.fc-drawer-kicker {
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+
+.fc-drawer-close {
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--frost-hair);
+  border-radius: 9px;
+  background: var(--frost-panel-2);
+  color: var(--frost-ink-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fc-drawer-close:hover {
+  background: var(--frost-ice-wash);
+  color: var(--frost-ink);
+}
+
+.fc-drawer-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fc-drawer-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--frost-ink-2);
+}
+
+.fc-drawer-link:hover {
+  background: var(--frost-ice-wash);
+  color: var(--frost-ink);
+}
+
+.fc-drawer-link.active {
+  background: var(--frost-ice-wash-2);
+  color: var(--frost-ice-deep);
+  font-weight: 600;
+}
+
+.fc-drawer-glyph {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--frost-hair);
+  background: var(--frost-panel-2);
+  color: var(--frost-ink-3);
+}
+
+.fc-drawer-glyph svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.fc-drawer-link.active .fc-drawer-glyph {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: #e8f6fd;
+  color: var(--frost-ice-deep);
+}
+
+.fc-drawer-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* the account block is pinned to the panel floor */
+.fc-drawer-user {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 8px 6px;
+  border-top: 1px solid var(--frost-hair-soft);
+  min-width: 0;
+}
+
+.fc-drawer-user-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.fc-drawer-user-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--frost-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-drawer-user-email {
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  color: var(--frost-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-menu-btn:focus-visible,
+.fc-drawer-close:focus-visible,
+.fc-drawer-link:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 2px;
+}
+
+/* ===========================================================================
    STACK — tablet icon rail (761–900px)
    The rail keeps the brand mark, the nav monograms and the agent LEDs; every
    text label is dropped.
@@ -542,6 +802,12 @@
     display: none;
   }
 
+  /* icon-only rail: a slightly larger glyph carries the navigation alone */
+  .fc-nav-glyph svg {
+    width: 21px;
+    height: 21px;
+  }
+
   .fc-agents {
     width: 100%;
     align-items: center;
@@ -584,6 +850,42 @@
 
   .dashboard .fc-topbar {
     left: 0;
+    gap: 8px;
+    padding: 0 14px;
+  }
+
+  /* the drawer's entry point: a 34px target on the left edge of the strip */
+  .fc-menu-btn {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    margin-left: -6px;
+    padding: 0;
+    border: 1px solid var(--frost-hair);
+    border-radius: 10px;
+    background: var(--frost-panel-2);
+    color: var(--frost-ink-2);
+    cursor: pointer;
+  }
+
+  .fc-menu-btn:hover {
+    background: var(--frost-ice-wash);
+    color: var(--frost-ink);
+  }
+
+  /* the route echo is the first thing to give up its room on a 320px strip */
+  .fc-topbar-path {
+    display: none;
+  }
+
+  .fc-scrim {
+    display: block;
+  }
+
+  .fc-drawer {
+    display: flex;
   }
 
   .dashboard .fc-main > .shell > *:not(.fc-page) {
@@ -592,7 +894,12 @@
 
   .dashboard .bottom-nav {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    /* five equal cells — Mission Board, Chronology, Cockpit, Workspace, Vault.
+       auto-flow keeps the cell count derived from the render (a hard-coded
+       repeat() would wrap an extra tab onto a second row and double the bar) */
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     position: fixed;
     left: 0;
     right: 0;
@@ -611,6 +918,9 @@
     justify-items: center;
     align-content: center;
     gap: 2px;
+    /* icon (21px) + 4px + caption (~9px) inside the 56px cell: 12px of padding
+       leaves 44px, so the pair centres without clipping */
+    row-gap: 4px;
     min-height: 56px;
     padding: 6px 2px;
     color: var(--frost-ink-3);
@@ -618,7 +928,14 @@
     font-size: 0.62rem;
   }
 
-  /* two-letter cockpit codes instead of truncating words at 390px */
+  /* the glyph is sized here, not in the shared ICON config: with no width/height
+     the inline svg resolves to 0x0 and the tab reads as an empty cell */
+  .dashboard .bottom-nav-code svg {
+    width: 21px;
+    height: 21px;
+    display: block;
+  }
+
   .dashboard .bottom-nav-code {
     font-family: var(--frost-mono, ui-monospace, monospace);
     font-size: 12.5px;
@@ -627,8 +944,88 @@
     text-transform: uppercase;
   }
 
+  /* the caption under the glyph: 8.5px mono, one line, ellipsised if a cell
+     ever gets narrower than the word */
+  .dashboard .bottom-nav-lab {
+    font-family: var(--frost-mono, ui-monospace, monospace);
+    font-size: 8.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: inherit;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    line-height: 1;
+  }
+
   .dashboard .bottom-nav-item.active {
     color: var(--frost-ice-deep);
     box-shadow: inset 0 2px 0 var(--frost-ice);
+  }
+
+  /* ---- the centre cell: Cockpit ------------------------------------------
+     A filled 44px teal medallion lifted out of the bar. The lift is a plain
+     `margin-top: -10px`, which pulls the pill up by 10px while shrinking the
+     cell's flow: 34px pill + 4px gap + 8.5px caption + 6px bottom pad = 52.5px,
+     still inside the 56px min-height. So the bar keeps its 57px (56 + hairline),
+     the neighbours never shift, and nothing needs a taller nav to hold it. */
+  .dashboard .bottom-nav-item--core {
+    align-content: start;
+    padding-top: 0;
+    position: relative;
+    z-index: 1;
+  }
+
+  .dashboard .bottom-nav-core {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-top: -10px;
+    border-radius: 15px;
+    background: linear-gradient(155deg, #2dd4bf 0%, var(--frost-teal) 52%, #0d9488 100%);
+    color: #ffffff;
+    box-shadow:
+      0 12px 22px -10px rgba(13, 148, 136, 0.8),
+      0 0 0 1px rgba(13, 148, 136, 0.38),
+      0 0 0 6px rgba(20, 184, 166, 0.12);
+  }
+
+  .dashboard .bottom-nav-core svg {
+    width: 22px;
+    height: 22px;
+    display: block;
+  }
+
+  /* heavier ink than the quiet captions, and teal rather than steel */
+  .dashboard .bottom-nav-item--core .bottom-nav-lab {
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: #0f766e;
+  }
+
+  /* the filled medallion already marks the active state: the inset tick the
+     quiet cells use would draw a line straight through the raised button */
+  .dashboard .bottom-nav-item--core.active {
+    box-shadow: none;
+  }
+
+  .dashboard .bottom-nav-item--core.active .bottom-nav-core {
+    box-shadow:
+      0 14px 26px -9px rgba(13, 148, 136, 0.92),
+      0 0 0 1px rgba(13, 148, 136, 0.55),
+      0 0 0 7px rgba(20, 184, 166, 0.18);
+  }
+}
+
+/* narrowest phones (≤360px): five cells across 320px leave ~64px each, so the
+   captions still fit — only the tightening of the mono metrics is kept for the
+   longest short forms (Linimasa, Trình tự, Timeline) */
+@media (max-width: 360px) {
+  .dashboard .bottom-nav-lab {
+    font-size: 7.5px;
+    letter-spacing: 0;
   }
 }

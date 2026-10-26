@@ -33,7 +33,15 @@ function levelFor(count: number, max: number): number {
   return Math.max(1, Math.min(LEVELS, Math.ceil((count / Math.max(1, max)) * LEVELS)));
 }
 
-export function ActivityHeatmap() {
+export type ActivityHeatmapProps = {
+  /** Heading stem, e.g. the cockpit's translated telemetry panel label. The
+   *  component has no i18n hook of its own, so the caller passes the wording it
+   *  already shows in the panel head; standalone mounts fall back to
+   *  "Telemetry" and the row still reads "<stem> · last N days". */
+  label?: string;
+};
+
+export function ActivityHeatmap({ label = "Telemetry" }: ActivityHeatmapProps) {
   const [data, setData] = useState<ActivityData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +91,7 @@ export function ActivityHeatmap() {
   return (
     <section className="cockpit-panel activity-panel" aria-labelledby="activity-title">
       <div className="activity-head">
-        <h2 id="activity-title">Activity · last {days} days</h2>
+        <h2 id="activity-title">{label} · last {days} days</h2>
         <div className="activity-legend" aria-hidden="true">
           <span>less</span>
           {Array.from({ length: LEVELS }, (_, i) => (

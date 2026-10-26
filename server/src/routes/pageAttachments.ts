@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import { randomUUID } from "node:crypto";
-import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
@@ -8,6 +7,7 @@ import { db } from "../db/index.js";
 import { pageAttachments, pages } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { logActivity } from "../lib/activity.js";
+import { LocalDiskStore, type BlobStore } from "../lib/storage.js";
 import type { AppEnv } from "../lib/types.js";
 
 /* --------------------------------------------------------------------------
@@ -23,6 +23,8 @@ import type { AppEnv } from "../lib/types.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 // server/src/routes -> server/data/uploads/page-attachments
 const attachmentsDir = path.resolve(here, "..", "..", "data", "uploads", "page-attachments");
+/** Swap this constructor for an R2/S3 implementation and the routes are done. */
+const storage: BlobStore = new LocalDiskStore(attachmentsDir);
 
 /** 25 MB, checked before anything is written to disk. */
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -71,9 +73,6 @@ const MIME_BY_EXT: Record<string, string> = {
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
-/** Extensions the browser renders in a tab; everything else downloads. */
-const INLINE_EXT = new Set(["pdf", "png", "jpg", "jpeg", "gif", "webp"]);
-
 const uuidSchema = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function extOf(name: string): string {
@@ -108,31 +107,10 @@ function publicAttachment(row: typeof pageAttachments.$inferSelect) {
   };
 }
 
-/** Resolve a row's bytes; null when the row or the file on disk is gone. */
-async function storedPath(row: typeof pageAttachments.$inferSelect): Promise<string | null> {
-  // storageKey is generated server-side, but never trust a stored value as a
-  // path component: a bare filename or nothing at all.
-  if (path.basename(row.storageKey) !== row.storageKey) return null;
-  const file = path.join(attachmentsDir, row.storageKey);
-  try {
-    const stat = await fs.stat(file);
-    if (!stat.isFile()) return null;
-    return file;
-  } catch {
-    return null;
-  }
-}
-
+/** Remove a row's bytes. The store treats missing bytes as a no-op and a key
+    that is not a bare filename as unusable. */
 async function unlinkQuietly(storageKey: string): Promise<void> {
-  if (path.basename(storageKey) !== storageKey) return;
-  try {
-    await fs.rm(path.join(attachmentsDir, storageKey), { force: true });
-  } catch (err) {
-    console.error(
-      "[crescent] attachment cleanup failed:",
-      err instanceof Error ? err.message : err
-    );
-  }
+  await storage.delete(storageKey);
 }
 
 /**
@@ -225,9 +203,7 @@ pageAttachmentRoutes.post("/pages/:pageId/attachments", requireUserSession, asyn
   const mime = file.type?.trim() || MIME_BY_EXT[ext] || "application/octet-stream";
   const storageKey = `${randomUUID()}.${ext}`;
 
-  await fs.mkdir(attachmentsDir, { recursive: true });
-  const target = path.join(attachmentsDir, storageKey);
-  await fs.writeFile(target, Buffer.from(await file.arrayBuffer()));
+  await storage.put(storageKey, new Uint8Array(await file.arrayBuffer()));
 
   let row: typeof pageAttachments.$inferSelect;
   try {
@@ -282,8 +258,8 @@ pageAttachmentRoutes.get("/attachments/:id/file", requireUserSession, async (c) 
   if (!row) {
     return c.json({ error: "not_found", message: "No attachment with that id." }, 404);
   }
-  const file = await storedPath(row);
-  if (!file) {
+  const object = await storage.open(row.storageKey);
+  if (!object) {
     return c.json({ error: "not_found", message: "Attachment file is missing." }, 404);
   }
 
@@ -292,7 +268,11 @@ pageAttachmentRoutes.get("/attachments/:id/file", requireUserSession, async (c) 
   const contentType = base.startsWith("text/") || base === "application/json"
     ? `${base}; charset=utf-8`
     : base;
-  const disposition = `${INLINE_EXT.has(ext) ? "inline" : "attachment"}; filename*=UTF-8''${dispositionFilename(row.filename)}`;
+  /* Preview embedding asks for ?inline=1 (or ?inline=true); everything else
+     stays a download. The filename escaping is identical either way. */
+  const inlineParam = (c.req.query("inline") ?? "").trim().toLowerCase();
+  const wantsInline = inlineParam === "1" || inlineParam === "true";
+  const disposition = `${wantsInline ? "inline" : "attachment"}; filename*=UTF-8''${dispositionFilename(row.filename)}`;
 
   const headers: Record<string, string> = {
     "Content-Type": contentType,
@@ -301,9 +281,8 @@ pageAttachmentRoutes.get("/attachments/:id/file", requireUserSession, async (c) 
     "Cache-Control": "private, max-age=300",
   };
 
-  const stat = await fs.stat(file);
-  headers["Content-Length"] = String(stat.size);
-  return c.body(ReadableStream.from(createReadStream(file)), 200, headers);
+  headers["Content-Length"] = String(object.size);
+  return c.body(ReadableStream.from(object.stream), 200, headers);
 });
 
 /* ------------------------------------------------------------------ delete */

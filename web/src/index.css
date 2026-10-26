@@ -43,10 +43,6 @@
   --ink-muted: #656d76;
   --nous: #0053fd;
   --nous-hover: #218bff;
-  --wall: #f2f1ed;
-  --wall-coarse: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='wallNoise11' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.6' numOctaves='4' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.44 0 0 0 0 0.43 0 0 0 0 0.40 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='1.5' intercept='-0.3'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23wallNoise11)' opacity='0.15'/%3E%3C/svg%3E");
-  --wall-mid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='wallNoise4' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.7' numOctaves='3' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.60 0 0 0 0 0.55 0 0 0 0 0.47 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='2' intercept='-0.75'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='200' height='200' filter='url(%23wallNoise4)' opacity='0.08'/%3E%3C/svg%3E");
-  --wall-fine: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='wallNoise23' x='0' y='0' width='100%25' height='100%25' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='2.1' numOctaves='2' seed='23' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.56 0 0 0 0 0.51 0 0 0 0 0.43 1 0 0 0 0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='1.5' intercept='-0.3'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23wallNoise23)' opacity='0.06'/%3E%3C/svg%3E");
   --trim: #d0d7de;
   --trim-strong: #aeb6bf;
   --glass-bg: rgba(246,248,250,0.78);
@@ -108,6 +104,9 @@
   --frost-radius-sm: 8px;
   --frost-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   --frost-steel: #64748b;
+  /* flat loading canvas — the splash sits on this before React paints the
+     cabin backdrop; matches the app's very light cool white. */
+  --frost-canvas: #fbfbfa;
 
   /* Shell chrome geometry (stage 1 layout). The sidebar is 224px wide on the
      desktop stack, collapses to a 56px icon rail on tablets and gives way to
@@ -224,12 +223,12 @@ html[data-bg="paper"] {
 
 body {
   font-family: inherit;
-  background-color: var(--wall);
-  /* the regolith crater layer is retired — the three noise fields stay */
-  background-image: var(--wall-coarse), var(--wall-mid), var(--wall-fine);
-  background-size: 320px 320px, 200px 200px, 160px 160px;
-  background-repeat: repeat, repeat, repeat;
-  background-position: 26px 18px, 64px 42px, 13px 29px;
+  /* Flat Frost Console canvas. The old regolith / paper noise fields
+     (--wall-coarse / --wall-mid / --wall-fine) are gone: they only showed
+     through the loading screen and the overscroll gap, and read as a rough
+     white paper texture. The real backdrop is painted by .dashboard. */
+  background-color: var(--frost-canvas);
+  background-image: none;
   min-height: 100vh;
   color: var(--text-primary);
   position: relative;
@@ -805,6 +804,14 @@ a {
   place-items: center;
   height: 100%;
   color: var(--muted);
+  /* the splash covers the viewport on a flat frost surface: opaque background
+     and its own stacking context so the body lighting / vignette overlays
+     (body::before / body::after) cannot wash the loading text. */
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
+  background-color: var(--frost-canvas);
+  background-image: none;
 }
 
 /* ---------- app shell ---------- */
@@ -1888,6 +1895,10 @@ a.nav-item {
     grid-template-columns: repeat(5, minmax(78vw, 1fr));
   }
 
+  .shell > .fc-page.kb-page {
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
   .activity-actor {
     max-width: 96px;
     font-size: 0.72rem;
@@ -2115,4 +2126,20 @@ input[type="time"] {
 
 .select {
   cursor: pointer;
+}
+
+@media (max-width: 760px) {
+  input,
+  textarea,
+  select {
+    /* !important beats the page-level sizes (.kb-search input etc.) so mobile
+       Safari/Chrome never zoom in on focus. */
+    font-size: 16px !important;
+  }
+
+  /* The fixed nav would sit under the on-screen keyboard, so it stands down
+     while a text field is focused (Shell sets/clears body[data-typing]). */
+  body[data-typing="1"] .bottom-nav {
+    display: none;
+  }
 }

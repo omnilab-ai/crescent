@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
-import crypto from "node:crypto";
 import { and, asc, eq, gte, inArray, lte, max, sql } from "drizzle-orm";
+import { pgTable, primaryKey, timestamp, uuid } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
   agents,
@@ -12,11 +12,11 @@ import {
   cardLinks,
   boardViews,
   fieldDefs,
+  users,
   userPrefs,
 } from "../db/schema.js";
 import {
   CARD_COLUMNS,
-  FIELD_TYPES,
   REPEAT_RULES,
   type ActivityAction,
   type BoardView,
@@ -27,17 +27,37 @@ import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
 import { deleteLinksFor, inheritLinksOnSpawn } from "./links.js";
-import type { AppEnv } from "../lib/types.js";
+import { personalSpaceId } from "../lib/spaces.js";
+import type { AppEnv, JsonError } from "../lib/types.js";
 
 const createBoardSchema = z.object({
   name: z.string().trim().min(1).max(120),
 });
 
+/** cards.priority is a LEVEL INDEX into the account's prefs.priorities
+ *  (0 = none). The board allows up to 8 levels, so a card may point at 0..7 —
+ *  the old 0..3 bound was the hard-coded four-level ramp. */
+const MAX_PRIORITY_INDEX = 7;
+
+/** Minute offsets are stored relative to a card's own createdAt; one year. */
+const MAX_OFFSET_MINUTES = 525600;
+
+/**
+ * Minutes from the card's own createdAt (NULL = use the absolute dueDate /
+ * remindAt instead, which is what one-off tasks and legacy rows do). Non-
+ * integers and out-of-range values are rejected.
+ *
+ * NOTE: dueOffsetMinutes >= remindOffsetMinutes (reminder before deadline) is
+ * deliberately NOT enforced here — that ordering is a UI concern and the
+ * server stores what it is given.
+ */
+const offsetMinutesSchema = z.number().int().min(0).max(MAX_OFFSET_MINUTES).nullable().optional();
+
 const createCardSchema = z.object({
   title: z.string().trim().min(1).max(300),
   description: z.string().max(10000).nullable().optional(),
   column: z.enum(CARD_COLUMNS).default("inbox"),
-  priority: z.number().int().min(0).max(3).default(0),
+  priority: z.number().int().min(0).max(MAX_PRIORITY_INDEX).default(0),
   assigneeAgentId: z.string().uuid().nullable().optional(),
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
   /** datetime-local reminder, e.g. 2026-10-24T09:30 */
@@ -55,6 +75,8 @@ const createCardSchema = z.object({
   repeatOccurrence: z.number().int().min(-1).max(5).nullable().optional(),
   repeatUntil: z.string().datetime({ offset: true }).nullable().optional(),
   repeatInterval: z.number().int().min(1).max(365).optional(),
+  dueOffsetMinutes: offsetMinutesSchema,
+  remindOffsetMinutes: offsetMinutesSchema,
   position: z.number().finite().optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
@@ -63,7 +85,7 @@ const updateCardSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   description: z.string().max(10000).nullable().optional(),
   column: z.enum(CARD_COLUMNS).optional(),
-  priority: z.number().int().min(0).max(3).optional(),
+  priority: z.number().int().min(0).max(MAX_PRIORITY_INDEX).optional(),
   assigneeAgentId: z.string().uuid().nullable().optional(),
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
   remindAt: z.string().datetime({ offset: true }).nullable().optional(),
@@ -76,6 +98,8 @@ const updateCardSchema = z.object({
   repeatOccurrence: z.number().int().min(-1).max(5).nullable().optional(),
   repeatUntil: z.string().datetime({ offset: true }).nullable().optional(),
   repeatInterval: z.number().int().min(1).max(365).optional(),
+  dueOffsetMinutes: offsetMinutesSchema,
+  remindOffsetMinutes: offsetMinutesSchema,
   position: z.number().finite().optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
@@ -85,31 +109,20 @@ const moveCardSchema = z.object({
   position: z.number().finite().optional(),
 });
 
-// A choice of a select/multi_select field. The id is stable so renaming a
-// label keeps the values attached to it; the server fills one in when missing.
-const fieldOptionSchema = z.object({
-  id: z.string().trim().min(1).max(64).optional(),
-  label: z.string().trim().min(1).max(80),
-});
-
-const createFieldSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  type: z.enum(FIELD_TYPES),
-  options: z.array(fieldOptionSchema).max(100).optional(),
-});
-
-const updateFieldSchema = z.object({
-  name: z.string().trim().min(1).max(80).optional(),
-  options: z.array(fieldOptionSchema).max(100).optional(),
-  position: z.number().finite().optional(),
-});
-
 const createViewSchema = z.object({
   name: z.string().trim().min(1).max(80),
   kind: z.enum(["board", "table"]).optional(),
   viewType: z.enum(["kanban", "table"]).optional(),
 });
 
+/**
+ * One saved-view filter rule, stored as the client sent it. Most attributes
+ * are evaluated by the client against its own attribute list (Status,
+ * Priority, tags, field:<id>, ...). `unread` is the exception: read state is
+ * per user and only the server knows it, so the server evaluates
+ * `{ attr: "unread", op: "is" | "is_not", value: "true" | "false" }` itself
+ * (see viewRulePasses).
+ */
 const viewFilterSchema = z.object({
   attr: z.string().trim().min(1).max(80),
   op: z.enum(["is", "is_not", "before", "after", "contains", "is_empty"]),
@@ -153,6 +166,188 @@ const MAX_TAG_LENGTH = 40;
 type CardRow = typeof cards.$inferSelect;
 
 /**
+ * One row per card per user: the moment that user last opened that card.
+ *
+ * DESIGN NOTE: read state is PER USER, because cards are shared between users
+ * while a view config is per user. A `cards.unread` column would let one
+ * reader marking a card read mark it read for everyone, so this is a side
+ * table instead of a column on cards.
+ *
+ * The table is created by direct SQL (the card_reads DDL run against the
+ * database); db/schema.ts is deliberately not edited, so this local drizzle
+ * declaration exists only to let the list query LEFT JOIN card_reads.
+ */
+const cardReads = pgTable(
+  "card_reads",
+  {
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => cards.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    lastOpenedAt: timestamp("last_opened_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.cardId, t.userId] })]
+);
+
+/**
+ * A card is UNREAD when it changed after the reader last opened it, or when
+ * the reader has no row at all (never opened: a brand-new card the user has
+ * genuinely not seen). Every pre-existing card was backfilled with a
+ * last_opened_at at deploy time, so legacy cards start read and only changes
+ * made after this ships glow.
+ */
+function isUnread(
+  card: Pick<CardRow, "updatedAt">,
+  lastOpenedAt: Date | null | undefined,
+  userId: string | null
+): boolean {
+  // No reader at all (an agent key whose owner was never recorded): there is
+  // no read state to compare against, so nothing glows there, rather than
+  // every card glowing at once.
+  if (!userId) return false;
+  if (!lastOpenedAt) return true;
+  return card.updatedAt.getTime() > lastOpenedAt.getTime();
+}
+
+/** Last-opened stamps for many cards at once: one inArray query, never N+1. */
+async function loadLastOpenedAt(
+  cardIds: string[],
+  userId: string | null
+): Promise<Map<string, Date>> {
+  const stamps = new Map<string, Date>();
+  if (!userId) return stamps;
+  const unique = [...new Set(cardIds)];
+  if (!unique.length) return stamps;
+  const rows = await db
+    .select({ cardId: cardReads.cardId, lastOpenedAt: cardReads.lastOpenedAt })
+    .from(cardReads)
+    .where(and(eq(cardReads.userId, userId), inArray(cardReads.cardId, unique)));
+  for (const row of rows) stamps.set(row.cardId, row.lastOpenedAt);
+  return stamps;
+}
+
+/** The shape of one saved-view filter rule as it sits in board_views.config. */
+type ViewFilterRule = { attr: string; op: string; value?: string | null };
+
+/**
+ * The one filter attribute the server evaluates itself: `unread`, an
+ * is / is-not test against "true" or "false". The wider attribute list lives
+ * in the client (KanbanPage), which still applies every rule it knows.
+ */
+const UNREAD_FILTER_ATTR = "unread";
+
+/** "true"/"1"/"yes" -> true, "false"/"0"/"no" -> false, anything else -> null. */
+function parseBoolRuleValue(value: string | null | undefined): boolean | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (["true", "1", "yes"].includes(normalized)) return true;
+  if (["false", "0", "no"].includes(normalized)) return false;
+  return null;
+}
+
+/**
+ * Server-side evaluation of one saved-view rule against one card. Attributes
+ * the server does not own pass: they belong to the client's attribute list,
+ * and a rule the server cannot interpret must never hide cards on its own.
+ */
+function viewRulePasses(unread: boolean, rule: ViewFilterRule): boolean {
+  if (rule.attr !== UNREAD_FILTER_ATTR) return true;
+  const want = parseBoolRuleValue(rule.value);
+  if (want === null) return true; // incomplete rule: never hide cards
+  const hit = unread === want;
+  if (rule.op === "is") return hit;
+  if (rule.op === "is_not") return !hit;
+  return true; // before / after / contains / is_empty make no sense on a boolean
+}
+
+/** All of a view's rules, combined the way the view asks (default "and"). */
+function viewFiltersPass(
+  unread: boolean,
+  filters: ViewFilterRule[] | undefined,
+  logic: "and" | "or"
+): boolean {
+  if (!filters?.length) return true;
+  return logic === "or"
+    ? filters.some((rule) => viewRulePasses(unread, rule))
+    : filters.every((rule) => viewRulePasses(unread, rule));
+}
+
+/** One parsed API-level filter request, or the error to answer with instead. */
+type ApiFilters = { filters: ViewFilterRule[]; logic: "and" | "or"; error?: null } | { error: JsonError };
+
+/**
+ * The API-level filter: ?filters=[...] plus ?filterLogic=and|or, the same rule
+ * shape a saved view stores, parsed here and evaluated by the same
+ * viewFiltersPass, so an Unread rule means the same thing on both paths.
+ *
+ * It is deliberately STRICTER than a stored view. A saved view is written by
+ * the client, which re-applies every rule the server does not own, so the
+ * server must never hide a card over a rule it cannot read itself. This path
+ * has no client behind it: a caller filtering on an attribute the server does
+ * not evaluate would get a full, unfiltered payload back and believe it had
+ * been filtered. So here anything outside `unread`, the one attribute the
+ * server owns, is a 400 rather than a silently ignored rule.
+ */
+function parseApiFilters(raw: string, rawLogic: string | undefined): ApiFilters {
+  const fail = (error: JsonError): ApiFilters => ({ error });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail({
+      error: "invalid_filters",
+      message:
+        '?filters must be a JSON array of rules, e.g. [{"attr":"unread","op":"is","value":"true"}].',
+    });
+  }
+  if (!Array.isArray(parsed)) {
+    return fail({ error: "invalid_filters", message: "?filters must be a JSON array of rules." });
+  }
+  if (parsed.length > 20) {
+    return fail({ error: "invalid_filters", message: "?filters accepts at most 20 rules." });
+  }
+  const logic = rawLogic ?? "and";
+  if (logic !== "and" && logic !== "or") {
+    return fail({ error: "invalid_filter_logic", message: '?filterLogic must be "and" or "or".' });
+  }
+  const filters: ViewFilterRule[] = [];
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return fail({
+        error: "invalid_filters",
+        message: "Every filter must be an object with attr, op and value.",
+      });
+    }
+    const rule = entry as { attr?: unknown; op?: unknown; value?: unknown };
+    if (typeof rule.attr !== "string" || !rule.attr.trim()) {
+      return fail({ error: "invalid_filters", message: "Every filter needs a non-empty attr." });
+    }
+    if (rule.attr.trim() !== UNREAD_FILTER_ATTR) {
+      return fail({
+        error: "unsupported_filter_attr",
+        message: `Only the "${UNREAD_FILTER_ATTR}" attribute is evaluated server-side. The other attributes belong to the web client, so request the board unfiltered and filter the cards yourself. Got "${String(rule.attr)}".`,
+      });
+    }
+    if (rule.op !== "is" && rule.op !== "is_not") {
+      return fail({
+        error: "unsupported_filter_op",
+        message: `The ${UNREAD_FILTER_ATTR} filter accepts op "is" or "is_not".`,
+      });
+    }
+    if (parseBoolRuleValue(typeof rule.value === "string" ? rule.value : null) === null) {
+      return fail({
+        error: "invalid_filter_value",
+        message: `The ${UNREAD_FILTER_ATTR} filter takes value "true" or "false".`,
+      });
+    }
+    filters.push({ attr: UNREAD_FILTER_ATTR, op: rule.op, value: String(rule.value) });
+  }
+  return { filters, logic };
+}
+
+/**
  * The assignees a reader should see: the multi-assignee list when it is set,
  * otherwise the legacy single-value `assignedTo` ("user" or an agent id), so
  * pre-existing rows keep working without a backfill.
@@ -190,7 +385,8 @@ function publicCard(
   card: CardRow,
   names: Map<string, string>,
   customFields: Record<string, unknown> = {},
-  blocked: boolean = false
+  blocked: boolean = false,
+  unread: boolean
 ) {
   const assignees = effectiveAssignees(card);
   const assigneeNames: Record<string, string> = {};
@@ -222,9 +418,13 @@ function publicCard(
     repeatOccurrence: card.repeatOccurrence,
     repeatUntil: card.repeatUntil,
     repeatInterval: card.repeatInterval,
+    dueOffsetMinutes: card.dueOffsetMinutes,
+    remindOffsetMinutes: card.remindOffsetMinutes,
     position: card.position,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
+    /** Per-user read state (see isUnread): changed since the reader opened it. */
+    unread,
     customFields,
   };
 }
@@ -482,25 +682,53 @@ function advanceRecurrence(
 /**
  * Spawn the next occurrence of a recurring card once it has been marked done.
  * The new card copies the payload and recurrence fields, starts in the initial
- * column and carries the advanced due date. Returns null when the rule is
+ * column and carries the next due date. Returns null when the rule is
  * "none" or when the next date would pass `repeatUntil` (series over).
+ *
+ * Deadlines can be RELATIVE: when the card carries dueOffsetMinutes (minutes
+ * from its own createdAt), the next due date is anchored to the moment the
+ * spawn happens (now — the new card's createdAt) instead of being advanced
+ * from the previous absolute due date. Advancing the old date drifts
+ * permanently: complete a daily report three days late and every later
+ * occurrence is still due in the past. When the offset is null the legacy
+ * advance-the-previous-due-date behaviour is preserved exactly, so one-off
+ * tasks and legacy rows are untouched.
  */
 async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
   if (source.repeat === "none") return null;
-  const previousDue = source.dueDate ?? new Date();
-  const nextDue = advanceRecurrence(
-    previousDue,
-    source.repeat,
-    source.repeatInterval,
-    source.repeatWeekday,
-    source.repeatOccurrence
-  );
+  // The spawn anchor: the new card's createdAt is written as now() in the
+  // insert below, so offsets are measured from this same instant.
+  const spawnAnchor = new Date();
+  const hasDueOffset = source.dueOffsetMinutes !== null;
+  const previousDue = source.dueDate ?? spawnAnchor;
+  const nextDue = hasDueOffset
+    ? new Date(spawnAnchor.getTime() + (source.dueOffsetMinutes as number) * 60_000)
+    : advanceRecurrence(
+        previousDue,
+        source.repeat,
+        source.repeatInterval,
+        source.repeatWeekday,
+        source.repeatOccurrence
+      );
   // `repeatUntil` is a day, and the UI sends it as T00:00:00Z, so the deadline
   // covers the whole UTC day: an occurrence on that same day still runs.
   if (source.repeatUntil) {
     const untilEnd = new Date(source.repeatUntil);
     untilEnd.setUTCHours(23, 59, 59, 999);
     if (nextDue.getTime() > untilEnd.getTime()) return null;
+  }
+  // Reminder of the spawned occurrence. Relative offsets win; otherwise an
+  // absolute remindAt is advanced by the SAME delta as the due date, so the
+  // reminder keeps its distance before the deadline. (This used to be dropped
+  // entirely — the insert had no remindAt key at all — so every recurring card
+  // silently lost its reminder on each respawn. A reminder that quietly
+  // vanishes is a nasty class of bug, hence this comment.)
+  let nextRemindAt: Date | null = null;
+  if (source.remindOffsetMinutes !== null) {
+    nextRemindAt = new Date(spawnAnchor.getTime() + source.remindOffsetMinutes * 60_000);
+  } else if (source.remindAt) {
+    const dueDelta = nextDue.getTime() - previousDue.getTime();
+    nextRemindAt = new Date(source.remindAt.getTime() + dueDelta);
   }
   const position = await nextPosition(source.boardId, INITIAL_COLUMN);
   const [spawned] = await db
@@ -516,6 +744,7 @@ async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
           ? source.assigneeAgentId
           : null,
       dueDate: nextDue,
+      remindAt: nextRemindAt,
       assignedTo: source.assignedTo,
       tags: source.tags,
       assignees: source.assignees,
@@ -526,6 +755,9 @@ async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
       repeatOccurrence: source.repeatOccurrence,
       repeatUntil: source.repeatUntil,
       repeatInterval: source.repeatInterval,
+      // ALWAYS carried forward — without these the feature would be one-shot.
+      dueOffsetMinutes: source.dueOffsetMinutes,
+      remindOffsetMinutes: source.remindOffsetMinutes,
     })
     .returning();
   if (!spawned) return null;
@@ -677,15 +909,6 @@ async function ensureViews(boardId: string): Promise<BoardView[]> {
   return [created];
 }
 
-function normalizeOptions(
-  options: { id?: string; label: string }[] | undefined
-): { id: string; label: string }[] {
-  return (options ?? []).map((opt) => ({
-    id: opt.id ?? crypto.randomUUID(),
-    label: opt.label,
-  }));
-}
-
 /**
  * Kanban routes shared by /api/user/* (session, full access) and
  * /api/agent/* (bearer token + kanban scope). Same data, different guards.
@@ -704,12 +927,26 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     logActivity({ actorType: "user", userId: user.id, section: "kanban", action, detail });
   };
 
+  /**
+   * Whose read state this request is about: the session user on /api/user, or
+   * the human the agent key belongs to on /api/agent. An agent never opens a
+   * card itself, it acts for its owner (agents.owner_id), so "unread" through
+   * an agent token means "unread for that human" and the agent's own updates
+   * keep glowing until the person has looked. A key minted before owner_id
+   * existed has no owner, so it gets no read state and nothing glows for it.
+   */
+  const readerId = (c: Context<AppEnv>): string | null =>
+    c.get("user")?.id ?? c.get("agent")?.ownerId ?? null;
+
   r.get("/boards", guard("read"), async (c) => {
     let boardRows = await db.select().from(boards).orderBy(boards.createdAt);
     if (!boardRows.length) {
       // The kanban is personal: one board, created on demand so the client
       // always has something to show.
-      const [created] = await db.insert(boards).values({ name: "Personal" }).returning();
+      const [created] = await db
+        .insert(boards)
+        .values({ name: "Personal", spaceId: await personalSpaceId(c.get("user")?.id) })
+        .returning();
       logUser(c, "create", `board "${created.name}"`);
       boardRows = [created];
     }
@@ -722,6 +959,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       boards: boardRows.map((b) => ({
         id: b.id,
         name: b.name,
+        spaceId: b.spaceId,
         createdAt: b.createdAt,
         cardCount: counts.get(b.id) ?? 0,
       })),
@@ -736,9 +974,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         400
       );
     }
+    // File the board under the creator's personal space. Agents have no
+    // owning user, so their boards keep space_id NULL.
     const [board] = await db
       .insert(boards)
-      .values({ name: parsed.data.name })
+      .values({ name: parsed.data.name, spaceId: await personalSpaceId(c.get("user")?.id) })
       .returning();
     logUser(c, "create", `board "${board.name}"`);
     return c.json({ board: { ...board, cardCount: 0 } }, 201);
@@ -750,15 +990,75 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (!board) {
       return c.json({ error: "not_found", message: "No board with that id." }, 404);
     }
+    const userId = readerId(c);
+    // Two ways to ask for a narrowed payload, never both at once:
+    //   ?view=<viewId>  a saved view's stored rules, so an Unread-only view
+    //                   survives a reload (the client applies the rules this
+    //                   server does not own)
+    //   ?filters=[...]  the API-level rule list for callers with no saved view
+    //                   and no client, evaluated here and strict about it
+    // With neither, the payload is every card, exactly as before.
+    let filters: ViewFilterRule[] = [];
+    let filterLogic: "and" | "or" = "and";
+    const requestedViewId = c.req.query("view");
+    const rawFilters = c.req.query("filters");
+    if (requestedViewId && rawFilters) {
+      return c.json(
+        {
+          error: "conflicting_filters",
+          message: "Send either ?view=<viewId> or ?filters=<json>, not both.",
+        },
+        400
+      );
+    }
+    if (rawFilters) {
+      const parsed = parseApiFilters(rawFilters, c.req.query("filterLogic"));
+      if (parsed.error) return c.json(parsed.error, 400);
+      filters = parsed.filters;
+      filterLogic = parsed.logic;
+    }
+    if (requestedViewId) {
+      if (!UUID_PATTERN.test(requestedViewId)) {
+        return c.json({ error: "not_found", message: "No view with that id." }, 404);
+      }
+      const [requested] = await db
+        .select()
+        .from(boardViews)
+        .where(eq(boardViews.id, requestedViewId));
+      if (!requested || requested.boardId !== boardId) {
+        return c.json({ error: "not_found", message: "No view with that id." }, 404);
+      }
+      const cfg = requested.config as {
+        filters?: ViewFilterRule[];
+        filterLogic?: "and" | "or";
+      } | null;
+      filters = cfg?.filters ?? [];
+      filterLogic = cfg?.filterLogic === "or" ? "or" : "and";
+    }
+    // ONE query, with the reader's card_reads row LEFT JOINed in: read state
+    // is per user and never fetched per card. A card with no row for this
+    // reader is unread (brand new, never opened); the join key (card_id,
+    // user_id) is the table's primary key, so there is at most one row per card.
     const cardRows = await db
-      .select()
+      .select({ card: cards, lastOpenedAt: cardReads.lastOpenedAt })
       .from(cards)
+      .leftJoin(
+        cardReads,
+        and(
+          eq(cardReads.cardId, cards.id),
+          userId ? eq(cardReads.userId, userId) : sql`false`
+        )
+      )
       .where(eq(cards.boardId, boardId))
       .orderBy(cards.position);
-    const names = await loadAssigneeNamesForCards(cardRows);
-    const blockedIds = await loadBlockedCardIds(cardRows);
-    const customFields = await loadCustomFields(cardRows.map((cd) => cd.id));
-    const linksByCard = await loadCardLinksForCards(cardRows.map((cd) => cd.id));
+    const visible = cardRows
+      .map((row) => ({ ...row, unread: isUnread(row.card, row.lastOpenedAt, userId) }))
+      .filter((row) => viewFiltersPass(row.unread, filters, filterLogic));
+    const visibleCards = visible.map((row) => row.card);
+    const names = await loadAssigneeNamesForCards(visibleCards);
+    const blockedIds = await loadBlockedCardIds(visibleCards);
+    const customFields = await loadCustomFields(visibleCards.map((cd) => cd.id));
+    const linksByCard = await loadCardLinksForCards(visibleCards.map((cd) => cd.id));
     const fieldRows = await db
       .select()
       .from(fieldDefs)
@@ -767,107 +1067,22 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const viewRows = await ensureViews(boardId);
     return c.json({
       board,
-      cards: cardRows.map((cd) => ({
-        ...publicCard(cd, names, customFields.get(cd.id) ?? {}, blockedIds.has(cd.id)),
+      cards: visible.map((row) => ({
+        ...publicCard(
+          row.card,
+          names,
+          customFields.get(row.card.id) ?? {},
+          blockedIds.has(row.card.id),
+          row.unread
+        ),
         // Additive: every card carries its link pills, [] when it has none.
-        links: linksByCard.get(cd.id) ?? [],
+        links: linksByCard.get(row.card.id) ?? [],
       })),
       fields: fieldRows,
       views: viewRows,
     });
   });
 
-  // --- Custom field definitions -------------------------------------------
-
-  r.get("/boards/:boardId/fields", guard("read"), async (c) => {
-    const boardId = c.req.param("boardId");
-    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
-    if (!board) {
-      return c.json({ error: "not_found", message: "No board with that id." }, 404);
-    }
-    const fields = await db
-      .select()
-      .from(fieldDefs)
-      .where(eq(fieldDefs.boardId, boardId))
-      .orderBy(fieldDefs.position, fieldDefs.createdAt);
-    return c.json({ fields });
-  });
-
-  r.post("/boards/:boardId/fields", guard("write"), async (c) => {
-    const boardId = c.req.param("boardId");
-    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
-    if (!board) {
-      return c.json({ error: "not_found", message: "No board with that id." }, 404);
-    }
-
-    const parsed = createFieldSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return c.json(
-        { error: "invalid_body", message: "Invalid field payload.", issues: parsed.error.issues },
-        400
-      );
-    }
-    const body = parsed.data;
-
-    const [row] = await db
-      .select({ top: max(fieldDefs.position) })
-      .from(fieldDefs)
-      .where(eq(fieldDefs.boardId, boardId));
-    const [field] = await db
-      .insert(fieldDefs)
-      .values({
-        boardId,
-        name: body.name,
-        type: body.type,
-        options: normalizeOptions(body.options),
-        position: (row?.top ?? 0) + 1,
-      })
-      .returning();
-    logUser(c, "create", `field "${field.name}"`);
-    return c.json({ field }, 201);
-  });
-
-  r.patch("/fields/:fieldId", guard("write"), async (c) => {
-    const fieldId = c.req.param("fieldId");
-    const [existing] = await db.select().from(fieldDefs).where(eq(fieldDefs.id, fieldId));
-    if (!existing) {
-      return c.json({ error: "not_found", message: "No field with that id." }, 404);
-    }
-
-    const parsed = updateFieldSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return c.json(
-        { error: "invalid_body", message: "Invalid field payload.", issues: parsed.error.issues },
-        400
-      );
-    }
-    const body = parsed.data;
-
-    const patch: Partial<typeof fieldDefs.$inferInsert> = {};
-    if (body.name !== undefined) patch.name = body.name;
-    if (body.options !== undefined) patch.options = normalizeOptions(body.options);
-    if (body.position !== undefined) patch.position = body.position;
-
-    if (!Object.keys(patch).length) {
-      return c.json({ field: existing });
-    }
-    const [field] = await db.update(fieldDefs).set(patch).where(eq(fieldDefs.id, fieldId)).returning();
-    logUser(c, "update", `field "${field.name}"`);
-    return c.json({ field });
-  });
-
-  r.delete("/fields/:fieldId", guard("write"), async (c) => {
-    const fieldId = c.req.param("fieldId");
-    const deleted = await db
-      .delete(fieldDefs)
-      .where(eq(fieldDefs.id, fieldId))
-      .returning({ id: fieldDefs.id, name: fieldDefs.name });
-    if (!deleted.length) {
-      return c.json({ error: "not_found", message: "No field with that id." }, 404);
-    }
-    logUser(c, "delete", `field "${deleted[0].name}"`);
-    return c.json({ deleted: true, id: fieldId });
-  });
 
   // --- Views (tabs) --------------------------------------------------------
 
@@ -1141,6 +1356,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         repeatOccurrence: body.repeatOccurrence ?? null,
         repeatUntil: body.repeatUntil ? new Date(body.repeatUntil) : null,
         repeatInterval: body.repeatInterval ?? 1,
+        dueOffsetMinutes: body.dueOffsetMinutes ?? null,
+        remindOffsetMinutes: body.remindOffsetMinutes ?? null,
         position,
       })
       .returning();
@@ -1149,9 +1366,12 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const names = await loadAssigneeNamesForCards([card]);
     const [blockedCardId] = await loadBlockedCardIds([card]);
     logUser(c, "create", `card "${card.title}"`);
+    // A brand-new card has no card_reads row for anyone yet, so it is unread
+    // for the session user until they open it (isUnread with no stamp).
+    const unread = isUnread(card, null, readerId(c));
     return c.json(
       {
-        card: publicCard(card, names, customFields, Boolean(blockedCardId)),
+        card: publicCard(card, names, customFields, Boolean(blockedCardId), unread),
       },
       201
     );
@@ -1233,6 +1453,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       patch.repeatUntil = body.repeatUntil ? new Date(body.repeatUntil) : null;
     }
     if (body.repeatInterval !== undefined) patch.repeatInterval = body.repeatInterval;
+    if (body.dueOffsetMinutes !== undefined) patch.dueOffsetMinutes = body.dueOffsetMinutes;
+    if (body.remindOffsetMinutes !== undefined) patch.remindOffsetMinutes = body.remindOffsetMinutes;
     if (body.position !== undefined) patch.position = body.position;
 
     // A recurring card marked done spawns its next occurrence. Only a real
@@ -1267,10 +1489,24 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
 
     const names = await loadAssigneeNamesForCards(spawned ? [card, spawned] : [card]);
     const blockedIds = await loadBlockedCardIds(spawned ? [card, spawned] : [card]);
+    const userId = readerId(c);
+    const lastOpened = await loadLastOpenedAt(
+      spawned ? [card.id, spawned.id] : [card.id],
+      userId
+    );
     logUser(c, "update", `card "${card.title}"`);
     return c.json({
-      card: publicCard(card, names, customFields, blockedIds.has(card.id)),
-      spawned: spawned ? publicCard(spawned, names, {}, blockedIds.has(spawned.id)) : null,
+      card: publicCard(
+        card,
+        names,
+        customFields,
+        blockedIds.has(card.id),
+        isUnread(card, lastOpened.get(card.id), userId)
+      ),
+      // The spawned occurrence is brand new, so nobody has opened it yet.
+      spawned: spawned
+        ? publicCard(spawned, names, {}, blockedIds.has(spawned.id), isUnread(spawned, null, userId))
+        : null,
     });
   });
 
@@ -1307,11 +1543,69 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const customFields = await loadCardCustomFields(card.id);
     const names = await loadAssigneeNamesForCards(spawned ? [card, spawned] : [card]);
     const blockedIds = await loadBlockedCardIds(spawned ? [card, spawned] : [card]);
+    const userId = readerId(c);
+    const lastOpened = await loadLastOpenedAt(
+      spawned ? [card.id, spawned.id] : [card.id],
+      userId
+    );
     logUser(c, "move", `card "${card.title}" to ${column}`);
     return c.json({
-      card: publicCard(card, names, customFields, blockedIds.has(card.id)),
-      spawned: spawned ? publicCard(spawned, names, {}, blockedIds.has(spawned.id)) : null,
+      card: publicCard(
+        card,
+        names,
+        customFields,
+        blockedIds.has(card.id),
+        isUnread(card, lastOpened.get(card.id), userId)
+      ),
+      // The spawned occurrence is brand new, so nobody has opened it yet.
+      spawned: spawned
+        ? publicCard(spawned, names, {}, blockedIds.has(spawned.id), isUnread(spawned, null, userId))
+        : null,
     });
+  });
+
+  /**
+   * Mark one card as opened by the session user: the read marker (card_reads)
+   * for this user moves to now(), so the card stops reading as unread until it
+   * changes again. Idempotent by construction (the row is keyed by
+   * (card_id, user_id) and the write is an upsert of last_opened_at), and only
+   * the caller's own row is touched: read state is per user. A missing card is
+   * a 404, the same as the neighbouring card routes. Mounted on the agent API
+   * too, where it answers 403 instead of writing (see below).
+   */
+  r.post("/cards/:cardId/read", guard("write"), async (c) => {
+    // Read state belongs to a person, so an agent token never stamps it. An
+    // agent reads the board as its owner, and a cron marking cards read on
+    // that owner's behalf would clear the very markers this exists to show.
+    if (auth === "agent") {
+      return c.json(
+        {
+          error: "read_state_is_per_user",
+          message: "Only a signed-in user can mark a card read; read state belongs to the account owner.",
+        },
+        403
+      );
+    }
+    const cardId = c.req.param("cardId");
+    if (!UUID_PATTERN.test(cardId)) {
+      return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    const [existing] = await db.select({ id: cards.id }).from(cards).where(eq(cards.id, cardId));
+    if (!existing) {
+      return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    }
+    const userId = readerId(c);
+    // The session user is set by requireUserSession, which guard() already
+    // ran; the null check only keeps a stamp from ever writing without one.
+    if (userId) {
+      await db.execute(sql`
+        insert into card_reads (card_id, user_id, last_opened_at)
+        values (${cardId}::uuid, ${userId}::uuid, now())
+        on conflict (card_id, user_id) do update set last_opened_at = excluded.last_opened_at
+      `);
+    }
+    // A read is not an activity-worthy write, so no logUser row here.
+    return c.body(null, 204);
   });
 
   r.delete("/cards/:cardId", guard("write"), async (c) => {
