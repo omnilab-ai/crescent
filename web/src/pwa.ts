@@ -25,6 +25,10 @@
  *      the waiting worker is activated (and the reload happens off-screen).
  *   2. IDLE 10 MIN — no keydown / pointerdown / wheel / input for 10 minutes
  *      means the user is reading or away, not actively working; apply then.
+ *   3. BOOT / FOREGROUND — the moment the app is opened (or returns to the
+ *      foreground) an update check runs, and a worker already waiting is applied
+ *      immediately: a reload at open time cannot interrupt anyone. This is what
+ *      stops a device from opening onto yesterday's bundle.
  *
  * Both triggers defer the reload if the tab becomes visible/active again before
  * the new worker finishes activating, and neither may fire while an input,
@@ -263,11 +267,34 @@ async function register(): Promise<void> {
     const checkForUpdate = () => {
       registration.update().catch(() => undefined);
     };
-    window.setInterval(checkForUpdate, 60 * 60 * 1000);
+
+    /* Boot / foreground: check, then take a worker that is already waiting.
+       Passing deferIfUnsafe=false means the tab reloads as soon as the new
+       worker activates — safe here because the app has only just been opened
+       or brought forward. */
+    const bootApply = () => {
+      registration
+        .update()
+        .catch(() => undefined)
+        .then(() => {
+          const next = registration.waiting;
+          if (!next || !navigator.serviceWorker.controller) return;
+          if (applyInFlight || appliedWorker === next) return;
+          beginApply(next, false);
+        });
+    };
+
+    window.setInterval(checkForUpdate, 15 * 60 * 1000);
+    window.addEventListener("focus", checkForUpdate);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") checkForUpdate();
-      else onDocumentHidden();
+      if (document.visibilityState === "visible") {
+        checkForUpdate();
+        bootApply();
+      } else {
+        onDocumentHidden();
+      }
     });
+    bootApply();
   } catch (err) {
     console.warn("[crescent] service worker registration failed", err);
   }

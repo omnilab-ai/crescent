@@ -7,9 +7,11 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      // "prompt": a new worker waits until the user accepts in a tab. Do NOT use
-      // "autoUpdate" here — it forces skipWaiting + clientsClaim and its register
-      // helper reloads every open tab on activation (multi-tab violation).
+      // "prompt" + injectRegister:null keeps the plugin's register helper out of
+      // the build (it reloads EVERY open tab on activation). The worker itself is
+      // configured to skipWaiting + clientsClaim below, so a new build installs
+      // and takes over at once; src/pwa.ts then decides when a tab reloads
+      // (boot / foreground / idle / hidden — never mid-edit).
       registerType: "prompt",
       // Registration is owned by src/pwa.ts so that only the tab that accepts an
       // update reloads; the plugin must not inject its own register script.
@@ -37,6 +39,13 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // Auto-update on open: the new worker activates without a prompt and
+        // claims open clients, so the next load/navigation runs the new bundle.
+        // The single-bundle build keeps an old tab safe (no chunk 404s) until
+        // src/pwa.ts reloads it at boot, on foreground, or when idle.
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
         navigateFallback: "index.html",
         runtimeCaching: [
