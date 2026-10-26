@@ -15,6 +15,7 @@ import { CardPeek } from "../components/CardPeek";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
 import { useAuth } from "../hooks/useAuth";
+import { FieldManager, type CardField } from "../components/FieldManager";
 import {
   CARD_COLUMNS,
   type Agent,
@@ -2648,6 +2649,7 @@ type BoardResponse = {
   board: { id: string; name: string; createdAt?: string };
   cards: WorkingCard[];
   views?: BoardView[];
+  fields?: CardField[];
 };
 
 /* --- account-scoped board state ------------------------------------------
@@ -2715,6 +2717,8 @@ export function KanbanPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [boardModalOpen, setBoardModalOpen] = useState(false);
+  const [fields, setFields] = useState<CardField[]>([]);
+  const [fieldModalOpen, setFieldModalOpen] = useState(false);
   const [newBoardName, setNewBoardName] = useState("");
   /* CardPeek ("Mission dock") fully replaces the old create/edit card modal */
   const [peekId, setPeekId] = useState<string | null>(null);
@@ -2786,6 +2790,7 @@ export function KanbanPage() {
        match the board on screen before it judges — or focuses — a card id. */
     setCardsBoardId(id);
     setViews(res.views ?? []);
+    setFields(res.fields ?? []);
     setActiveViewId((prev) => {
       if (prev && res.views?.some((v) => v.id === prev)) return prev;
       // Account-scoped first: the same login lands on the same view anywhere.
@@ -2838,6 +2843,10 @@ export function KanbanPage() {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    setFieldModalOpen(false);
+  }, [boardId]);
 
   useEffect(() => {
     if (!boardId) return;
@@ -4039,7 +4048,18 @@ export function KanbanPage() {
           </div>
 
           <div className="kb-tools">
-            <div className="kb-mutators">
+                        <div className="kb-mutators">
+              <button
+                type="button"
+                className="kb-tbtn"
+                onClick={() => setFieldModalOpen(true)}
+                aria-label="Fields"
+                title="Board fields"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M4 6h16M7 12h10M10 18h4" />
+                </svg>
+              </button>
               <button
                 type="button"
                 className={`kb-tbtn${popover === "filter" ? " kb-open" : ""}${
@@ -5257,6 +5277,22 @@ export function KanbanPage() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+      {canShowBoard && fieldModalOpen && (
+        <Modal
+          title={`Fields · ${boardName || "board"}`}
+          onClose={() => setFieldModalOpen(false)}
+          wide
+        >
+          <FieldManager
+            boardId={boardId as string}
+            fields={fields}
+            onChanged={async (next) => {
+              setFields(next);
+              if (boardId) await loadBoard(boardId);
+            }}
+          />
         </Modal>
       )}
 

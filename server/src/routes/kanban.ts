@@ -17,6 +17,7 @@ import {
 } from "../db/schema.js";
 import {
   CARD_COLUMNS,
+  FIELD_TYPES,
   REPEAT_RULES,
   type ActivityAction,
   type BoardView,
@@ -108,6 +109,35 @@ const moveCardSchema = z.object({
   column: z.enum(CARD_COLUMNS),
   position: z.number().finite().optional(),
 });
+
+
+// A choice of a select/multi_select field. The id is stable so renaming a
+// label keeps the values attached to it; the server fills one in when missing.
+const fieldOptionSchema = z.object({
+  id: z.string().trim().min(1).max(64).optional(),
+  label: z.string().trim().min(1).max(80),
+});
+
+const createFieldSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  type: z.enum(FIELD_TYPES),
+  options: z.array(fieldOptionSchema).max(100).optional(),
+});
+
+const updateFieldSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  options: z.array(fieldOptionSchema).max(100).optional(),
+  position: z.number().finite().optional(),
+});
+
+function normalizeOptions(
+  options: { id?: string; label: string }[] | undefined
+): { id: string; label: string }[] {
+  return (options ?? []).map((opt) => ({
+    id: opt.id ?? crypto.randomUUID(),
+    label: opt.label,
+  }));
+}
 
 const createViewSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -1083,6 +1113,99 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     });
   });
 
+
+
+  // --- Custom field definitions -------------------------------------------
+
+  r.get("/boards/:boardId/fields", guard("read"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) {
+      return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    }
+    const fields = await db
+      .select()
+      .from(fieldDefs)
+      .where(eq(fieldDefs.boardId, boardId))
+      .orderBy(fieldDefs.position, fieldDefs.createdAt);
+    return c.json({ fields });
+  });
+
+  r.post("/boards/:boardId/fields", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) {
+      return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    }
+
+    const parsed = createFieldSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        { error: "invalid_body", message: "Invalid field payload.", issues: parsed.error.issues },
+        400
+      );
+    }
+    const body = parsed.data;
+
+    const [row] = await db
+      .select({ top: max(fieldDefs.position) })
+      .from(fieldDefs)
+      .where(eq(fieldDefs.boardId, boardId));
+    const [field] = await db
+      .insert(fieldDefs)
+      .values({
+        boardId,
+        name: body.name,
+        type: body.type,
+        options: normalizeOptions(body.options),
+        position: (row?.top ?? 0) + 1,
+      })
+      .returning();
+    logUser(c, "create", `field "${field.name}"`);
+    return c.json({ field }, 201);
+  });
+
+  r.patch("/fields/:fieldId", guard("write"), async (c) => {
+    const fieldId = c.req.param("fieldId");
+    const [existing] = await db.select().from(fieldDefs).where(eq(fieldDefs.id, fieldId));
+    if (!existing) {
+      return c.json({ error: "not_found", message: "No field with that id." }, 404);
+    }
+
+    const parsed = updateFieldSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        { error: "invalid_body", message: "Invalid field payload.", issues: parsed.error.issues },
+        400
+      );
+    }
+    const body = parsed.data;
+
+    const patchRow: Partial<typeof fieldDefs.$inferInsert> = {};
+    if (body.name !== undefined) patchRow.name = body.name;
+    if (body.options !== undefined) patchRow.options = normalizeOptions(body.options);
+    if (body.position !== undefined) patchRow.position = body.position;
+
+    if (!Object.keys(patchRow).length) {
+      return c.json({ field: existing });
+    }
+    const [field] = await db.update(fieldDefs).set(patchRow).where(eq(fieldDefs.id, fieldId)).returning();
+    logUser(c, "update", `field "${field.name}"`);
+    return c.json({ field });
+  });
+
+  r.delete("/fields/:fieldId", guard("write"), async (c) => {
+    const fieldId = c.req.param("fieldId");
+    const deleted = await db
+      .delete(fieldDefs)
+      .where(eq(fieldDefs.id, fieldId))
+      .returning({ id: fieldDefs.id, name: fieldDefs.name });
+    if (!deleted.length) {
+      return c.json({ error: "not_found", message: "No field with that id." }, 404);
+    }
+    logUser(c, "delete", `field "${deleted[0].name}"`);
+    return c.json({ deleted: true, id: fieldId });
+  });
 
   // --- Views (tabs) --------------------------------------------------------
 

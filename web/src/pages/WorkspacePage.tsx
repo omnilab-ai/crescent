@@ -153,7 +153,23 @@ input.wk-title:focus { outline: none; border-color: var(--frost-ice-deep); backg
 .wk-file-btn:hover { color: var(--frost-ink); border-color: var(--frost-ice-deep); }
 .wk-file-btn.danger:hover { color: var(--frost-rose); border-color: var(--frost-rose); }
 
-.wk-edit-row { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0; border-radius: 6px; }
+.wk-edit-row { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0; border-radius: 6px; position: relative; }
+.wk-edit-row.is-dragging { opacity: 0.45; }
+/* slash menu: type "/" at the start of a text block to open it */
+.wk-slash {
+  position: absolute; top: calc(100% + 2px); left: 26px; z-index: 40;
+  min-width: 224px; max-height: 260px; overflow-y: auto; padding: 4px;
+  background: #fff; border: 1px solid var(--frost-hair); border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(14, 165, 233, 0.10), 0 2px 8px rgba(14, 27, 40, 0.08);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.wk-slash button {
+  text-align: left; padding: 7px 9px; border: 0; background: none; border-radius: 6px;
+  cursor: pointer; font: inherit; font-size: 12.5px; color: var(--frost-ink);
+}
+.wk-slash button:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.wk-slash-empty { padding: 7px 9px; color: var(--frost-steel); font-size: 12.5px; }
+.wk-handle { cursor: grab; user-select: none; }
 .wk-edit-row:hover { background: var(--frost-panel-flat); }
 .wk-gutter { display: flex; flex-direction: column; gap: 2px; flex: none; opacity: 0; transition: opacity 120ms ease; padding-top: 3px; }
 .wk-edit-row:hover .wk-gutter, .wk-edit-row:focus-within .wk-gutter { opacity: 1; }
@@ -246,6 +262,10 @@ const INSERT_TYPES: BlockType[] = [
 ];
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Index of the block row currently being HTML5-dragged across the page, shared
+ *  between rows because dataTransfer.getData() is not readable during dragover. */
+let dragFrom = -1;
 
 function uid(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -1138,6 +1158,8 @@ export function WorkspacePage() {
                       }
                       onRemoveFile={(att) => void removeAttachment(att)}
                       onPreview={openPreview}
+                      onMergeBack={() => removeBlock(index)}
+                      onReorderTo={(from, to) => moveBlock(from, to - from)}
                     />
                   ))}
 
@@ -1337,6 +1359,8 @@ function EditBlock({
   onUpload,
   onRemoveFile,
   onPreview,
+  onMergeBack,
+  onReorderTo,
 }: {
   block: PageBlock;
   index: number;
@@ -1350,8 +1374,13 @@ function EditBlock({
   onUpload: (picked: File[]) => void;
   onRemoveFile: (att: PageAttachment) => void;
   onPreview: (att: PageAttachment, opener: HTMLElement | null) => void;
+  onMergeBack: () => void;
+  onReorderTo: (from: number, to: number) => void;
 }) {
+  const dragArmedRef = useRef(false);
+  const [dragging, setDragging] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [slash, setSlash] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const textValue = "text" in block ? block.text : block.type === "shortcut" ? block.label : "";
@@ -1362,8 +1391,41 @@ function EditBlock({
   };
 
   return (
-    <div className="wk-edit-row">
+    <div
+      className={`wk-edit-row${dragging ? " is-dragging" : ""}`}
+      draggable={true}
+      onDragStart={(e) => {
+        if (!dragArmedRef.current) { e.preventDefault(); return; }
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(index));
+        dragFrom = index;
+        setDragging(true);
+      }}
+      onDragOver={(e) => {
+        if (dragFrom >= 0) { e.preventDefault(); setDragOver(true); }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (dragFrom >= 0 && dragFrom !== index) onReorderTo(dragFrom, index);
+      }}
+      onDragEnd={() => {
+        dragArmedRef.current = false;
+        setDragging(false);
+        setDragOver(false);
+      }}
+      onDragLeave={() => setDragOver(false)}
+    >
       <span className="wk-gutter">
+        <button
+          type="button"
+          className="wk-gbtn wk-handle"
+          aria-label="Drag block"
+          title="Drag to reorder"
+          onMouseDown={() => { dragArmedRef.current = true; }}
+          onMouseUp={() => { dragArmedRef.current = false; }}
+        >
+          ⠿
+        </button>
         <button
           type="button"
           className="wk-gbtn"
@@ -1499,13 +1561,62 @@ function EditBlock({
           placeholder={
             block.type === "heading" ? "Heading" : block.type === "bullet" ? "Bullet" : "Write something…"
           }
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            setSlash(next.match(/^\/([^/ ]*)$/) ? next.slice(1) : null);
+          }}
+          onKeyDown={(e) => {
+            if (slash !== null) {
+              const q = slash.toLowerCase();
+              const filtered = INSERT_TYPES.filter((t) => TYPE_LABEL[t].toLowerCase().includes(q));
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (filtered.length) { onConvert(filtered[0]); }
+                setSlash(null);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setSlash(null);
+                return;
+              }
+            }
+            /* Backspace on an empty text block deletes it and drops the caret
+               into the block above, the way the old editor merged blocks. */
+            if (e.key === "Backspace" && (e.currentTarget as HTMLTextAreaElement).value === "" && index > 0) {
+              e.preventDefault();
+              onMergeBack();
+            }
+          }}
           onInput={(e) => {
             const el = e.currentTarget;
             el.style.height = "auto";
             el.style.height = `${el.scrollHeight}px`;
           }}
         />
+      )}
+
+      {slash !== null && (
+        <div className="wk-slash" role="listbox" aria-label="Insert block">
+          {INSERT_TYPES.filter((t) => TYPE_LABEL[t].toLowerCase().includes(slash.toLowerCase()))
+            .slice(0, 8)
+            .map((t) => (
+              <button
+                key={t}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onConvert(t);
+                  setSlash(null);
+                }}
+              >
+                {TYPE_LABEL[t]}
+              </button>
+            ))}
+          {INSERT_TYPES.filter((t) => TYPE_LABEL[t].toLowerCase().includes(slash.toLowerCase()))
+            .length === 0 && <span className="wk-slash-empty">No block matches</span>}
+        </div>
       )}
 
       <select
