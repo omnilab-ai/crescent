@@ -145,10 +145,16 @@ export interface SettingsMessages {
   aboutBody: string;
   languageTitle: string;
   languageHint: string;
+  timezoneTitle: string;
+  timezoneHint: string;
+  timezoneFollow: string;
+  timezoneDetected: string;
+  timezoneError: string;
   saved: string;
   /** Panel eyebrows (9px mono uppercase) — keep these SHORT: 1-2 words. */
   kickerProfile: string;
   kickerLocale: string;
+  kickerTimezone: string;
   kickerSession: string;
   kickerBuild: string;
   /** Name-preview fallback when the account has no display name yet. */
@@ -287,9 +293,15 @@ export const EN: Messages = {
       "Project Crescent Phase 1 — backend + shell. More settings in later phases.",
     languageTitle: "Language",
     languageHint: "Applies to this account everywhere you sign in.",
+    timezoneTitle: "Default timezone",
+    timezoneHint: "Events and reminders open in this zone. Clear it to follow whatever device you are on.",
+    timezoneFollow: "Follow this browser",
+    timezoneDetected: "This browser is {{zone}}",
+    timezoneError: "Could not save your timezone.",
     saved: "Saved",
     kickerProfile: "profile",
     kickerLocale: "locale",
+    kickerTimezone: "timezone",
     kickerSession: "session",
     kickerBuild: "build",
     emailFallback: "your email",

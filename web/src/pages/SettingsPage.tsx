@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { CabinBackground } from "../components/CabinBackground";
+import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
 import { useAuth } from "../hooks/useAuth";
 import { LOCALE_LABELS, isLocale, useI18n } from "../i18n";
 import { composeDisplayName } from "../lib/user";
@@ -45,6 +46,49 @@ const SETTINGS_CSS = `
   backdrop-filter: blur(14px) saturate(118%);
   -webkit-backdrop-filter: blur(14px) saturate(118%);
   overflow: hidden;
+}
+
+/* ---------- INSTRUMENT STACK ----------
+   Chosen direction: each panel is a numbered instrument bay. A 3px ice rail runs
+   down the panel's left edge, the header carries a mono bay number, and the
+   header ground is tinted so the bay reads as a slot rather than a card. */
+.st-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+/* A bay's body fills the panel, so two panels sharing a row bottom-align */
+.st-panel-body {
+  flex: 1 1 auto;
+  align-content: start;
+}
+.st-panel-body-flush {
+  padding: 0;
+  gap: 0;
+}
+.st-panel::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: linear-gradient(180deg, var(--frost-ice), rgba(14, 165, 233, 0.05));
+  pointer-events: none;
+}
+.st-bay {
+  font-family: var(--st-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  color: var(--frost-ice-deep, #0369a1);
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(14, 165, 233, 0.34);
+  border-radius: 5px;
+  padding: 3px 6px;
+  flex: 0 0 auto;
+  align-self: center;
 }
 .st-panel-header {
   display: flex;
@@ -100,7 +144,9 @@ const SETTINGS_CSS = `
   display: grid;
   grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
   gap: 16px;
-  align-items: start;
+  /* stretch, not start: a short panel beside a tall one must share the row's
+     bottom edge instead of leaving a ragged step */
+  align-items: stretch;
 }
 
 /* Name form: mono kickers over 44px fields; 16px text on phones so iOS
@@ -236,6 +282,98 @@ html[dir="rtl"] .st-lang-select::after {
   line-height: 1.6;
 }
 
+/* ---------- timezone bay ---------- */
+.st-tz {
+  display: grid;
+  gap: 8px;
+}
+/* SelectSheet's trigger is the mission board's dropdown; only its height is
+   lifted to sit flush with the 44px text fields beside it. */
+.st-tz .ss-trigger {
+  min-height: 44px;
+}
+.st-tz-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.st-tz-offset {
+  font-family: var(--st-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--st-ink-3);
+  border: 1px solid var(--st-line);
+  border-radius: 4px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+/* ---------- controls: the mission board's button language ----------
+   Mono 10px/600, .1em tracking, uppercase, transparent ground, hairline that
+   only strengthens on hover. No gradient and no filled block on app pages. */
+.st-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--frost-ice-deep, #0369a1);
+  font-family: var(--st-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+.st-btn:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: rgba(14, 165, 233, 0.08);
+}
+.st-btn:focus-visible {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.75);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.18);
+}
+.st-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.st-btn-ghost {
+  color: var(--st-ink-3);
+}
+/* Primary action: same shape, a firmer hairline. No filled block, so it stays
+   in the board's language while still reading as the page's main move. */
+.st-btn-primary {
+  border-color: rgba(14, 165, 233, 0.42);
+}
+.st-btn-primary:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.62);
+}
+.st-btn-ghost:hover:not(:disabled) {
+  color: var(--st-ink);
+  border-color: rgba(15, 23, 42, 0.22);
+  background: rgba(15, 23, 42, 0.04);
+}
+.st-btn-danger {
+  color: #b91c1c;
+  border-color: rgba(185, 28, 28, 0.28);
+}
+.st-btn-danger:hover:not(:disabled) {
+  border-color: rgba(185, 28, 28, 0.55);
+  background: rgba(185, 28, 28, 0.07);
+}
+
 @media (max-width: 900px) {
   .st-duo {
     grid-template-columns: minmax(0, 1fr);
@@ -250,6 +388,11 @@ html[dir="rtl"] .st-lang-select::after {
   }
   .st-lang-select select {
     font-size: 16px;
+  }
+  /* 44px floor for every control once the pointer is a thumb */
+  .st-btn {
+    min-height: 44px;
+    padding: 0 14px;
   }
 }
 
@@ -288,11 +431,39 @@ html[dir="rtl"] .st-lang-select::after {
 }
 .st-page .settings-bg-preview {
   width: calc(100% - 32px);
-  max-width: 420px;
+  max-width: 100%;
+  height: 180px;
+  aspect-ratio: auto;
   margin: 12px 16px 0;
   border-radius: 12px;
   border: 1px solid var(--st-line);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+/* Upload / reset keep their handlers but adopt the board's metrics so the
+   page does not carry two button languages. */
+.st-page .settings-bg-actions .btn {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--st-line);
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--frost-ice-deep, #0369a1);
+  font-family: var(--st-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+.st-page .settings-bg-actions .btn:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: rgba(14, 165, 233, 0.08);
+}
+/* Presets read as one column: the label takes the full line so the swatch row
+   and the upload control below it start flush left, instead of zig-zagging. */
+.st-page .st-panel-body > div > span[style] {
+  flex: 1 0 100%;
 }
 .st-page .settings-bg-actions {
   display: flex;
@@ -313,6 +484,65 @@ html[dir="rtl"] .st-lang-select::after {
 
 type NameDraft = { firstName: string; middleName: string; lastName: string };
 
+/* ---------------------------------------------------------------------------
+   Default timezone.
+
+   The account override lives in users.timezone and is written through
+   PATCH /api/user/profile; null (an empty selection) means "follow the
+   browser", which is the behaviour the account had before the setting
+   existed. Zone ids come from the platform's own IANA vocabulary via
+   Intl.supportedValuesOf, each labelled with the offset it is running NOW,
+   because a stored id alone does not tell the user what time it is there.
+   ------------------------------------------------------------------------- */
+function zoneOffset(zone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      timeZoneName: "shortOffset",
+    }).formatToParts(new Date());
+    const raw = parts.find((part) => part.type === "timeZoneName")?.value ?? "";
+    const match = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(raw);
+    if (!match) return "UTC+00:00";
+    const hours = match[2].padStart(2, "0");
+    const minutes = (match[3] ?? "00").padStart(2, "0");
+    return `UTC${match[1]}${hours}:${minutes}`;
+  } catch {
+    return "UTC+00:00";
+  }
+}
+
+function timeZoneIds(): string[] {
+  const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
+  if (typeof intl.supportedValuesOf === "function") {
+    try {
+      const zones = intl.supportedValuesOf("timeZone");
+      if (Array.isArray(zones) && zones.length > 0) return zones;
+    } catch {
+      /* older engine: fall through to the short list */
+    }
+  }
+  return [
+    "UTC",
+    "Asia/Hong_Kong",
+    "Asia/Singapore",
+    "Asia/Tokyo",
+    "Asia/Shanghai",
+    "Europe/London",
+    "Europe/Paris",
+    "America/New_York",
+    "America/Los_Angeles",
+    "Australia/Sydney",
+  ];
+}
+
+function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
 export function SettingsPage() {
   const { t, locale, setLocale } = useI18n();
   const { user, logout, updateProfile } = useAuth();
@@ -328,8 +558,11 @@ export function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [nameError, setNameError] = useState("");
   const [langSaved, setLangSaved] = useState(false);
+  const [tzSaved, setTzSaved] = useState(false);
+  const [tzError, setTzError] = useState("");
   const savedTimer = useRef<number | null>(null);
   const langTimer = useRef<number | null>(null);
+  const tzTimer = useRef<number | null>(null);
 
   // Keep the form in step with the session user (mount, and after a save the
   // hook hands back the canonical payload, so trimmed values snap into place).
@@ -345,9 +578,32 @@ export function SettingsPage() {
     () => () => {
       if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
       if (langTimer.current !== null) window.clearTimeout(langTimer.current);
+      if (tzTimer.current !== null) window.clearTimeout(tzTimer.current);
     },
     []
   );
+
+  // The zone vocabulary is the platform's own IANA list, labelled with the
+  // offset each zone is running right now. Built once, not per keystroke.
+  const tzOptions = useMemo<SelectSheetOption[]>(
+    () => timeZoneIds().map((id) => ({ id, label: `${id}  ${zoneOffset(id)}` })),
+    []
+  );
+  const tzStored = user?.timezone ?? "";
+  const tzEffective = tzStored || browserTimeZone();
+
+  const pickTimezone = async (zone: string) => {
+    if (zone === tzStored) return;
+    setTzError("");
+    try {
+      await updateProfile({ timezone: zone });
+      setTzSaved(true);
+      if (tzTimer.current !== null) window.clearTimeout(tzTimer.current);
+      tzTimer.current = window.setTimeout(() => setTzSaved(false), 1800);
+    } catch {
+      setTzError(t("settings.timezoneError"));
+    }
+  };
 
   const stored: NameDraft = {
     firstName: user?.firstName ?? "",
@@ -419,6 +675,7 @@ export function SettingsPage() {
           <section className="fc-panel st-panel">
             <header className="st-panel-header">
               <div className="st-panel-title">
+                <span className="st-bay">01</span>
                 <h2>{t("settings.nameTitle")}</h2>
                 <span className="st-panel-kicker">{t("settings.kickerProfile")}</span>
               </div>
@@ -466,7 +723,7 @@ export function SettingsPage() {
               {nameError && <p className="st-name-error">{nameError}</p>}
               <div className="st-panel-actions">
                 <button
-                  className="btn btn-primary"
+                  className="st-btn st-btn-primary"
                   disabled={saving || !dirty}
                   onClick={() => void saveName()}
                 >
@@ -479,6 +736,7 @@ export function SettingsPage() {
           <section className="fc-panel st-panel">
             <header className="st-panel-header">
               <div className="st-panel-title">
+                <span className="st-bay">02</span>
                 <h2>{t("settings.languageTitle")}</h2>
                 <span className="st-panel-kicker">{t("settings.kickerLocale")}</span>
               </div>
@@ -512,6 +770,42 @@ export function SettingsPage() {
         <section className="fc-panel st-panel">
           <header className="st-panel-header">
             <div className="st-panel-title">
+              <span className="st-bay">03</span>
+              <h2>{t("settings.timezoneTitle")}</h2>
+              <span className="st-panel-kicker">{t("settings.kickerTimezone")}</span>
+            </div>
+            {tzSaved && <span className="st-saved-kicker">{t("settings.saved")}</span>}
+          </header>
+          <div className="st-panel-body">
+            <div className="st-tz">
+              <SelectSheet
+                mode="single"
+                options={tzOptions}
+                value={tzStored}
+                onChange={(zone) => void pickTimezone(zone)}
+                placeholder={t("settings.timezoneFollow")}
+                clearable
+                aria-label={t("settings.timezoneTitle")}
+              />
+              <div className="st-tz-meta">
+                <span className="st-lang-hint">
+                  {tzStored
+                    ? t("settings.timezoneHint")
+                    : t("settings.timezoneDetected", { zone: browserTimeZone() })}
+                </span>
+                <span className="st-tz-offset">
+                  {zoneOffset(tzEffective)}
+                </span>
+              </div>
+              {tzError && <p className="st-name-error">{tzError}</p>}
+            </div>
+          </div>
+        </section>
+
+        <section className="fc-panel st-panel">
+          <header className="st-panel-header">
+            <div className="st-panel-title">
+              <span className="st-bay">04</span>
               <h2>{t("settings.accountTitle")}</h2>
               <span className="st-panel-kicker">{t("settings.kickerSession")}</span>
             </div>
@@ -523,7 +817,7 @@ export function SettingsPage() {
             </p>
             <div className="st-panel-actions">
               <button
-                className="btn btn-danger"
+                className="st-btn st-btn-danger"
                 disabled={busy}
                 onClick={async () => {
                   setBusy(true);
@@ -537,11 +831,12 @@ export function SettingsPage() {
           </div>
         </section>
 
-        <CabinBackground />
+        <CabinBackground bay="05" />
 
         <section className="fc-panel st-panel">
           <header className="st-panel-header">
             <div className="st-panel-title">
+              <span className="st-bay">06</span>
               <h2>{t("settings.aboutTitle")}</h2>
               <span className="st-panel-kicker">{t("settings.kickerBuild")}</span>
             </div>

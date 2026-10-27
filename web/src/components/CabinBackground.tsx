@@ -93,7 +93,7 @@ function applyBackground(url: string | null) {
   }
 }
 
-export function CabinBackground() {
+export function CabinBackground({ bay = "05" }: { bay?: string }) {
   const [url, setUrl] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -186,8 +186,15 @@ export function CabinBackground() {
   const src = url ? `${url}?v=${version}` : null;
 
   return (
-    <div className="settings-section">
-      <h2>Cabin background</h2>
+    <section className="fc-panel st-panel">
+      <header className="st-panel-header">
+        <div className="st-panel-title">
+          <span className="st-bay">{bay}</span>
+          <h2>Cabin background</h2>
+          <span className="st-panel-kicker">wallpaper</span>
+        </div>
+      </header>
+      <div className="st-panel-body st-panel-body-flush">
       <p className="muted">
         Pick a wallpaper preset below, or upload your own image (PNG, JPEG or WebP, up to
         6 MB) to replace it.
@@ -306,6 +313,7 @@ export function CabinBackground() {
       </div>
       {error && <p className="error-text">{error}</p>}
       {notice && <p className="settings-bg-note">{notice}</p>}
-    </div>
+      </div>
+    </section>
   );
 }

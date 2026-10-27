@@ -84,6 +84,8 @@ export type User = {
   lastName: string | null;
   /** Server-derived label: "First Middle Last", falling back to the email. */
   displayName: string;
+  /** Account-default IANA timezone; null = follow the browser. */
+  timezone?: string | null;
   createdAt: string;
 };
 
@@ -92,6 +94,9 @@ export type ProfileUpdate = {
   firstName?: string;
   middleName?: string;
   lastName?: string;
+  /** "" clears the account timezone, putting the account back on the browser tz. */
+  timezone?: string;
+  locale?: string;
 };
 
 export type ScopeFlags = { section: Section; canRead: boolean; canWrite: boolean };
