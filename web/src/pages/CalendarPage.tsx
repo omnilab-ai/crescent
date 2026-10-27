@@ -1303,8 +1303,11 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 }
 
 /* ---------- phones ---------- */
+/* crescent-ui-fix: chrono-nav-clearance — .vt-page reserves the fixed bottom nav at <=760px,
+   .fc-page did not, so the day-agenda footer sat under the nav (measured 56px covered at
+   390x844). Same reserve here so chronology content scrolls clear of the bar. */
 @media (max-width: 760px) {
-  .fc-page { padding: 16px 12px; gap: 16px; }
+  .fc-page { padding: 16px 12px calc(74px + env(safe-area-inset-bottom)); gap: 16px; }
   .fc-head { gap: 10px; }
   .fc-head-main { width: 100%; align-items: center; gap: 10px; }
   .fc-stepper { margin-left: auto; padding-bottom: 0; gap: 8px; }
