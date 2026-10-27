@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { api } from "../api/client";
 import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
+import { Modal } from "../components/Modal";
 import type { VaultItem } from "../types";
 
 /* ---------------------------------------------------------------------------
@@ -468,6 +469,275 @@ const VAULT_CSS = `
   }
   .vt-tag { min-height: 44px; }
 }
+
+/* -------------------------------------------------------------- board buttons
+   Add / Save / Cancel speak the mission board's button language: mono, small
+   caps, hairline pill, ice on hover. Only the one primary action in view is
+   filled. */
+.vt-bbtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.62);
+  color: var(--frost-ink-2);
+  font-family: var(--frost-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.vt-bbtn:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.4);
+  color: var(--frost-ice-deep);
+  background: #eaf6fd;
+}
+.vt-bbtn:disabled { opacity: 0.45; cursor: default; }
+.vt-bbtn:focus-visible { outline: 2px solid #0ea5e9; outline-offset: 2px; }
+.vt-bbtn.is-primary {
+  border-color: rgba(2, 132, 199, 0.55);
+  background: linear-gradient(180deg, #38bdf8 0%, #0ea5e9 100%);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(2, 132, 199, 0.28);
+}
+.vt-bbtn.is-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #22d3ee 0%, #0284c7 100%);
+  color: #ffffff;
+}
+.vt-addbtn { margin-left: auto; flex: none; }
+
+.vt-alert {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(244, 63, 94, 0.28);
+  border-radius: 10px;
+  background: rgba(255, 241, 242, 0.82);
+  color: #9f1239;
+  font-size: 12px;
+}
+
+/* ----------------------------------------------------------------- tag filter
+   The filter is a dial, not a chip strip: a hairline trigger opening a frost
+   panel with one row per tag — tap the row to filter, tap the swatch to colour
+   that tag. Trigger metrics mirror the board's SelectSheet. */
+.vt-tagrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vt-tfd { position: relative; }
+.vt-tfd-trigger {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 11px;
+  background: linear-gradient(180deg, #ffffff 0%, #f7fafd 100%);
+  border: 1px solid #d7e1ec;
+  border-radius: 10px;
+  color: #0e1b28;
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.05);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.vt-tfd-trigger:hover { border-color: rgba(14, 165, 233, 0.45); }
+.vt-tfd-trigger.is-open,
+.vt-tfd-trigger:focus-visible {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.75);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 3px rgba(14, 165, 233, 0.18);
+}
+.vt-tfd-value {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--frost-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+.vt-tfd-trigger svg { color: rgba(15, 23, 42, 0.45); }
+
+.vt-tfd-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 268px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(10px) saturate(118%);
+  border: 1px solid #d7e1ec;
+  border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+.vt-tfd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 6px;
+}
+.vt-tfd-k {
+  font-family: var(--frost-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+.vt-tfd-clear {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 2px 4px;
+  color: var(--frost-ice-deep);
+  font-family: var(--frost-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.vt-tfd-list { display: flex; flex-direction: column; gap: 2px; }
+.vt-tfd-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  transition: background 0.14s ease;
+}
+.vt-tfd-row:hover { background: rgba(14, 165, 233, 0.07); }
+.vt-tfd-row.is-on { background: rgba(14, 165, 233, 0.11); }
+.vt-tfd-pick {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px;
+  border: none;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--frost-ink);
+}
+.vt-tfd-pick:focus-visible { outline: 2px solid #0ea5e9; outline-offset: -2px; border-radius: 8px; }
+.vt-tfd-box {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.28);
+  border-radius: 4px;
+  background: #ffffff;
+  position: relative;
+}
+.vt-tfd-row.is-on .vt-tfd-box {
+  border-color: #0ea5e9;
+  background: #0ea5e9;
+}
+.vt-tfd-row.is-on .vt-tfd-box::after {
+  content: "";
+  position: absolute;
+  inset: 3px 2px 5px 2px;
+  border-left: 1.6px solid #ffffff;
+  border-bottom: 1.6px solid #ffffff;
+  transform: rotate(-45deg);
+}
+.vt-tfd-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: rgba(14, 165, 233, 0.22);
+}
+.vt-tfd-dot.has-colour { background: var(--vt-tagc); }
+.vt-tfd-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-tfd-swatch {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  overflow: hidden;
+  cursor: pointer;
+}
+.vt-tfd-swatch input[type="color"] {
+  position: absolute;
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.vt-tfd-swatch input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.vt-tfd-swatch input[type="color"]::-webkit-color-swatch { border: none; }
+.vt-tfd-swatch input[type="color"]::-moz-color-swatch { border: none; }
+.vt-tfd-swatch:focus-within {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------- kinds */
+.vt-kindrow { display: flex; flex-direction: column; gap: 6px; }
+.vt-kindgrid { display: flex; flex-wrap: wrap; gap: 6px; }
+.vt-kindchip {
+  appearance: none;
+  padding: 5px 10px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--frost-ink-2);
+  font-family: var(--frost-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.vt-kindchip:hover { border-color: rgba(14, 165, 233, 0.4); color: var(--frost-ice-deep); }
+.vt-kindchip.is-on {
+  border-color: rgba(2, 132, 199, 0.55);
+  background: rgba(14, 165, 233, 0.12);
+  color: var(--frost-ice-deep);
+}
+.vt-kindchip:focus-visible { outline: 2px solid #0ea5e9; outline-offset: 2px; }
+.vt-chip-kind .v { color: var(--frost-ice-deep); }
+
+/* Mobile last, so these floors beat the base rules above (source order, not
+   specificity, decides ties). */
+@media (max-width: 760px) {
+  .vt-bbtn { min-height: 44px; padding: 10px 14px; font-size: 10px; }
+  .vt-addbtn { width: 100%; justify-content: center; }
+  .vt-tfd-trigger { min-height: 44px; width: 100%; }
+  .vt-tfd-value { max-width: none; flex: 1 1 auto; font-size: 12px; }
+  .vt-tfd-panel { width: min(300px, calc(100vw - 32px)); max-height: 60vh; }
+  .vt-tfd-pick { min-height: 44px; }
+  .vt-tfd-swatch { width: 32px; height: 32px; }
+  .vt-tfd-swatch input[type="color"] { inset: -8px; }
+  .vt-kindchip { min-height: 44px; padding: 10px 14px; font-size: 10px; }
+  .vt-tagrow { align-items: stretch; }
+  .vt-tagrow .vt-fhint { align-self: center; }
+}
 `;
 
 const PASS_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
@@ -489,6 +759,55 @@ function shortDate(iso: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** Credential flavours. Mirrors VAULT_KINDS in server/src/routes/vault.ts. */
+type VaultKind =
+  | "password"
+  | "api_key"
+  | "ssh_key"
+  | "database"
+  | "wifi"
+  | "note"
+  | "identity"
+  | "software_license"
+  | "credit_card";
+
+/**
+ * One row per kind. `idLabel` / `credLabel` rename the two generic fields so an
+ * API key does not ask for a "username" and a Wi-Fi entry asks for an SSID.
+ * `creds: false` drops the secret strip entirely (a secure note has no secret).
+ */
+const KINDS: {
+  id: VaultKind;
+  label: string;
+  idLabel: string;
+  credLabel: string;
+  creds: boolean;
+}[] = [
+  { id: "password", label: "Password", idLabel: "Username", credLabel: "Password", creds: true },
+  { id: "api_key", label: "API key", idLabel: "Key label", credLabel: "Secret key", creds: true },
+  { id: "ssh_key", label: "SSH key", idLabel: "User @ host", credLabel: "Private key", creds: true },
+  { id: "database", label: "Database", idLabel: "DB user", credLabel: "DB password", creds: true },
+  { id: "wifi", label: "Wi-Fi", idLabel: "SSID", credLabel: "Passphrase", creds: true },
+  { id: "identity", label: "Identity", idLabel: "Full name", credLabel: "Document no.", creds: true },
+  {
+    id: "software_license",
+    label: "Licence",
+    idLabel: "Registered to",
+    credLabel: "Licence key",
+    creds: true,
+  },
+  { id: "credit_card", label: "Card", idLabel: "Cardholder", credLabel: "Card number", creds: true },
+  { id: "note", label: "Secure note", idLabel: "Label", credLabel: "", creds: false },
+];
+
+const KIND_BY_ID = new Map(KINDS.map((k) => [k.id, k]));
+
+/** Unknown or missing kinds (every row written before kinds existed) read as a
+ *  password, which is exactly what they are. */
+function kindOf(item: { kind?: string }): (typeof KINDS)[number] {
+  return (item.kind && KIND_BY_ID.get(item.kind as VaultKind)) || KINDS[0];
+}
+
 type Draft = {
   title: string;
   url: string;
@@ -496,9 +815,18 @@ type Draft = {
   password: string;
   notes: string;
   tags: string[];
+  kind: VaultKind;
 };
 
-const EMPTY_DRAFT: Draft = { title: "", url: "", username: "", password: "", notes: "", tags: [] };
+const EMPTY_DRAFT: Draft = {
+  title: "",
+  url: "",
+  username: "",
+  password: "",
+  notes: "",
+  tags: [],
+  kind: "password",
+};
 
 /* ---------------------------------------------------------------- tag colours
    Vault tags share prefs.tagColors with the kanban board (tag name -> colour),
@@ -555,6 +883,123 @@ function toInputHex(value: string): string {
   }
   if (/^#[0-9a-f]{8}$/i.test(value)) return value.slice(0, 7);
   return value;
+}
+
+/* ------------------------------------------------------------- tag filter dial
+   The tag filter is a dropdown, not a strip of chips: one trigger, one panel.
+   Each row toggles that tag in the filter, and the swatch beside it opens the
+   OS colour picker for that tag, so a colour is set here rather than on the
+   card face.
+   ------------------------------------------------------------------------- */
+function TagFilterMenu({
+  tags,
+  active,
+  onToggle,
+  onClear,
+  colourOf,
+  inputValueOf,
+  onColour,
+}: {
+  tags: string[];
+  active: string[];
+  onToggle: (tag: string) => void;
+  onClear: () => void;
+  colourOf: (tag: string) => string | null;
+  inputValueOf: (tag: string) => string;
+  onColour: (tag: string, colour: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const summary =
+    active.length === 0 ? "Any tag" : active.length === 1 ? active[0] : `${active.length} tags`;
+
+  return (
+    <div className="vt-tfd" ref={boxRef}>
+      <button
+        type="button"
+        className={`vt-tfd-trigger${open ? " is-open" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="true"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="vt-tfd-value">{summary}</span>
+        <svg width="9" height="6" viewBox="0 0 10 6" aria-hidden="true">
+          <path
+            d="M1 1l4 4 4-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
+
+      {open && (
+        <div className="vt-tfd-panel" role="group" aria-label="Filter and colour tags">
+          <div className="vt-tfd-head">
+            <span className="vt-tfd-k">Tags</span>
+            {active.length > 0 && (
+              <button type="button" className="vt-tfd-clear" onClick={onClear}>
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="vt-tfd-list">
+            {tags.map((tag) => {
+              const on = active.includes(tag);
+              const colour = colourOf(tag);
+              return (
+                <div key={tag} className={`vt-tfd-row${on ? " is-on" : ""}`}>
+                  <button
+                    type="button"
+                    className="vt-tfd-pick"
+                    aria-pressed={on}
+                    onClick={() => onToggle(tag)}
+                  >
+                    <span className="vt-tfd-box" aria-hidden="true" />
+                    <span
+                      className={`vt-tfd-dot${colour ? " has-colour" : ""}`}
+                      style={
+                        colour
+                          ? ({ ["--vt-tagc" as string]: colour } as CSSProperties)
+                          : undefined
+                      }
+                    />
+                    <span className="vt-tfd-label">{tag}</span>
+                  </button>
+                  <label className="vt-tfd-swatch" title={`Colour for ${tag}`}>
+                    <input
+                      type="color"
+                      aria-label={`Colour for ${tag}`}
+                      value={inputValueOf(tag)}
+                      onChange={(e) => onColour(tag, e.target.value)}
+                    />
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function VaultPage() {
@@ -786,7 +1231,11 @@ export function VaultPage() {
     if (!draftValid || saving) return;
     setSaving(true);
     try {
-      const body: Record<string, unknown> = { title: draft.title.trim(), tags: draft.tags };
+      const body: Record<string, unknown> = {
+        title: draft.title.trim(),
+        tags: draft.tags,
+        kind: draft.kind,
+      };
       if (draft.username) body.username = draft.username;
       if (draft.url) body.url = draft.url;
       if (draft.notes) body.notes = draft.notes;
@@ -814,6 +1263,7 @@ export function VaultPage() {
       password: "",
       notes: item.notes ?? "",
       tags: item.tags,
+      kind: kindOf(item).id,
     });
     // leave any revealed password visible while editing metadata
   }
@@ -825,6 +1275,7 @@ export function VaultPage() {
       const body: Record<string, unknown> = {
         title: editDraft.title.trim(),
         tags: editDraft.tags,
+        kind: editDraft.kind,
       };
       if (editDraft.username) body.username = editDraft.username;
       if (editDraft.url) body.url = editDraft.url;
@@ -909,29 +1360,27 @@ export function VaultPage() {
             Sealed credentials
           </span>
         </h1>
-        <span className="vt-count">
-          {filtersActive
-            ? `${filteredItems.length} / ${items.length} sealed`
-            : `${items.length} sealed`}
-        </span>
+        <button
+          type="button"
+          className="vt-bbtn is-primary vt-addbtn"
+          onClick={() => {
+            setDraft(EMPTY_DRAFT);
+            setSheetOpen(true);
+          }}
+        >
+          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          Add credential
+        </button>
       </div>
 
       <div className="fc-body">
-        <div className="vt-toolbar">
-          <button
-            type="button"
-            className="vt-add"
-            onClick={() => {
-              setDraft(EMPTY_DRAFT);
-              setSheetOpen((open) => !open);
-            }}
-          >
-            Add credential
-          </button>
-          {error && (
-            <span style={{ color: "var(--frost-rose)", fontSize: 12 }}>{error}</span>
-          )}
-        </div>
+        {error && (
+          <div className="vt-alert" role="alert">
+            {error}
+          </div>
+        )}
 
         {!loading && items.length > 0 && (
           <div className="vt-filters">
@@ -951,43 +1400,52 @@ export function VaultPage() {
               )}
             </div>
             {filterTags.length > 0 && (
-              <div className="vt-frow" role="group" aria-label="Filter by tag">
-                <span className="vt-flabel">Tags</span>
-                {filterTags.map((tag) => {
-                  const on = activeTags.includes(tag);
-                  return (
-                    <button
-                      key={tag}
-                      type="button"
-                      className={`vt-fchip${on ? " is-on" : ""}`}
-                      aria-pressed={on}
-                      title={on ? `Remove tag filter: ${tag}` : `Filter by tag: ${tag}`}
-                      onClick={() =>
-                        setActiveTags((prev) =>
-                          on ? prev.filter((t) => t !== tag) : [...prev, tag],
-                        )
-                      }
-                    >
-                      {tag}
-                    </button>
-                  );
-                })}
-                {activeTags.length > 1 && (
-                  <span className="vt-fhint">matches all</span>
-                )}
+              <div className="vt-tagrow">
+                <span className="vt-flabel">Filter</span>
+                <TagFilterMenu
+                  tags={filterTags}
+                  active={activeTags}
+                  onToggle={(tag) =>
+                    setActiveTags((prev) =>
+                      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+                    )
+                  }
+                  onClear={() => setActiveTags([])}
+                  colourOf={tagColour}
+                  inputValueOf={tagColourInputValue}
+                  onColour={saveTagColor}
+                />
+                {activeTags.length > 1 && <span className="vt-fhint">matches all</span>}
               </div>
             )}
           </div>
         )}
 
         {sheetOpen && (
-          <div className="fc-panel vt-sheet">
-            <div className="vt-sheet-title">Seal a new credential</div>
+          <Modal title="Seal a new credential" onClose={() => setSheetOpen(false)} wide>
+            <div className="vt-sheet">
+              <div className="vt-kindrow">
+                <span className="vt-label">Kind</span>
+                <div className="vt-kindgrid" role="group" aria-label="Credential kind">
+                  {KINDS.map((k) => (
+                    <button
+                      key={k.id}
+                      type="button"
+                      className={`vt-kindchip${draft.kind === k.id ? " is-on" : ""}`}
+                      aria-pressed={draft.kind === k.id}
+                      onClick={() => setDraft({ ...draft, kind: k.id })}
+                    >
+                      {k.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             <div className="vt-grid2">
               <div className="vt-field">
                 <label htmlFor="vt-new-title">Title</label>
                 <input
                   id="vt-new-title"
+                  autoFocus
                   value={draft.title}
                   onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                   placeholder="Mail server, side project..."
@@ -1003,7 +1461,7 @@ export function VaultPage() {
                 />
               </div>
               <div className="vt-field">
-                <label htmlFor="vt-new-user">Username</label>
+                <label htmlFor="vt-new-user">{kindOf(draft).idLabel}</label>
                 <input
                   id="vt-new-user"
                   value={draft.username}
@@ -1011,8 +1469,9 @@ export function VaultPage() {
                   autoComplete="off"
                 />
               </div>
+              {kindOf(draft).creds && (
               <div className="vt-field">
-                <label htmlFor="vt-new-pw">Password</label>
+                <label htmlFor="vt-new-pw">{kindOf(draft).credLabel}</label>
                 <div className="vt-pwrow">
                   <input
                     id="vt-new-pw"
@@ -1030,6 +1489,7 @@ export function VaultPage() {
                   </button>
                 </div>
               </div>
+              )}
               <div className="vt-field vt-span2">
                 <label htmlFor="vt-new-notes">Notes</label>
                 <textarea
@@ -1056,19 +1516,20 @@ export function VaultPage() {
               </div>
             </div>
             <div className="vt-actions">
-              <button type="button" className="btn btn-ghost" onClick={() => setSheetOpen(false)}>
+              <button type="button" className="vt-bbtn" onClick={() => setSheetOpen(false)}>
                 Cancel
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="vt-bbtn is-primary"
                 disabled={!draftValid || saving}
                 onClick={createItem}
               >
                 Save
               </button>
             </div>
-          </div>
+            </div>
+          </Modal>
         )}
 
         {loading ? (
@@ -1106,6 +1567,22 @@ export function VaultPage() {
                       <div className="vt-shade" />
                     </div>
                     <div className="vt-edit">
+                      <div className="vt-kindrow">
+                        <span className="vt-label">Kind</span>
+                        <div className="vt-kindgrid" role="group" aria-label="Credential kind">
+                          {KINDS.map((k) => (
+                            <button
+                              key={k.id}
+                              type="button"
+                              className={`vt-kindchip${editDraft.kind === k.id ? " is-on" : ""}`}
+                              aria-pressed={editDraft.kind === k.id}
+                              onClick={() => setEditDraft({ ...editDraft, kind: k.id })}
+                            >
+                              {k.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <div className="vt-grid2">
                         <div className="vt-field">
                           <label htmlFor={`vt-e-title-${item.id}`}>Title</label>
@@ -1124,7 +1601,7 @@ export function VaultPage() {
                           />
                         </div>
                         <div className="vt-field">
-                          <label htmlFor={`vt-e-user-${item.id}`}>Username</label>
+                          <label htmlFor={`vt-e-user-${item.id}`}>{kindOf(editDraft).idLabel}</label>
                           <input
                             id={`vt-e-user-${item.id}`}
                             value={editDraft.username}
@@ -1132,8 +1609,9 @@ export function VaultPage() {
                             autoComplete="off"
                           />
                         </div>
+                        {kindOf(editDraft).creds && (
                         <div className="vt-field">
-                          <label htmlFor={`vt-e-pw-${item.id}`}>Password</label>
+                          <label htmlFor={`vt-e-pw-${item.id}`}>{kindOf(editDraft).credLabel}</label>
                           <div className="vt-pwrow">
                             <input
                               id={`vt-e-pw-${item.id}`}
@@ -1156,6 +1634,7 @@ export function VaultPage() {
                             </button>
                           </div>
                         </div>
+                        )}
                         <div className="vt-field vt-span2">
                           <label htmlFor={`vt-e-notes-${item.id}`}>Notes</label>
                           <textarea
@@ -1184,7 +1663,7 @@ export function VaultPage() {
                       <div className="vt-actions">
                         <button
                           type="button"
-                          className="btn btn-ghost"
+                          className="vt-bbtn"
                           onClick={() => {
                             setEditingId(null);
                             setEditDraft(EMPTY_DRAFT);
@@ -1194,7 +1673,7 @@ export function VaultPage() {
                         </button>
                         <button
                           type="button"
-                          className="btn btn-primary"
+                          className="vt-bbtn is-primary"
                           disabled={saving}
                           onClick={saveEdit}
                         >
@@ -1223,9 +1702,9 @@ export function VaultPage() {
                         <span className="k">USER</span>
                         <span className="v">{item.username || "\u2014"}</span>
                       </span>
-                      <span className="vt-chip">
-                        <span className="k">PW</span>
-                        <span className="v">{isRevealed || item.hasPassword ? "SSH" : "-"}</span>
+                      <span className="vt-chip vt-chip-kind">
+                        <span className="k">KIND</span>
+                        <span className="v">{kindOf(item).label}</span>
                       </span>
                       <span className="vt-chip">
                         <span className="k">UPD</span>
@@ -1258,21 +1737,13 @@ export function VaultPage() {
                             }
                           >
                             <span className="vt-tag-t">{tag}</span>
-                            <input
-                              type="color"
-                              className="vt-tagpick"
-                              aria-label={`Colour for ${tag}`}
-                              title={`Colour for ${tag}`}
-                              value={tagColourInputValue(tag)}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) => saveTagColor(tag, e.target.value)}
-                            />
                           </span>
                         );
                       })}
                     </div>
                   )}
 
+                  {kindOf(item).creds && (
                   <div className="vt-passrow">
                     <span className="vt-pass">
                       {isRevealed ? revealed[item.id] : PASS_MASK}
@@ -1311,6 +1782,7 @@ export function VaultPage() {
                       </button>
                     </span>
                   </div>
+                  )}
                 </div>
               );
             })}

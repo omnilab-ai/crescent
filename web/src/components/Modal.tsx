@@ -14,16 +14,28 @@ export function Modal({ title, onClose, children, wide }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   /** element that had focus before the dialog opened, restored on close */
   const restoreRef = useRef<HTMLElement | null>(null);
+  const capturedRef = useRef(false);
 
-  useEffect(() => {
+  /**
+   * Capture the opener during RENDER, not in an effect. A field carrying
+   * autoFocus takes focus the moment it is inserted, which happens before
+   * effects run, so an effect would capture the dialog's own input and then
+   * "restore" focus to a node that no longer exists.
+   */
+  if (!capturedRef.current) {
+    capturedRef.current = true;
     const active = document.activeElement;
     restoreRef.current = active instanceof HTMLElement ? active : null;
+  }
+
+  useEffect(() => {
     // Only take focus when nothing inside the dialog claimed it already, so a
     // field's autoFocus still wins.
     const dialog = dialogRef.current;
     if (dialog && !dialog.contains(document.activeElement)) dialog.focus();
     return () => {
-      restoreRef.current?.focus?.();
+      const opener = restoreRef.current;
+      if (opener && opener.isConnected) opener.focus();
     };
   }, []);
 

@@ -223,6 +223,10 @@ export type VaultItem = {
   /** Tag allowlist labels; agents may read an item when these intersect their
    *  grants. jsonb NOT NULL default [] server-side, always present in responses. */
   tags: string[];
+  /** Credential flavour: password | api_key | ssh_key | database | wifi | note |
+   *  identity | software_license | credit_card. Defaults to "password" server-side
+   *  so rows written before kinds existed keep working. */
+  kind: string;
   hasPassword: boolean;
   createdAt: string;
   updatedAt: string;

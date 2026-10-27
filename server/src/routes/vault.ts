@@ -92,12 +92,32 @@ function tagsIntersect(itemTags: string[], grantedTags: string[]): boolean {
 
 const tagListSchema = z.array(z.string().max(200)).max(200);
 
+/**
+ * Credential flavours. The column defaults to 'password', so every row written
+ * before kinds existed stays valid without a backfill. Labels and field hints
+ * live in the client; this list is the contract.
+ */
+const VAULT_KINDS = [
+  "password",
+  "api_key",
+  "ssh_key",
+  "database",
+  "wifi",
+  "note",
+  "identity",
+  "software_license",
+  "credit_card",
+] as const;
+
+const kindSchema = z.enum(VAULT_KINDS);
+
 const createItemSchema = z.object({
   title: z.string().min(1).max(120),
   username: z.string().max(120).optional(),
   url: z.string().max(400).optional(),
   notes: z.string().max(4000).optional(),
-  password: z.string().max(200).optional(),
+  password: z.string().max(400).optional(),
+  kind: kindSchema.optional(),
   /** Tags decide which agents may read this credential. */
   tags: tagListSchema.optional(),
 });
@@ -107,7 +127,8 @@ const updateItemSchema = z.object({
   username: z.string().max(120).optional(),
   url: z.string().max(400).optional(),
   notes: z.string().max(4000).optional(),
-  password: z.string().max(200).optional(),
+  password: z.string().max(400).optional(),
+  kind: kindSchema.optional(),
   tags: tagListSchema.optional(),
 });
 
@@ -117,6 +138,7 @@ function publicItem(item: {
   username: string | null;
   url: string | null;
   notes: string | null;
+  kind: string;
   tags: string[];
   createdAt: Date;
   updatedAt: Date;
@@ -127,6 +149,7 @@ function publicItem(item: {
     username: item.username,
     url: item.url,
     notes: item.notes,
+    kind: item.kind ?? "password",
     tags: item.tags ?? [],
     hasPassword: true,
     createdAt: item.createdAt,
@@ -171,6 +194,7 @@ vaultRoutes.post("/vault", async (c) => {
       username: body.username ?? null,
       url: body.url ?? null,
       notes: body.notes ?? null,
+      kind: body.kind ?? "password",
       tags: normalizeTags(body.tags),
       passwordSealed: body.password !== undefined ? seal(body.password) : seal(""),
     })
@@ -214,6 +238,7 @@ vaultRoutes.patch("/vault/:id", async (c) => {
   if (body.username !== undefined) patch.username = body.username;
   if (body.url !== undefined) patch.url = body.url;
   if (body.notes !== undefined) patch.notes = body.notes;
+  if (body.kind !== undefined) patch.kind = body.kind;
   if (body.tags !== undefined) patch.tags = normalizeTags(body.tags);
   if (body.password !== undefined) patch.passwordSealed = seal(body.password);
   const [item] = await db
@@ -269,6 +294,7 @@ agentVaultRoutes.get("/vault", requireAgentScope("vault", "read"), async (c) => 
       username: item.username,
       url: item.url,
       notes: item.notes,
+      kind: item.kind ?? "password",
       tags: item.tags ?? [],
       updatedAt: item.updatedAt,
     })),
