@@ -1143,6 +1143,13 @@
     padding: 20px 16px;
   }
 
+  /* the fixed tab bar covers the bottom 56px (+ home indicator), so every page
+     reserves that much breathing room instead of letting its last row sit under
+     the captions */
+  .dashboard .fc-main > .shell {
+    padding-bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+
   .dashboard .bottom-nav {
     display: grid;
     /* five equal cells — Mission Board, Chronology, Cockpit, Workspace, Vault.
@@ -1157,10 +1164,9 @@
     bottom: 0;
     z-index: 40;
     padding-bottom: env(safe-area-inset-bottom);
-    /* glacier glass: the wall reads faintly through the bar */
-    background: rgba(248, 250, 252, 0.82);
-    backdrop-filter: blur(14px) saturate(120%);
-    -webkit-backdrop-filter: blur(14px) saturate(120%);
+    /* opaque: the glacier glass let the page's last row show through the
+       captions while scrolling, which read as a rendering fault */
+    background: #f8fafc;
     border-top: 1px solid var(--frost-hair);
   }
 

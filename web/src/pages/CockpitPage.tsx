@@ -2115,8 +2115,9 @@ const COCKPIT_CSS = `
 
   .ck-scroll {
     overflow: visible;
-    /* the fixed bottom tab bar would sit on top of the last panel otherwise */
-    padding: 12px 14px calc(96px + env(safe-area-inset-bottom));
+    /* the shell reserves room for the fixed tab bar, so the deck only needs its
+       own 12px inner margin here */
+    padding: 12px 14px;
     gap: 10px;
   }
 
