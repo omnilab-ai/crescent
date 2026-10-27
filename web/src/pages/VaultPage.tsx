@@ -723,6 +723,16 @@ const VAULT_CSS = `
 .vt-kindchip:focus-visible { outline: 2px solid #0ea5e9; outline-offset: 2px; }
 .vt-chip-kind .v { color: var(--frost-ice-deep); }
 
+/* a note has no secret: say so rather than leaving the strip blank */
+.vt-nosecret {
+  font-family: var(--frost-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+
 /* Mobile last, so these floors beat the base rules above (source order, not
    specificity, decides ties). */
 @media (max-width: 760px) {
@@ -732,11 +742,27 @@ const VAULT_CSS = `
   .vt-tfd-value { max-width: none; flex: 1 1 auto; font-size: 12px; }
   .vt-tfd-panel { width: min(300px, calc(100vw - 32px)); max-height: 60vh; }
   .vt-tfd-pick { min-height: 44px; }
-  .vt-tfd-swatch { width: 32px; height: 32px; }
+  .vt-tfd-swatch { width: 44px; height: 44px; }
   .vt-tfd-swatch input[type="color"] { inset: -8px; }
   .vt-kindchip { min-height: 44px; padding: 10px 14px; font-size: 10px; }
   .vt-tagrow { align-items: stretch; }
   .vt-tagrow .vt-fhint { align-self: center; }
+  .vt-gen { min-height: 44px; }
+  /* The sheet is taller than a phone. Let it scroll and pin Save/Cancel to the
+     foot, so the primary action is never parked below the visible dialog. */
+  .modal .vt-sheet {
+    max-height: calc(100dvh - 200px);
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .modal .vt-sheet .vt-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin-top: 2px;
+    padding: 10px 0 2px;
+    background: linear-gradient(180deg, rgba(248, 250, 252, 0) 0%, rgba(248, 250, 252, 0.97) 26%);
+  }
 }
 `;
 
@@ -1277,9 +1303,12 @@ export function VaultPage() {
         tags: editDraft.tags,
         kind: editDraft.kind,
       };
-      if (editDraft.username) body.username = editDraft.username;
-      if (editDraft.url) body.url = editDraft.url;
-      if (editDraft.notes) body.notes = editDraft.notes;
+      // Always send these three, even when empty: omitting an empty field made
+      // a cleared value silently keep its old text. The password stays opt-in,
+      // because blank there means "leave it alone", not "erase it".
+      body.username = editDraft.username.trim();
+      body.url = editDraft.url.trim();
+      body.notes = editDraft.notes;
       if (editDraft.password) body.password = editDraft.password; // blank = unchanged
       await api<{ item: VaultItem }>(`/api/user/vault/${editingId}`, {
         method: "PATCH",
@@ -1559,7 +1588,7 @@ export function VaultPage() {
             {visibleItems.map((item) => {
               if (editingId === item.id) {
                 return (
-                  <div key={item.id} className="vt-card">
+                  <div key={item.id} className="vt-card" data-vault-card={item.id}>
                     <div className="vt-facet">
                       <span className="vt-crease" style={{ left: "24%", transform: "rotate(9deg)" }} />
                       <span className="vt-crease" style={{ left: "52%", transform: "rotate(-7deg)" }} />
@@ -1743,8 +1772,9 @@ export function VaultPage() {
                     </div>
                   )}
 
-                  {kindOf(item).creds && (
                   <div className="vt-passrow">
+                    {kindOf(item).creds ? (
+                    <>
                     <span className="vt-pass">
                       {isRevealed ? revealed[item.id] : PASS_MASK}
                     </span>
@@ -1769,6 +1799,10 @@ export function VaultPage() {
                     >
                       {copiedId === item.id ? "Copied" : "Copy"}
                     </button>
+                    </>
+                    ) : (
+                      <span className="vt-nosecret">No secret stored</span>
+                    )}
                     <span className="vt-right">
                       <button type="button" className="vt-btn" onClick={() => startEdit(item)}>
                         Edit
@@ -1782,7 +1816,6 @@ export function VaultPage() {
                       </button>
                     </span>
                   </div>
-                  )}
                 </div>
               );
             })}
