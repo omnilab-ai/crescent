@@ -98,6 +98,8 @@ function dispositionFilename(name: string): string {
 function publicAttachment(row: typeof pageAttachments.$inferSelect) {
   return {
     id: row.id,
+    /** Owning page: the client joins attachments per page (PageAttachment.pageId). */
+    pageId: row.pageId,
     filename: row.filename,
     mime: row.mime,
     size: row.size,
