@@ -1419,7 +1419,7 @@ export function AgentsPage() {
                             </p>
                             {grantTags.length === 0 ? (
                               <p className="ag-vault-none">
-                                No vault access. This agent cannot read any credential.
+                                No tags granted, so this agent cannot read any credential yet.
                               </p>
                             ) : (
                               <div className="ag-vault-chips">

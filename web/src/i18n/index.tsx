@@ -290,7 +290,7 @@ export const EN: Messages = {
     logout: "Log out",
     aboutTitle: "About",
     aboutBody:
-      "Project Crescent Phase 1 — backend + shell. More settings in later phases.",
+      "Project Crescent Phase 1: backend and shell. More settings in later phases.",
     languageTitle: "Language",
     languageHint: "Applies to this account everywhere you sign in.",
     timezoneTitle: "Default timezone",

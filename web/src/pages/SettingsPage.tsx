@@ -232,28 +232,30 @@ const SETTINGS_CSS = `
   width: 100%;
   min-height: 44px;
   padding: 0 34px 0 12px;
-  border: 1px solid var(--st-line);
+  border: 1px solid #d7e1ec;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.82);
+  background: linear-gradient(180deg, #ffffff 0%, #f7fafd 100%);
   color: var(--st-ink);
   font-family: inherit;
-  font-size: 14px;
+  /* metrics mirror the SelectSheet trigger in the timezone bay, so the two
+     pickers read as one control even though this one opens a native listbox */
+  font-size: 13px;
   line-height: 1.25;
   appearance: none;
   -webkit-appearance: none;
   text-overflow: ellipsis;
   white-space: nowrap;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.05);
   transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
 }
 .st-lang-select select:focus {
   outline: none;
-  border-color: rgba(14, 165, 233, 0.5);
+  border-color: rgba(14, 165, 233, 0.75);
   background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 3px rgba(14, 165, 233, 0.18);
 }
 .st-lang-select select:focus-visible {
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 3px rgba(14, 165, 233, 0.18);
 }
 .st-lang-select::after {
   content: "";
@@ -379,22 +381,6 @@ html[dir="rtl"] .st-lang-select::after {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (max-width: 760px) {
-  .st-name-grid {
-    grid-template-columns: 1fr;
-  }
-  .st-field input {
-    font-size: 16px;
-  }
-  .st-lang-select select {
-    font-size: 16px;
-  }
-  /* 44px floor for every control once the pointer is a thumb */
-  .st-btn {
-    min-height: 44px;
-    padding: 0 14px;
-  }
-}
 
 /* Restyle the existing CabinBackground .settings-section inside the frost shell */
 .st-page .settings-section {
@@ -465,6 +451,12 @@ html[dir="rtl"] .st-lang-select::after {
 .st-page .st-panel-body > div > span[style] {
   flex: 1 0 100%;
 }
+/* Preset swatches are styled inline, so their focus ring has to come from a
+   real rule rather than the UA default. */
+.st-page [aria-label="Wallpaper presets"] button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.22);
+}
 .st-page .settings-bg-actions {
   display: flex;
   flex-wrap: wrap;
@@ -479,6 +471,34 @@ html[dir="rtl"] .st-lang-select::after {
   margin: 0;
   color: var(--st-ink-3);
   font-size: 12px;
+}
+
+/* ---------- mobile ----------
+   Kept last on purpose: these override base rules above, and a media query
+   that appears earlier in the sheet loses to a later rule of equal
+   specificity, which is exactly how the upload button stayed 30px tall. */
+@media (max-width: 760px) {
+  .st-name-grid {
+    grid-template-columns: 1fr;
+  }
+  /* 16px keeps iOS from zooming the page when a field takes focus */
+  .st-field input,
+  .st-lang-select select {
+    font-size: 16px;
+  }
+  /* 44px floor for every control once the pointer is a thumb */
+  .st-btn {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+  /* Upload/reset draw their height from CabinBackground's own markup */
+  .st-page .settings-bg-actions .btn {
+    min-height: 44px;
+  }
+  /* Both pickers are 16px on a phone, whatever opens them */
+  .st-tz .ss-trigger {
+    font-size: 16px;
+  }
 }
 `;
 

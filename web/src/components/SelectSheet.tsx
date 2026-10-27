@@ -167,6 +167,20 @@ const SELECT_SHEET_CSS = `
 .ss-clear:hover { background: rgba(14, 165, 233, 0.14); color: #0369a1; }
 .ss-clear:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.20); }
 
+/* Phones: thumb-sized targets. Rows get a 44px floor, and the clear button
+   keeps its small visual size while its hit area grows to 44px. */
+@media (max-width: 760px) {
+  .ss-trigger { min-height: 44px; }
+  .ss-row { min-height: 44px; }
+  .ss-clear { width: 30px; height: 30px; right: 30px; }
+  .ss-clear::after {
+    content: "";
+    position: absolute;
+    inset: -7px;
+    border-radius: 8px;
+  }
+}
+
 .ss-sheet {
   /* portalled to <body>: coords come from inline fixed-position styles */
   position: fixed; z-index: 1000;
