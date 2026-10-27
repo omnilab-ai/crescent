@@ -3041,10 +3041,47 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPee
                   {/* tags · blocked by · repeat live here now, as editable
                       chips opening a dropdown (they used to be a separate
                       .pk-rel field block down in the body) */}
-                  {/* the Tags chip was removed on request: tag colours and the
-                      tag vocabulary still live in the Vault, the brief only
-                      keeps blocked-by / repeat from this row. */}
-
+                  {/* The Tags chip is BACK on Carson's 27 Oct instruction: a
+                      built-in tag field, so tags can be created/edited and
+                      several applied to one task. Only the custom-FIELDS
+                      manager (FieldManager / /fields routes) stays removed —
+                      that one was his own request. */}
+                  <button
+                    type="button"
+                    className={`pk-chip pk-chipbtn${(card.tags ?? []).length ? "" : " ghost"}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={chipSheet === "tags"}
+                    aria-label="Tags"
+                    onClick={(e) => openChipSheet("tags", e.currentTarget)}
+                  >
+                    {(card.tags ?? []).length === 0 ? (
+                      <span className="pk-chip-txt mut">Add tags</span>
+                    ) : (
+                      <>
+                        <span className="pk-chip-lab">Tags</span>
+                        {(card.tags ?? []).slice(0, 2).map((t) => {
+                          /* a colour the vault stored paints the name itself;
+                             a tone name keeps the class it renders today */
+                          const stored = storedTagColour(tagColors, t);
+                          return (
+                            <span
+                              key={t}
+                              className={stored ? "pk-tname" : `pk-tname t-${toneClassOf(tagColors, t)}`}
+                              style={stored ? { color: stored } : undefined}
+                            >
+                              {t}
+                            </span>
+                          );
+                        })}
+                        {(card.tags ?? []).length > 2 && (
+                          <span className="pk-chip-more">+{(card.tags ?? []).length - 2}</span>
+                        )}
+                      </>
+                    )}
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
                   <button
                     type="button"
                     className={`pk-chip pk-chipbtn${liveBlockers.length ? "" : " ghost"}`}
