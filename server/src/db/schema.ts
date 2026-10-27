@@ -119,6 +119,8 @@ export const users = pgTable("users", {
    * stores what PATCH /auth/profile validated.
    */
   locale: text("locale"),
+  /** Account-default IANA timezone; NULL = follow the browser. */
+  timezone: text("timezone"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -590,6 +592,8 @@ export const vaultItems = pgTable(
     url: text("url"),
     notes: text("notes"),
     passwordSealed: text("password_sealed").notNull(),
+    /** Credential flavour: password, api_key, ssh_key, note, database, wifi, identity, license, card. */
+    kind: text("kind").default("password").notNull(),
     /** Free-form labels; an agent may read an item when these intersect its grants. */
     tags: jsonb("tags").$type<string[]>().default([]).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -641,6 +645,116 @@ export const cardComments = pgTable(
     index("card_comments_card_idx").on(t.cardId),
     index("card_comments_parent_idx").on(t.parentId),
   ]
+);
+
+/**
+ * Threaded comments on a calendar event. Mirrors card_comments: comments are
+ * the primary chat surface between the user and agents, so an event carries
+ * the same author_type / parent threading.
+ */
+export const eventComments = pgTable(
+  "event_comments",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    eventId: uuid("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    authorType: text("author_type").$type<"user" | "agent">().default("user").notNull(),
+    authorId: text("author_id"),
+    authorName: text("author_name"),
+    body: text("body").notNull(),
+    parentId: uuid("parent_id").references((): AnyPgColumn => eventComments.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("event_comments_event_idx").on(t.eventId),
+    index("event_comments_parent_idx").on(t.parentId),
+  ]
+);
+
+/**
+ * Threaded comments on a workspace page. Same threading model as cards and
+ * events so the cockpit unread-comments feed can union all three.
+ */
+export const pageComments = pgTable(
+  "page_comments",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    pageId: uuid("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    authorType: text("author_type").$type<"user" | "agent">().default("user").notNull(),
+    authorId: text("author_id"),
+    authorName: text("author_name"),
+    body: text("body").notNull(),
+    parentId: uuid("parent_id").references((): AnyPgColumn => pageComments.id, {
+      onDelete: "cascade",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("page_comments_page_idx").on(t.pageId),
+    index("page_comments_parent_idx").on(t.parentId),
+  ]
+);
+
+/** Per-user read markers for events and pages (mirrors card_reads). */
+export const eventReads = pgTable(
+  "event_reads",
+  {
+    eventId: uuid("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    lastOpenedAt: timestamp("last_opened_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.eventId, t.userId] })]
+);
+
+export const pageReads = pgTable(
+  "page_reads",
+  {
+    pageId: uuid("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    lastOpenedAt: timestamp("last_opened_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.pageId, t.userId] })]
+);
+
+/**
+ * Per-board configurable statuses. Each column a card can sit in carries a
+ * human label, a short description agents read as model context (so an agent
+ * knows what "review" means on THIS board rather than guessing), and an
+ * optional archive ttl: days a card may sit in that state before it is
+ * archived/removed. NULL ttl = the state never auto-archives.
+ */
+export const boardStatuses = pgTable(
+  "board_statuses",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    boardId: uuid("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    /** Stable key referenced by cards.column, e.g. "inbox", "review". */
+    columnKey: text("column_key").notNull(),
+    label: text("label").notNull(),
+    /** One-line meaning fed to agents as model context. */
+    description: text("description"),
+    /** Days a card may live in this state before auto-archive; NULL = never. */
+    archiveAfterDays: integer("archive_after_days"),
+    position: doublePrecision("position").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("board_statuses_board_key_uq").on(t.boardId, t.columnKey)]
 );
 
 /**
