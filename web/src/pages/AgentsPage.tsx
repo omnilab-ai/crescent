@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
+import { AgentMcpPanel } from "../components/AgentMcpPanel";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
@@ -13,14 +14,15 @@ import {
 } from "../types";
 
 /* ---------------------------------------------------------------------------
-   Crescent Agents page.
+   Crescent Agents page — ORBITAL.
 
-   Frost rebuild: the agent roster is a grid of glacier panels on the .fc-page
-   grid. Every card carries a teal LED for live agents, the agent id in mono,
-   its scope grants as steel pills and its actions as ghost controls. Tokens
-   and the scope editor keep the same behaviour as before.
+   Centre-out composition: the fleet is read as one body. A dial holds active
+   agents as satellites on an orbit ring, and the roster below is a table of
+   connections rather than a stack of cards. Every scope grant is a
+   single-colour glyph in a box, the status column reads as last activity, and
+   the controls are the mission board's (mono, uppercase, hairline, no fills).
 
-   Page-scoped styles only — index.css is not touched.
+   Page-scoped styles only. index.css is not touched.
    ------------------------------------------------------------------------- */
 
 const AGENTS_CSS = `
@@ -34,6 +36,8 @@ const AGENTS_CSS = `
   --ag-ice: var(--frost-ice);
   --ag-ice-deep: var(--frost-ice-deep);
   --ag-teal: var(--frost-teal);
+  --ag-rose: var(--frost-rose);
+  --ag-panel: var(--frost-panel-flat);
   width: 100%;
   max-width: 1480px;
   margin: 0 auto;
@@ -43,25 +47,21 @@ const AGENTS_CSS = `
 .ag-page .ag-head {
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 .ag-head-main {
   display: flex;
   align-items: baseline;
   gap: 12px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .ag-head-actions {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-.ag-count {
-  font-family: var(--ag-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ag-ink-3);
-  white-space: nowrap;
+  flex-wrap: wrap;
 }
 .ag-page .ag-body {
   display: flex;
@@ -80,44 +80,247 @@ const AGENTS_CSS = `
   overflow: hidden;
 }
 
-/* ---------- roster ---------- */
-.ag-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 14px;
-  align-items: start;
+/* ---------- controls: the mission board's shapes ----------
+   Mono 10/600, .1em tracking, uppercase, transparent ground, hairline that
+   only firms up on hover. No gradient, no filled block. */
+.ag-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ag-ice-deep);
+  font-family: var(--ag-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .14s ease, background .14s ease, color .14s ease;
 }
-.ag-card {
+.ag-btn:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-ice-wash);
+}
+.ag-btn:focus-visible {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.7);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+.ag-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ag-btn-primary {
+  border-color: rgba(14, 165, 233, 0.42);
+}
+.ag-btn-primary:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.62);
+}
+.ag-btn-ghost {
+  color: var(--ag-ink-3);
+}
+.ag-btn-ghost:hover:not(:disabled) {
+  color: var(--ag-ink);
+  border-color: var(--frost-hair-strong);
+  background: rgba(15, 23, 42, 0.04);
+}
+.ag-btn-danger {
+  color: #b91c1c;
+  border-color: rgba(185, 28, 28, 0.28);
+}
+.ag-btn-danger:hover:not(:disabled) {
+  border-color: rgba(185, 28, 28, 0.55);
+  background: rgba(185, 28, 28, 0.07);
+}
+
+/* ---------- fleet dial ---------- */
+.ag-fleet {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--ag-line);
+  border-radius: var(--frost-radius);
+  background:
+    radial-gradient(circle at 22% 50%, var(--frost-ice-wash) 0%, transparent 62%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(240, 245, 250, 0.82));
+  backdrop-filter: blur(12px) saturate(116%);
+  -webkit-backdrop-filter: blur(12px) saturate(116%);
+  box-shadow: var(--frost-shadow);
+}
+.ag-dial {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  flex: 0 0 auto;
+}
+.ag-dial-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.ag-ring {
+  fill: none;
+  stroke: rgba(14, 165, 233, 0.30);
+  stroke-width: 0.9;
+}
+.ag-ring.dim {
+  stroke: var(--frost-hair);
+  stroke-dasharray: 2 3;
+}
+.ag-sat {
+  fill: var(--ag-ice);
+}
+.ag-sat.off {
+  fill: var(--ag-ink-3);
+  opacity: 0.45;
+}
+.ag-dial-core {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  /* the numeric block sits optically centred only when lifted off the base
+     line the ring implies; without this the 8px label crowds the stroke */
+  padding-bottom: 4px;
+  pointer-events: none;
 }
-.ag-card-head {
+.ag-dial-num {
+  font-family: var(--ag-mono);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ag-ink);
+  font-variant-numeric: tabular-nums;
+}
+.ag-dial-k {
+  font-family: var(--ag-mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ag-ink-3);
+}
+.ag-fleet-readouts {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+.ag-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 18px;
+  border-left: 1px solid var(--ag-line-soft);
+}
+.ag-readout:first-child {
+  /* keep the left padding so the first column sits as far from the dial as the
+     columns sit from each other */
+  border-left: 0;
+}
+.ag-readout-k {
+  font-family: var(--ag-mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ag-ink-3);
+}
+.ag-readout-v {
+  font-family: var(--ag-mono);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ag-ink);
+}
+
+/* ---------- connection table ---------- */
+.ag-table {
+  border: 1px solid var(--ag-line);
+  border-radius: var(--frost-radius);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(240, 245, 250, 0.88) 100%);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), var(--frost-shadow);
+  overflow: hidden;
+}
+.ag-thead,
+.ag-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 186px 132px auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+}
+.ag-thead {
+  background: linear-gradient(180deg, rgba(238, 243, 249, 0.86), rgba(238, 243, 249, 0.32));
   border-bottom: 1px solid var(--ag-line-soft);
-  background: linear-gradient(180deg, rgba(238, 243, 249, 0.85), rgba(238, 243, 249, 0.30));
 }
-.ag-led {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  flex: none;
-  margin-top: 5px;
-  background: var(--ag-teal);
-  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.16);
+.ag-thead span {
+  font-family: var(--ag-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ag-ink-3);
 }
-.ag-led.off {
-  background: #dc2626;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
+.ag-thead .ag-th-right {
+  text-align: right;
 }
-.ag-card-title {
-  flex: 1;
+.ag-row {
+  border-top: 1px solid var(--ag-line-soft);
+  transition: background .14s ease;
+}
+.ag-row:hover {
+  background: rgba(14, 165, 233, 0.035);
+}
+
+/* agent cell */
+.ag-agent {
+  display: flex;
+  align-items: center;
+  gap: 11px;
   min-width: 0;
 }
-.ag-card-title h2 {
-  font-size: 14px;
+.ag-glyph {
+  flex: 0 0 auto;
+  color: var(--ag-ice);
+}
+.ag-glyph.off {
+  color: var(--ag-ink-3);
+  opacity: 0.7;
+}
+.ag-glyph-orbit {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+  opacity: 0.55;
+}
+.ag-glyph-core,
+.ag-glyph-dot {
+  fill: currentColor;
+}
+.ag-idwrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ag-name {
+  font-size: 13px;
   font-weight: 600;
   color: var(--ag-ink);
   overflow: hidden;
@@ -125,245 +328,242 @@ const AGENTS_CSS = `
   white-space: nowrap;
 }
 .ag-id {
-  display: block;
-  margin-top: 3px;
   font-family: var(--ag-mono);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
   color: var(--ag-ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.ag-state {
-  flex: none;
-  max-width: 58%;
-  font-family: var(--ag-mono);
-  font-size: 9px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ag-ink-3);
-  background: var(--frost-panel-2);
-  border: 1px solid var(--ag-line);
-  border-radius: 999px;
-  padding: 2px 8px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ag-state.on {
-  color: #0f766e;
-  border-color: rgba(20, 184, 166, 0.38);
-  background: var(--frost-teal-wash);
-}
-.ag-state.off {
-  color: #b91c1c;
-  border-color: rgba(220, 38, 38, 0.36);
-  background: rgba(220, 38, 38, 0.08);
-}
-.ag-facts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 12px;
-  margin: 0;
-  padding: 12px 14px 0;
-}
-.ag-facts dt {
-  font-family: var(--ag-mono);
-  font-size: 9px;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--ag-ink-3);
-}
-.ag-facts dd {
-  margin: 3px 0 0;
-  font-family: var(--ag-mono);
-  font-size: 11.5px;
-  color: var(--ag-ink);
-}
-.ag-scopes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 12px 14px 0;
-}
-.ag-scope {
-  font-family: var(--ag-mono);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  color: var(--ag-ink-2);
-  background: var(--frost-panel-2);
-  border: 1px solid var(--ag-line);
-  border-radius: 999px;
-  padding: 2px 9px;
-  white-space: nowrap;
-}
-.ag-scope.rw {
-  color: #0f766e;
-  border-color: rgba(20, 184, 166, 0.42);
-  background: var(--frost-teal-wash);
-}
-.ag-scope.r {
-  color: var(--ag-ice-deep);
-  border-color: rgba(14, 165, 233, 0.40);
-  background: var(--frost-ice-wash);
-}
-.ag-scope.none {
-  color: var(--ag-ink-3);
-  opacity: 0.72;
-}
-.ag-card-foot {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  padding: 14px;
-  margin-top: 12px;
-  border-top: 1px solid var(--ag-line-soft);
 }
 
-/* ---------- scope editor ---------- */
+/* access cells: one glyph per section, no letters */
+.ag-access {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+.ag-scope-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--ag-line);
+  background: transparent;
+  color: var(--ag-ink-3);
+}
+.ag-scope-box.is-write {
+  border-color: rgba(14, 165, 233, 0.55);
+  background: var(--frost-ice-wash-2);
+  color: var(--ag-ice-deep);
+}
+.ag-scope-box.is-read {
+  border-color: rgba(14, 165, 233, 0.34);
+  color: rgba(3, 105, 161, 0.62);
+}
+.ag-scope-box.is-none {
+  border-style: dashed;
+  border-color: var(--frost-hair-soft);
+  color: var(--ag-ink-3);
+  opacity: 0.5;
+}
+
+/* activity cell */
+.ag-activity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ag-stamp {
+  font-family: var(--ag-mono);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  color: var(--ag-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.ag-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ag-teal);
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.14);
+  flex: 0 0 auto;
+}
+.ag-revoked {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ag-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #b91c1c;
+  border: 1px solid rgba(185, 28, 28, 0.30);
+  background: rgba(185, 28, 28, 0.06);
+  border-radius: 999px;
+  padding: 3px 8px;
+}
+.ag-revoked-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ef4444;
+}
+
+/* action cell */
+.ag-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+/* ---------- scope editor, as a detail row under the agent ---------- */
 .ag-editor {
-  padding: 14px;
+  padding: 14px 16px 16px;
   border-top: 1px solid var(--ag-line-soft);
-  background: rgba(238, 243, 249, 0.42);
+  background: rgba(238, 243, 249, 0.5);
+  display: grid;
+  gap: 12px;
 }
 .ag-editor-hint {
-  margin: 0 0 10px;
-  font-size: 11.5px;
+  margin: 0;
+  font-family: var(--ag-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   color: var(--ag-ink-3);
 }
 .ag-toggles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
   gap: 8px;
 }
 .ag-toggle {
-  display: grid;
-  gap: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   text-align: left;
-  cursor: pointer;
   font: inherit;
-  min-height: 52px;
-  padding: 9px 11px;
-  border-radius: 10px;
+  min-height: 38px;
+  padding: 0 11px;
   border: 1px solid var(--ag-line);
-  background: var(--frost-panel-flat);
+  border-radius: 7px;
+  background: var(--ag-panel);
   color: var(--ag-ink);
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  cursor: pointer;
+  transition: border-color .14s ease, background .14s ease;
 }
 .ag-toggle:hover {
-  border-color: rgba(14, 165, 233, 0.32);
-  background: var(--frost-ice-wash);
+  border-color: rgba(14, 165, 233, 0.4);
 }
 .ag-toggle:focus-visible {
   outline: 2px solid var(--ag-ice);
   outline-offset: 1px;
 }
+.ag-toggle.read {
+  border-color: rgba(14, 165, 233, 0.34);
+  background: rgba(14, 165, 233, 0.06);
+}
+.ag-toggle.write {
+  border-color: rgba(14, 165, 233, 0.55);
+  background: var(--frost-ice-wash-2);
+}
 .ag-toggle-section {
-  font-family: var(--ag-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ag-ink-3);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ag-ink);
 }
 .ag-toggle-value {
   font-family: var(--ag-mono);
-  font-size: 11px;
-  color: var(--ag-ink-2);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ag-ink-3);
+  white-space: nowrap;
 }
-.ag-toggle.read {
-  border-color: rgba(14, 165, 233, 0.42);
-  background: var(--frost-ice-wash);
-  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.10);
-}
+.ag-toggle.write .ag-toggle-value,
 .ag-toggle.read .ag-toggle-value {
   color: var(--ag-ice-deep);
-}
-.ag-toggle.write {
-  border-color: rgba(20, 184, 166, 0.45);
-  background: var(--frost-teal-wash);
-  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.12);
-}
-.ag-toggle.write .ag-toggle-value {
-  color: #0f766e;
-}
-.ag-editor-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 12px;
 }
 
 /* ---------- vault access (tag grants) ---------- */
 .ag-vault {
-  margin-top: 12px;
-  padding-top: 11px;
-  border-top: 1px dashed var(--ag-line-soft);
   display: grid;
   gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ag-line-soft);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.72);
 }
 .ag-vault-head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
 }
 .ag-vault-k {
   font-family: var(--ag-mono);
   font-size: 9px;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--ag-ink-3);
 }
 .ag-vault-count {
   font-family: var(--ag-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.04em;
-  color: var(--ag-ink-3);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--ag-ice-deep);
 }
 .ag-vault-note {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--ag-ink-3);
 }
 .ag-vault-none {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--ag-ink-3);
-  opacity: 0.85;
+  line-height: 1.55;
+  color: #b45309;
 }
 .ag-vault-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 .ag-vault-chip {
-  display: inline-block;
-  max-width: 160px;
-  padding: 2px 8px;
-  border: 1px solid rgba(14, 165, 233, 0.30);
-  border-radius: 999px;
-  background: var(--frost-ice-wash);
-  color: var(--ag-ice-deep);
   font-family: var(--ag-mono);
   font-size: 9.5px;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  white-space: nowrap;
+  letter-spacing: 0.06em;
+  color: var(--ag-ice-deep);
+  background: var(--frost-ice-wash);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  border-radius: 999px;
+  padding: 3px 8px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-vault-actions,
+.ag-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .ag-vault-err {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: #9f1239;
-}
-.ag-vault-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 /* ---------- empty state ---------- */
@@ -375,20 +575,15 @@ const AGENTS_CSS = `
   padding: 44px 24px;
 }
 .ag-empty-glyph {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  font-size: 17px;
-  color: var(--ag-ice-deep);
-  background: var(--frost-ice-wash);
-  border: 1px solid rgba(14, 165, 233, 0.28);
+  color: var(--ag-ice);
+  opacity: 0.6;
+  line-height: 0;
 }
 .ag-empty-body h2 {
   font-size: 15px;
   font-weight: 600;
   color: var(--ag-ink);
+  margin: 0;
 }
 .ag-empty-body p {
   margin: 0;
@@ -396,6 +591,63 @@ const AGENTS_CSS = `
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--ag-ink-2);
+}
+.ag-empty-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+/* ---------- 3-step create flow ---------- */
+.ag-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.ag-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--ag-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ag-ink-3);
+  white-space: nowrap;
+}
+.ag-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 1px solid var(--ag-line);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ag-ink-3);
+}
+.ag-step.is-current {
+  color: var(--ag-ice-deep);
+}
+.ag-step.is-current .ag-step-num {
+  border-color: rgba(14, 165, 233, 0.6);
+  background: var(--frost-ice-wash-2);
+  color: var(--ag-ice-deep);
+}
+.ag-step.is-done .ag-step-num {
+  border-color: rgba(14, 165, 233, 0.4);
+  color: var(--ag-ice-deep);
+}
+.ag-step-rule {
+  flex: 1 1 auto;
+  height: 1px;
+  min-width: 12px;
+  background: var(--ag-line);
 }
 
 /* ---------- dialogs ---------- */
@@ -407,22 +659,71 @@ const AGENTS_CSS = `
 .ag-page .modal {
   border-radius: 14px;
 }
-.ag-page .warning-text {
-  color: #9f1239;
-  background: rgba(225, 29, 72, 0.08);
-  border-color: rgba(225, 29, 72, 0.28);
-}
-.ag-page .token-code {
-  font-family: var(--ag-mono);
-  font-size: 11.5px;
-  background: var(--frost-panel-2);
-  border-color: var(--frost-hair-strong);
-  color: var(--ag-ink);
-}
 
+/* ---------- mobile: the table becomes stacked rows ---------- */
 @media (max-width: 760px) {
   .ag-page .ag-head {
     align-items: flex-start;
+  }
+  .ag-fleet {
+    gap: 14px;
+    padding: 12px 14px;
+  }
+  .ag-dial {
+    width: 72px;
+    height: 72px;
+  }
+  .ag-dial-num {
+    font-size: 17px;
+  }
+  .ag-readout {
+    padding: 0 12px;
+  }
+  .ag-readout-v {
+    font-size: 14px;
+  }
+  .ag-thead {
+    display: none;
+  }
+  .ag-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "agent activity"
+      "access access"
+      "actions actions";
+    gap: 10px 12px;
+    padding: 14px;
+  }
+  .ag-agent {
+    grid-area: agent;
+  }
+  .ag-activity {
+    grid-area: activity;
+    justify-self: end;
+  }
+  .ag-access {
+    grid-area: access;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ag-scope-box {
+    width: 30px;
+    height: 30px;
+  }
+  .ag-actions {
+    grid-area: actions;
+    justify-content: flex-start;
+  }
+  /* thumb-sized controls once the pointer is a thumb */
+  .ag-btn {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+  .ag-toggle {
+    min-height: 44px;
+  }
+  .ag-editor {
+    padding: 14px;
   }
 }
 `;
@@ -478,22 +779,145 @@ export function relativeTime(iso: string | null): string {
 /**
  * Boundary guard for every agent that enters state. The list endpoint always
  * sends `scopes`, but the create/activate responses are built from
- * `publicAgent()` and can arrive without one — and the card renders
- * `agent.scopes.map(...)`, so a missing array is a hard crash. Normalise here
- * instead of trusting each call site.
+ * `publicAgent()` and can arrive without one — and the roster renders
+ * `agent.scopes`, so a missing array is a hard crash. Normalise here instead
+ * of trusting each call site.
  */
 function withScopes(agent: Agent): Agent {
   return Array.isArray(agent.scopes) ? agent : { ...agent, scopes: [] };
+}
+
+/* ---------------------------------------------------------------------------
+   Glyphs. One stroke icon per section, so a grant reads by shape as well as by
+   tint. No letters, no emoji, no per-section colour.
+   ------------------------------------------------------------------------- */
+const SECTION_ICONS: Record<Section, { d: string[]; dot?: [number, number, number] }> = {
+  // columns of a board
+  kanban: { d: ["M4 4v16", "M9.5 4v11", "M15 4v16", "M20 4v8"] },
+  // page with a folded corner
+  docs: { d: ["M6 3h7l5 5v13H6z", "M13 3v5h5", "M9 13h6", "M9 16.5h4"] },
+  // lock
+  vault: { d: ["M5 11h14v9H5z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"], dot: [12, 15.5, 1.4] },
+  // shield
+  admin: { d: ["M12 3l7 3v6c0 4.2-2.9 7.4-7 9-4.1-1.6-7-4.8-7-9V6z", "M9 12l2 2 4-4"] },
+  // speech panes
+  comms: { d: ["M4 6h16v9H9l-4 4V6z", "M8 10h8", "M8 12.5h5"] },
+  // calendar
+  calendar: { d: ["M4 7h16v13H4z", "M4 11h16", "M8.5 4v3", "M15.5 4v3"] },
+};
+
+function ScopeIcon({ section, mode }: { section: Section; mode: ScopeMode }) {
+  const icon = SECTION_ICONS[section];
+  const wording =
+    mode === "write" ? "read and write" : mode === "read" ? "read only" : "no access";
+  return (
+    <span
+      className={`ag-scope-box is-${mode}`}
+      title={`${SECTION_LABEL[section]}: ${wording}`}
+      aria-label={`${SECTION_LABEL[section]}: ${wording}`}
+      role="img"
+    >
+      <svg
+        viewBox="0 0 24 24"
+        width="14"
+        height="14"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {icon.dot ? (
+          <circle
+            cx={icon.dot[0]}
+            cy={icon.dot[1]}
+            r={icon.dot[2]}
+            fill="currentColor"
+            stroke="none"
+          />
+        ) : null}
+        {icon.d.map((d) => (
+          <path key={d} d={d} />
+        ))}
+      </svg>
+    </span>
+  );
+}
+
+/** Agent as a body: a core with one orbit arcing past a satellite. */
+function AgentGlyph({ active }: { active: boolean }) {
+  return (
+    <svg
+      className={`ag-glyph${active ? "" : " off"}`}
+      viewBox="0 0 24 24"
+      width="22"
+      height="22"
+      aria-hidden="true"
+    >
+      <circle className="ag-glyph-core" cx="12" cy="12" r="3.1" />
+      <ellipse
+        className="ag-glyph-orbit"
+        cx="12"
+        cy="12"
+        rx="9.4"
+        ry="4.1"
+        transform="rotate(-26 12 12)"
+      />
+      <circle className="ag-glyph-dot" cx="19.2" cy="8.3" r="1.5" />
+    </svg>
+  );
+}
+
+/** Centre-out fleet read: active agents ride the outer ring, revoked sit inside. */
+function FleetDial({ agents }: { agents: Agent[] }) {
+  const active = agents.filter((a) => a.active);
+  const revoked = agents.filter((a) => !a.active);
+  const shown = active.slice(0, 12);
+  const shownOff = revoked.slice(0, 12);
+  const pos = (radius: number, index: number, total: number) => {
+    const deg = -90 + (360 / Math.max(total, 1)) * index;
+    const rad = (deg * Math.PI) / 180;
+    return { cx: 50 + radius * Math.cos(rad), cy: 50 + radius * Math.sin(rad) };
+  };
+  return (
+    <section className="ag-dial" aria-label={`${active.length} of ${agents.length} agents active`}>
+      <svg viewBox="0 0 100 100" className="ag-dial-svg" aria-hidden="true">
+        <circle className="ag-ring" cx="50" cy="50" r="44" />
+        <circle className="ag-ring dim" cx="50" cy="50" r="32" />
+        {shown.map((agent, i) => {
+          const p = pos(44, i, shown.length);
+          return <circle key={agent.id} className="ag-sat" cx={p.cx} cy={p.cy} r="2.7" />;
+        })}
+        {shownOff.map((agent, i) => {
+          const p = pos(32, i, shownOff.length);
+          return <circle key={agent.id} className="ag-sat off" cx={p.cx} cy={p.cy} r="2" />;
+        })}
+      </svg>
+      <div className="ag-dial-core">
+        <span className="ag-dial-num">{active.length}</span>
+        <span className="ag-dial-k">active</span>
+      </div>
+    </section>
+  );
 }
 
 export function AgentsPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** create flow: step 1 name, step 2 access, step 3 connect (the MCP panel) */
   const [createOpen, setCreateOpen] = useState(false);
+  const [createStep, setCreateStep] = useState<1 | 2>(1);
   const [newName, setNewName] = useState("");
-  const [createdToken, setCreatedToken] = useState<{ token: string; name: string } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [createScopes, setCreateScopes] = useState<Record<Section, ScopeMode>>(
+    () => emptyDraftScopes()
+  );
+  /** connection kit surface: an existing agent (token null) or a fresh one */
+  const [mcpTarget, setMcpTarget] = useState<{
+    agent: Agent | null;
+    token: string | null;
+  } | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<Agent | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -537,8 +961,25 @@ export function AgentsPage() {
     void load();
   }, [load]);
 
-  async function createAgent(e: FormEvent) {
-    e.preventDefault();
+  function openCreate() {
+    setCreateStep(1);
+    setNewName("");
+    setCreateScopes(emptyDraftScopes());
+    setCreateOpen(true);
+  }
+
+  function closeCreate() {
+    setCreateOpen(false);
+    setCreateStep(1);
+  }
+
+  /**
+   * Step 2 submit: create the agent, apply the step-2 grants, then hand the
+   * one-time token to the connection kit (step 3). The create response comes
+   * from `publicAgent()`, so it is normalised and never dropped into the list
+   * directly; the refetch is what guarantees a row with a real `scopes` array.
+   */
+  async function createAgent() {
     if (!newName.trim()) return;
     setBusy(true);
     setError(null);
@@ -547,13 +988,27 @@ export function AgentsPage() {
         method: "POST",
         body: JSON.stringify({ name: newName.trim() }),
       });
-      setCreateOpen(false);
-      setNewName("");
-      setCopied(false);
-      setCreatedToken({ token: res.token, name: res.agent.name });
-      // The create response also comes from `publicAgent()` (plus scopes today,
-      // but we do not put it in state from here): refetching the list is what
-      // guarantees the new card renders with a real `scopes` array.
+      const created = withScopes(res.agent);
+      if (SECTIONS.some((section) => createScopes[section] !== "none")) {
+        try {
+          await api(`/api/user/agents/${created.id}/scopes`, {
+            method: "PUT",
+            body: JSON.stringify({
+              scopes: SECTIONS.map((section) => flagsFromMode(section, createScopes[section])),
+            }),
+          });
+        } catch (err) {
+          // The agent exists regardless. Say what actually happened rather than
+          // reporting a clean create, or losing the token behind an error.
+          setError(
+            err instanceof Error
+              ? `Agent created, but its access grants failed: ${err.message}`
+              : "Agent created, but its access grants failed."
+          );
+        }
+      }
+      closeCreate();
+      setMcpTarget({ agent: created, token: res.token });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create agent.");
@@ -581,7 +1036,7 @@ export function AgentsPage() {
    * and simply flips the status back on, so the returned agent is authoritative
    * — but only about the fields `publicAgent()` exposes: it carries no
    * `scopes`. Merge it over the row the list gave us instead of replacing it,
-   * otherwise the scope pills go blank and the card dies on `agent.scopes.map`.
+   * otherwise the scope glyphs go blank and the row dies on `agent.scopes`.
    */
   async function activateAgent(agent: Agent) {
     setActivatingId(agent.id);
@@ -714,15 +1169,6 @@ export function AgentsPage() {
     }
   }
 
-  async function copyToken(token: string) {
-    try {
-      await navigator.clipboard.writeText(token);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  }
-
   const activeCount = agents.filter((a) => a.active).length;
 
   /** Picker choices: vault tags in use, plus anything already granted. */
@@ -736,6 +1182,37 @@ export function AgentsPage() {
     grantTags.length !== savedGrants.length ||
     grantTags.some((tag) => !savedGrants.includes(tag));
 
+  /** The scope toggle grid, shared by the create flow (step 2) and the editor. */
+  function renderScopeToggles(
+    values: Record<Section, ScopeMode>,
+    setValues: (next: Record<Section, ScopeMode>) => void
+  ) {
+    return (
+      <div className="ag-toggles">
+        {SECTIONS.map((section) => (
+          <button
+            key={section}
+            type="button"
+            className={`ag-toggle ${values[section]}`}
+            onClick={() => setValues({ ...values, [section]: cycleMode(values[section]) })}
+            aria-label={`${SECTION_LABEL[section]}: ${
+              values[section] === "write"
+                ? "read and write"
+                : values[section] === "read"
+                  ? "read only"
+                  : "no access"
+            }. Activate to change.`}
+          >
+            <span className="ag-toggle-section">{SECTION_LABEL[section]}</span>
+            <span className="ag-toggle-value">
+              {values[section] === "write" ? "read+write" : values[section]}
+            </span>
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="fc-page ag-page">
       <style>{AGENTS_CSS}</style>
@@ -746,10 +1223,7 @@ export function AgentsPage() {
           <span className="fc-subtitle">Bearer tokens, scoped per section</span>
         </div>
         <div className="ag-head-actions">
-          <span className="ag-count">
-            {agents.length} agent{agents.length === 1 ? "" : "s"} · {activeCount} active
-          </span>
-          <button className="btn btn-primary" onClick={() => setCreateOpen(true)}>
+          <button className="ag-btn ag-btn-primary" onClick={openCreate}>
             New agent
           </button>
         </div>
@@ -763,255 +1237,326 @@ export function AgentsPage() {
           <section className="fc-panel ag-empty">
             <div className="ag-empty-body">
               <span className="ag-empty-glyph" aria-hidden="true">
-                ⌬
+                <svg
+                  viewBox="0 0 24 24"
+                  width="38"
+                  height="38"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="3" />
+                  <ellipse cx="12" cy="12" rx="10" ry="4.4" transform="rotate(-26 12 12)" />
+                  <circle cx="20.2" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                </svg>
               </span>
               <h2>No agents yet</h2>
               <p>
                 Agents authenticate with a bearer token and only see the sections you grant them.
               </p>
-              <button className="btn btn-primary" onClick={() => setCreateOpen(true)}>
-                New agent
-              </button>
+              <div className="ag-empty-actions">
+                <button className="ag-btn ag-btn-primary" onClick={openCreate}>
+                  New agent
+                </button>
+                <button
+                  className="ag-btn ag-btn-ghost"
+                  onClick={() => setMcpTarget({ agent: null, token: null })}
+                >
+                  Connection kit
+                </button>
+              </div>
             </div>
           </section>
         ) : (
-          <div className="ag-grid">
-            {agents.map((agent) => (
-              <article key={agent.id} className="fc-panel ag-card">
-                <header className="ag-card-head">
-                  <span
-                    className={`ag-led${agent.active ? "" : " off"}`}
-                    aria-hidden="true"
-                  />
-                  <div className="ag-card-title">
-                    <h2>{agent.name}</h2>
-                    <span className="ag-id">{agent.id}</span>
-                  </div>
-                  <span
-                    className={`ag-state ${agent.active ? "on" : "off"}`}
-                    title={
-                      agent.active
-                        ? `Last activity ${relativeTime(agent.lastSeenAt)}`
-                        : "Revoked"
-                    }
-                  >
-                    {agent.active ? relativeTime(agent.lastSeenAt) : "revoked"}
-                  </span>
-                </header>
-
-                <dl className="ag-facts">
-                  <div>
-                    <dt>Last seen</dt>
-                    <dd>{relativeTime(agent.lastSeenAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>Created</dt>
-                    <dd>{new Date(agent.createdAt).toLocaleDateString()}</dd>
-                  </div>
-                </dl>
-
-                <div className="ag-scopes">
-                  {agent.scopes.map((s) => (
-                    <span
-                      key={s.section}
-                      className={`ag-scope ${
-                        s.canWrite ? "rw" : s.canRead ? "r" : "none"
-                      }`}
-                    >
-                      {SECTION_LABEL[s.section]}: {s.canWrite ? "read+write" : s.canRead ? "read" : "—"}
-                    </span>
-                  ))}
+          <>
+            <section className="ag-fleet">
+              <FleetDial agents={agents} />
+              <div className="ag-fleet-readouts">
+                <div className="ag-readout">
+                  <span className="ag-readout-k">Agents</span>
+                  <span className="ag-readout-v">{agents.length}</span>
                 </div>
+                <div className="ag-readout">
+                  <span className="ag-readout-k">Active</span>
+                  <span className="ag-readout-v">{activeCount}</span>
+                </div>
+                <div className="ag-readout">
+                  <span className="ag-readout-k">Revoked</span>
+                  <span className="ag-readout-v">{agents.length - activeCount}</span>
+                </div>
+              </div>
+            </section>
 
-                <footer className="ag-card-foot">
-                  <button className="btn btn-sm" onClick={() => openScopeEditor(agent)}>
-                    Scopes
-                  </button>
-                  {agent.active && (
-                    <button
-                      className="btn btn-sm btn-danger"
-                      onClick={() => setRevokeTarget(agent)}
-                    >
-                      Revoke
-                    </button>
-                  )}
-                  {!agent.active && (
-                    <button
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => void activateAgent(agent)}
-                      disabled={activatingId === agent.id}
-                    >
-                      {activatingId === agent.id ? "Re-activating…" : "Re-activate"}
-                    </button>
-                  )}
-                  {!agent.active && (
-                    <button
-                      className="btn btn-sm btn-danger"
-                      onClick={() => setDeleteTarget(agent)}
-                    >
-                      Delete
-                    </button>
-                  )}
-                </footer>
+            <div className="ag-table" role="table" aria-label="Agent connections">
+              <div className="ag-thead" role="row">
+                <span role="columnheader">Agent</span>
+                <span role="columnheader">Access</span>
+                <span role="columnheader">Last activity</span>
+                <span role="columnheader" className="ag-th-right">
+                  Actions
+                </span>
+              </div>
 
-                {editingId === agent.id && (
-                  <div className="ag-editor">
-                    <p className="ag-editor-hint">
-                      Click to cycle: none → read → read+write
-                    </p>
-                    <div className="ag-toggles">
+              {agents.map((agent) => (
+                <Fragment key={agent.id}>
+                  <div className="ag-row" role="row">
+                    <div className="ag-agent" role="cell">
+                      <AgentGlyph active={agent.active} />
+                      <div className="ag-idwrap">
+                        <span className="ag-name">{agent.name}</span>
+                        <span className="ag-id">{agent.id.slice(0, 8)}</span>
+                      </div>
+                    </div>
+
+                    <div className="ag-access" role="cell">
                       {SECTIONS.map((section) => (
-                        <button
+                        <ScopeIcon
                           key={section}
-                          className={`ag-toggle ${draftScopes[section]}`}
-                          onClick={() =>
-                            setDraftScopes({
-                              ...draftScopes,
-                              [section]: cycleMode(draftScopes[section]),
-                            })
-                          }
-                        >
-                          <span className="ag-toggle-section">{SECTION_LABEL[section]}</span>
-                          <span className="ag-toggle-value">
-                            {draftScopes[section] === "write"
-                              ? "read+write"
-                              : draftScopes[section]}
-                          </span>
-                        </button>
+                          section={section}
+                          mode={modeOf(agent.scopes.find((s) => s.section === section))}
+                        />
                       ))}
                     </div>
-                    <div className="ag-vault">
-                      <div className="ag-vault-head">
-                        <span className="ag-vault-k">Vault access</span>
-                        {draftScopes.vault !== "none" && !grantsLoading && (
-                          <span className="ag-vault-count">
-                            {grantTags.length === 0
-                              ? "no tags granted"
-                              : `${grantTags.length} tag${grantTags.length === 1 ? "" : "s"} granted`}
-                          </span>
-                        )}
-                      </div>
 
-                      {draftScopes.vault === "none" ? (
-                        <p className="ag-vault-note">Enable Vault read scope first.</p>
-                      ) : grantsLoading ? (
-                        <p className="ag-vault-note">Loading vault access…</p>
-                      ) : (
+                    <div className="ag-activity" role="cell">
+                      {agent.active ? (
                         <>
-                          <SelectSheet
-                            mode="multi"
-                            creatable
-                            clearable
-                            value={grantTags}
-                            onChange={setGrantTags}
-                            options={grantOptions}
-                            placeholder="No tags granted"
-                            aria-label="Vault credential tags"
-                            disabled={grantsSaving}
-                          />
-                          <p className="ag-vault-note">
-                            Agents can only read credentials whose tags they are granted.
-                          </p>
-                          {grantTags.length === 0 ? (
-                            <p className="ag-vault-none">
-                              No vault access. This agent cannot read any credential.
-                            </p>
-                          ) : (
-                            <div className="ag-vault-chips">
-                              {grantTags.map((tag) => (
-                                <span key={tag} className="ag-vault-chip" title={tag}>
-                                  {tag}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          <div className="ag-vault-actions">
-                            <button
-                              className="btn btn-sm"
-                              onClick={() => void saveGrants()}
-                              disabled={grantsSaving || !grantsDirty}
-                            >
-                              {grantsSaving ? "Saving…" : "Save access"}
-                            </button>
-                          </div>
+                          <span className="ag-led" aria-hidden="true" />
+                          <span className="ag-stamp">{relativeTime(agent.lastSeenAt)}</span>
                         </>
+                      ) : (
+                        <span className="ag-revoked">
+                          <span className="ag-revoked-dot" aria-hidden="true" />
+                          revoked
+                        </span>
                       )}
-
-                      {grantsError && <p className="ag-vault-err">{grantsError}</p>}
                     </div>
 
-                    <div className="ag-editor-actions">
-                      <button className="btn" onClick={closeScopeEditor} disabled={busy}>
-                        Cancel
-                      </button>
+                    <div className="ag-actions" role="cell">
                       <button
-                        className="btn btn-primary"
-                        onClick={() => void saveScopes()}
-                        disabled={busy}
+                        className="ag-btn"
+                        onClick={() => openScopeEditor(agent)}
+                        aria-expanded={editingId === agent.id}
                       >
-                        Save scopes
+                        Scopes
                       </button>
+                      {agent.active && (
+                        <button
+                          className="ag-btn ag-btn-ghost"
+                          onClick={() => setMcpTarget({ agent, token: null })}
+                        >
+                          Connect
+                        </button>
+                      )}
+                      {agent.active && (
+                        <button
+                          className="ag-btn ag-btn-danger"
+                          onClick={() => setRevokeTarget(agent)}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                      {!agent.active && (
+                        <button
+                          className="ag-btn ag-btn-ghost"
+                          onClick={() => void activateAgent(agent)}
+                          disabled={activatingId === agent.id}
+                        >
+                          {activatingId === agent.id ? "Working" : "Re-activate"}
+                        </button>
+                      )}
+                      {!agent.active && (
+                        <button
+                          className="ag-btn ag-btn-danger"
+                          onClick={() => setDeleteTarget(agent)}
+                        >
+                          Delete
+                        </button>
+                      )}
                     </div>
                   </div>
-                )}
-              </article>
-            ))}
-          </div>
+
+                  {editingId === agent.id && (
+                    <div className="ag-editor">
+                      <p className="ag-editor-hint">
+                        Click a section to cycle: none, read, read+write
+                      </p>
+                      {renderScopeToggles(draftScopes, setDraftScopes)}
+
+                      <div className="ag-vault">
+                        <div className="ag-vault-head">
+                          <span className="ag-vault-k">Vault access</span>
+                          {draftScopes.vault !== "none" && !grantsLoading && (
+                            <span className="ag-vault-count">
+                              {grantTags.length === 0
+                                ? "no tags granted"
+                                : `${grantTags.length} tag${grantTags.length === 1 ? "" : "s"} granted`}
+                            </span>
+                          )}
+                        </div>
+
+                        {draftScopes.vault === "none" ? (
+                          <p className="ag-vault-note">Enable Vault read scope first.</p>
+                        ) : grantsLoading ? (
+                          <p className="ag-vault-note">Loading vault access…</p>
+                        ) : (
+                          <>
+                            <SelectSheet
+                              mode="multi"
+                              creatable
+                              clearable
+                              value={grantTags}
+                              onChange={setGrantTags}
+                              options={grantOptions}
+                              placeholder="No tags granted"
+                              aria-label="Vault credential tags"
+                              disabled={grantsSaving}
+                            />
+                            <p className="ag-vault-note">
+                              Agents can only read credentials whose tags they are granted.
+                            </p>
+                            {grantTags.length === 0 ? (
+                              <p className="ag-vault-none">
+                                No vault access. This agent cannot read any credential.
+                              </p>
+                            ) : (
+                              <div className="ag-vault-chips">
+                                {grantTags.map((tag) => (
+                                  <span key={tag} className="ag-vault-chip" title={tag}>
+                                    {tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <div className="ag-vault-actions">
+                              <button
+                                className="ag-btn"
+                                onClick={() => void saveGrants()}
+                                disabled={grantsSaving || !grantsDirty}
+                              >
+                                {grantsSaving ? "Saving…" : "Save access"}
+                              </button>
+                            </div>
+                          </>
+                        )}
+
+                        {grantsError && <p className="ag-vault-err">{grantsError}</p>}
+                      </div>
+
+                      <div className="ag-editor-actions">
+                        <button
+                          className="ag-btn ag-btn-ghost"
+                          onClick={closeScopeEditor}
+                          disabled={busy}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          className="ag-btn ag-btn-primary"
+                          onClick={() => void saveScopes()}
+                          disabled={busy}
+                        >
+                          Save scopes
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </Fragment>
+              ))}
+            </div>
+          </>
         )}
       </div>
 
       {createOpen && (
-        <Modal title="Create agent" onClose={() => setCreateOpen(false)}>
-          <form onSubmit={createAgent}>
-            <label className="field">
-              <span>Name</span>
-              <input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="worker-1"
-                autoFocus
-                required
-                maxLength={100}
-              />
-            </label>
-            <p className="hint">
-              A bearer token is generated now and shown once. Scopes default to none — grant
-              them after creation.
-            </p>
-            <div className="modal-actions">
-              <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                Create
-              </button>
+        <Modal title="New agent" onClose={closeCreate} wide>
+          <ol className="ag-steps" aria-label="Setup steps">
+            <li className={`ag-step${createStep === 1 ? " is-current" : " is-done"}`}>
+              <span className="ag-step-num">1</span> Name
+            </li>
+            <span className="ag-step-rule" aria-hidden="true" />
+            <li className={`ag-step${createStep === 2 ? " is-current" : ""}`}>
+              <span className="ag-step-num">2</span> Access
+            </li>
+            <span className="ag-step-rule" aria-hidden="true" />
+            <li className="ag-step">
+              <span className="ag-step-num">3</span> Connect
+            </li>
+          </ol>
+
+          {createStep === 1 ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (newName.trim()) setCreateStep(2);
+              }}
+            >
+              <label className="field">
+                <span>Name</span>
+                <input
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="worker-1"
+                  autoFocus
+                  required
+                  maxLength={100}
+                />
+              </label>
+              <p className="hint">
+                Name the agent after the job it does, for example inbox-triage or board-sync. Its
+                bearer token is issued at the end, once.
+              </p>
+              <div className="modal-actions">
+                <button type="button" className="ag-btn ag-btn-ghost" onClick={closeCreate}>
+                  Cancel
+                </button>
+                <button type="submit" className="ag-btn ag-btn-primary" disabled={!newName.trim()}>
+                  Continue
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div>
+              <p className="hint">
+                Grant only what this agent needs. Every section starts at no access, and you can
+                change this later from the agent&apos;s Scopes panel.
+              </p>
+              {renderScopeToggles(createScopes, setCreateScopes)}
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="ag-btn ag-btn-ghost"
+                  onClick={() => setCreateStep(1)}
+                  disabled={busy}
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  className="ag-btn ag-btn-primary"
+                  onClick={() => void createAgent()}
+                  disabled={busy || !newName.trim()}
+                >
+                  {busy ? "Creating…" : "Create agent"}
+                </button>
+              </div>
             </div>
-          </form>
+          )}
         </Modal>
       )}
 
-      {createdToken && (
-        <Modal
-          title={`Token for "${createdToken.name}"`}
-          onClose={() => setCreatedToken(null)}
-          wide
-        >
-          <p className="warning-text">
-            Store this token now — it is shown only once and cannot be recovered. The server
-            keeps only a SHA-256 hash.
-          </p>
-          <div className="token-row">
-            <code className="token-code">{createdToken.token}</code>
-            <button className="btn" onClick={() => void copyToken(createdToken.token)}>
-              {copied ? "Copied" : "Copy"}
-            </button>
-          </div>
-          <div className="modal-actions">
-            <button className="btn btn-primary" onClick={() => setCreatedToken(null)}>
-              I stored it safely
-            </button>
-          </div>
-        </Modal>
+      {mcpTarget && (
+        <AgentMcpPanel
+          agent={mcpTarget.agent}
+          token={mcpTarget.token}
+          onClose={() => setMcpTarget(null)}
+          onCreateAgent={() => {
+            setMcpTarget(null);
+            openCreate();
+          }}
+        />
       )}
 
       {revokeTarget && (
