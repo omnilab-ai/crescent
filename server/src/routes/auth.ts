@@ -29,6 +29,7 @@ const userFields = {
   middleName: users.middleName,
   lastName: users.lastName,
   locale: users.locale,
+  timezone: users.timezone,
   createdAt: users.createdAt,
 };
 
@@ -39,6 +40,7 @@ type UserFieldsRow = {
   middleName: string | null;
   lastName: string | null;
   locale: string | null;
+  timezone: string | null;
   createdAt: Date | string;
 };
 
@@ -57,6 +59,7 @@ function publicUser(user: UserFieldsRow) {
     middleName: user.middleName,
     lastName: user.lastName,
     locale: user.locale,
+    timezone: user.timezone,
     displayName: displayName(user),
     createdAt: user.createdAt,
   };
@@ -207,6 +210,8 @@ const profileSchema = z.object({
   lastName: z.string().trim().max(60).optional(),
   /** Not trimmed: the pattern above is exact, and "" is the reset signal. */
   locale: localeSchema.optional(),
+  /** Account-default IANA timezone; "" clears (follow browser). */
+  timezone: z.string().max(64).optional(),
 });
 
 // Partial profile update. A field that is omitted is left untouched; an empty
@@ -223,6 +228,7 @@ authRoutes.patch("/profile", requireUserSession, async (c) => {
     middleName?: string | null;
     lastName?: string | null;
     locale?: string | null;
+    timezone?: string | null;
   } = {};
   for (const key of ["firstName", "middleName", "lastName"] as const) {
     const value = parsed.data[key];
@@ -233,6 +239,10 @@ authRoutes.patch("/profile", requireUserSession, async (c) => {
   // "follow the browser", which is NULL.
   if (parsed.data.locale !== undefined) {
     patch.locale = parsed.data.locale === "" ? null : parsed.data.locale;
+  }
+  // Same "" = clear convention: NULL puts the account back on the browser tz.
+  if (parsed.data.timezone !== undefined) {
+    patch.timezone = parsed.data.timezone === "" ? null : parsed.data.timezone;
   }
 
   const row =
