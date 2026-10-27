@@ -743,7 +743,7 @@ function FlightPlan({
         <span className="ck-panel-meta">
           {t("cockpit.blocksBooked", { count: blocks.length, hours, minutes })}
         </span>
-        <button type="button" className="ck-link" onClick={onOpenCalendar}>
+        <button type="button" className="ck-link ck-link--nav" onClick={onOpenCalendar}>
           {t("cockpit.openCalendar")}
           <span aria-hidden="true"> →</span>
         </button>
@@ -1078,7 +1078,7 @@ function TelemetryPanel({
       <header className="ck-panel-head">
         <span className="ck-panel-title">{t("cockpit.telemetry")}</span>
         <span className="ck-panel-meta">{t("cockpit.window24h")}</span>
-        <button type="button" className="ck-link" onClick={onOpenAgents}>
+        <button type="button" className="ck-link ck-link--nav" onClick={onOpenAgents}>
           {t("cockpit.agentsLink")}
         </button>
       </header>
@@ -2224,6 +2224,19 @@ const COCKPIT_CSS = `
     min-height: 44px;
     display: inline-flex;
     align-items: center;
+  }
+
+  /* The mockup drops the panel-head jump links on phones — the tab bar already
+     carries Calendar and the Agents list is one tap from Cockpit — and they were
+     the only thing pushing the deck past 390px. "+ New" stays: creating a memo
+     has no other route on mobile. */
+  .ck-link--nav {
+    display: none;
+  }
+
+  /* Sparklines are decoration at this width; the numbers carry the state. */
+  .ck-stat .ck-spark {
+    display: none;
   }
 
   .ck-capture {
