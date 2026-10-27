@@ -1,24 +1,107 @@
 import { Hono } from "hono";
-import { asc, desc, ne, gte, count, eq } from "drizzle-orm";
+import { and, asc, desc, ne, gte, lte, or, sql, count, eq, isNull, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { cards, events, userPrefs } from "../db/schema.js";
+import { activityLog, agents, boards, cards, events, messages, spaces, userPrefs } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import type { AppEnv } from "../lib/types.js";
 
 /**
- * Cockpit aggregate: one request -> server now, pending task count,
- * a scannable slice of the open kanban, and the next events/reminders.
+ * Cockpit aggregate: one request -> everything the Command Deck draws.
+ *
+ * The page used to fan out to /cockpit, /memos, /agents and /activity. The
+ * hero band, stat strip and telemetry widget all need "now"-relative numbers,
+ * so they are computed here in one pass and handed over with the server's own
+ * clock — the client never has to guess a timezone to build the day buckets.
  */
+
+const TELEMETRY_HOURS = 24;
+const HOUR_MS = 60 * 60 * 1000;
+
+/** "+08:00" for the user's zone at `now` (falls back to UTC). */
+function zoneOffsetSuffix(now: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      timeZoneName: "longOffset",
+    }).formatToParts(now);
+    const raw = parts.find((p) => p.type === "timeZoneName")?.value ?? "GMT";
+    const m = /GMT([+-]\d{2}:\d{2})/.exec(raw);
+    return m ? m[1] : "+00:00";
+  } catch {
+    return "+00:00";
+  }
+}
+
+/**
+ * Midnight-to-midnight for the user's own calendar day.
+ * The offset is sampled at `now`; on the two DST switch days a day is 23 or 25
+ * hours long, which rounds to the neighbouring hour — acceptable for a
+ * "due today" count, and never wrong by more than that one hour.
+ */
+function localDayBounds(now: Date, timeZone: string): { start: Date; end: Date } {
+  let day: string;
+  try {
+    day = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+  } catch {
+    day = now.toISOString().slice(0, 10);
+  }
+  const offset = zoneOffsetSuffix(now, timeZone);
+  const start = new Date(`${day}T00:00:00${offset}`);
+  const end = new Date(start.getTime() + 24 * HOUR_MS);
+  return { start, end };
+}
+
+/** A browser's resolved zone, accepted only if Intl recognises it. */
+function validZone(zone: string | undefined | null): string | null {
+  if (!zone) return null;
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: zone });
+    return zone;
+  } catch {
+    return null;
+  }
+}
+
 export const cockpitRoutes = new Hono<AppEnv>();
 cockpitRoutes.use("*", requireUserSession);
 
 cockpitRoutes.get("/cockpit", async (c) => {
   const now = new Date();
+  const user = c.get("user");
 
-  const [pendingRow] = await db
+  // The user's zone drives "today": the stat strip's due-today count and the
+  // flight plan both mean the owner's calendar day, not the server's. When the
+  // profile has no zone yet, the browser's own zone (?tz=) is the next best
+  // answer — the hero clock prints whichever zone actually bucketed the day.
+  const timeZone = validZone(user.timezone) ?? validZone(c.req.query("tz")) ?? "UTC";
+  const day = localDayBounds(now, timeZone);
+
+  const openCards = ne(cards.column, "done");
+
+  const [pendingRow] = await db.select({ value: count() }).from(cards).where(openCards);
+
+  const [dueTodayRow] = await db
     .select({ value: count() })
     .from(cards)
-    .where(ne(cards.column, "done"));
+    .where(and(openCards, gte(cards.dueDate, day.start), lte(cards.dueDate, day.end)));
+
+  const [unreadRow] = await db
+    .select({ value: count() })
+    .from(messages)
+    .where(and(eq(messages.ownerId, user.id), isNull(messages.readAt)));
+
+  // Cards finished since local midnight — the queue's ring reads "done vs
+  // done + still due", which needs a real completion count rather than a
+  // decorative number.
+  const [doneTodayRow] = await db
+    .select({ value: count() })
+    .from(cards)
+    .where(and(eq(cards.column, "done"), gte(cards.updatedAt, day.start)));
 
   const kanbanRows = await db
     .select({
@@ -28,36 +111,161 @@ cockpitRoutes.get("/cockpit", async (c) => {
       priority: cards.priority,
       due_date: cards.dueDate,
       assignee_agent_id: cards.assigneeAgentId,
+      assigned_to: cards.assignedTo,
       created_at: cards.createdAt,
     })
     .from(cards)
-    .where(ne(cards.column, "done"))
+    .where(openCards)
     .orderBy(desc(cards.priority), asc(cards.dueDate), asc(cards.createdAt))
-    .limit(12);
+    .limit(60);
 
   const eventRows = await db
     .select({
       id: events.id,
       title: events.title,
       starts_at: events.startsAt,
+      ends_at: events.endsAt,
+      all_day: events.allDay,
       kind: events.kind,
+      repeat: events.repeat,
+      repeat_until: events.repeatUntil,
+      // monthly-weekday series need both halves of the rule to expand
+      repeat_weekday: events.repeatWeekday,
+      repeat_occurrence: events.repeatOccurrence,
+      excluded_dates: events.excludedDates,
+      notes: events.notes,
+      color: events.color,
+      timezone: events.timezone,
     })
     .from(events)
-    .where(gte(events.startsAt, now))
+    .where(
+      // Today's rows, plus any recurring series that already started but still
+      // reaches into today (the client expands those from the rule, exactly as
+      // /events does).
+      or(
+        and(gte(events.startsAt, day.start), lte(events.startsAt, day.end)),
+        and(
+          ne(events.repeat, "none"),
+          lte(events.startsAt, day.end),
+          or(isNull(events.repeatUntil), gte(events.repeatUntil, day.start))
+        )
+      )
+    )
     .orderBy(asc(events.startsAt))
-    .limit(10);
+    .limit(80);
 
-  const user = c.get("user");
+  // ---- telemetry: the last 24h of agent calls, bucketed by hour -----------
+  const since = new Date(Math.floor((now.getTime() - TELEMETRY_HOURS * HOUR_MS) / HOUR_MS) * HOUR_MS);
+  const crew = await db
+    .select({ id: agents.id, name: agents.name, active: agents.active, lastSeenAt: agents.lastSeenAt })
+    .from(agents)
+    .where(eq(agents.active, true))
+    .orderBy(agents.name);
+
+  let telemetry: {
+    id: string;
+    name: string;
+    calls: number;
+    last_at: string | null;
+    buckets: number[];
+  }[] = [];
+
+  if (crew.length > 0) {
+    const hourExpr = sql`date_trunc('hour', ${activityLog.createdAt})`;
+    const rows = await db
+      .select({
+        agentId: activityLog.agentId,
+        hour: sql<string>`${hourExpr}`.as("hour"),
+        n: count(),
+      })
+      .from(activityLog)
+      .where(
+        and(
+          eq(activityLog.actorType, "agent"),
+          gte(activityLog.createdAt, since),
+          inArray(
+            activityLog.agentId,
+            crew.map((a) => a.id)
+          )
+        )
+      )
+      .groupBy(activityLog.agentId, hourExpr);
+
+    const byAgent = new Map<string, { buckets: number[]; calls: number; lastAt: Date | null }>();
+    for (const a of crew) {
+      byAgent.set(a.id, { buckets: Array.from({ length: TELEMETRY_HOURS }, () => 0), calls: 0, lastAt: null });
+    }
+    for (const row of rows) {
+      if (!row.agentId) continue;
+      const slot = byAgent.get(row.agentId);
+      if (!slot) continue;
+      const hourStart = new Date(row.hour ?? 0).getTime();
+      const idx = Math.floor((hourStart - since.getTime()) / HOUR_MS);
+      const n = Number(row.n) || 0;
+      slot.calls += n;
+      if (idx >= 0 && idx < TELEMETRY_HOURS) slot.buckets[idx] += n;
+    }
+
+    // last activity per agent (separate, cheap query — the group above only
+    // carries hourly totals, not the exact timestamp).
+    const lastRows = await db
+      .select({ agentId: activityLog.agentId, lastAt: sql<string>`max(${activityLog.createdAt})` })
+      .from(activityLog)
+      .where(and(eq(activityLog.actorType, "agent"), inArray(activityLog.agentId, crew.map((a) => a.id))))
+      .groupBy(activityLog.agentId);
+    for (const row of lastRows) {
+      const slot = row.agentId ? byAgent.get(row.agentId) : undefined;
+      if (slot && row.lastAt) slot.lastAt = new Date(row.lastAt);
+    }
+
+    telemetry = crew.map((a) => {
+      const slot = byAgent.get(a.id)!;
+      const last = slot.lastAt ?? a.lastSeenAt ?? null;
+      return {
+        id: a.id,
+        name: a.name,
+        calls: slot.calls,
+        last_at: last ? last.toISOString() : null,
+        buckets: slot.buckets,
+      };
+    });
+  }
+
   const [prefsRow] = await db
     .select({ prefs: userPrefs.prefs })
     .from(userPrefs)
     .where(eq(userPrefs.userId, user.id));
 
+  // The capture field needs somewhere to drop the card: the owner's first
+  // board (cards only exist inside a board, and a board inside a space).
+  const [boardRow] = await db
+    .select({ id: boards.id })
+    .from(boards)
+    .innerJoin(spaces, eq(boards.spaceId, spaces.id))
+    .where(eq(spaces.ownerId, user.id))
+    .orderBy(asc(boards.createdAt))
+    .limit(1);
+
   return c.json({
     now: now.toISOString(),
+    timezone: timeZone,
     pending_tasks: pendingRow?.value ?? 0,
+    board_id: boardRow?.id ?? null,
     kanban_items: kanbanRows,
     upcoming_events: eventRows,
     background_image: prefsRow?.prefs.backgroundImage ?? null,
+    /* The account's own priority levels (label/weight/colour) so the queue can
+       print the level the owner defined instead of a hardcoded P0–P3 ramp. */
+    priorities: Array.isArray(prefsRow?.prefs.priorities) ? prefsRow.prefs.priorities : null,
+    totals: {
+      open_cards: pendingRow?.value ?? 0,
+      due_today: dueTodayRow?.value ?? 0,
+      unread: unreadRow?.value ?? 0,
+      done_today: doneTodayRow?.value ?? 0,
+      crew_online: telemetry.filter((a) => a.last_at && now.getTime() - Date.parse(a.last_at) < 15 * 60_000)
+        .length,
+      crew_total: crew.length,
+    },
+    telemetry: { window_hours: TELEMETRY_HOURS, agents: telemetry },
   });
 });

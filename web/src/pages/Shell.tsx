@@ -1,22 +1,25 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { NavLink, Navigate, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import { BrandMark } from "../components/BrandMark";
+import { JumpPalette } from "../components/JumpPalette";
 import { SwUpdateBadge } from "../components/SwUpdateBadge";
 import { BG_PRESET_KEYS, BG_PRESET_STORAGE } from "../components/CabinBackground";
 import { useAuth } from "../hooks/useAuth";
 import { useI18n } from "../i18n";
 import { displayNameOf, initialsOf } from "../lib/user";
-import { relativeTime } from "./AgentsPage";
+
 import type { Agent } from "../types";
 import "../shell.css";
+
+export { BrandMark };
 
 const AGENTS_REFRESH_MS = 60_000;
 
@@ -72,10 +75,14 @@ type NavEntry = {
   to: string;
   /* Full label — sidebar row, aria-label, tooltip, topbar title. */
   labelKey: string;
-  /* Bottom-nav caption. Only the five bar destinations carry one (every
+  /* Bottom-nav caption. Only the four bar destinations carry one (every
      translation is validated to <= 8 characters so it fits one phone cell);
      everything else falls back to the full label. */
   shortKey?: string;
+  /* Mono kicker printed beside the page title in the 56px topbar. */
+  kickerKey: string;
+  /* ⌘/Ctrl + digit shortcut, shown as a chip in the sidebar row. */
+  shortcut?: string;
   icon: JSX.Element;
 };
 
@@ -86,11 +93,15 @@ const NAV: Record<NavId, NavEntry> = {
     to: "/cockpit",
     labelKey: "nav.cockpit",
     shortKey: "nav.short.cockpit",
-    /* crosshair / reticle */
+    kickerKey: "nav.kicker.cockpit",
+    shortcut: "⌘1",
+    /* command grid: four panes, the shape of the cockpit itself */
     icon: (
       <svg {...ICON}>
-        <circle cx="12" cy="12" r="6.4" />
-        <path d="M12 2.6v3.4M12 18v3.4M2.6 12H6M18 12h3.4" />
+        <rect x="3" y="3" width="7.5" height="7.5" rx="2" />
+        <rect x="13.5" y="3" width="7.5" height="7.5" rx="2" />
+        <rect x="3" y="13.5" width="7.5" height="7.5" rx="2" />
+        <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" />
       </svg>
     ),
   },
@@ -98,11 +109,14 @@ const NAV: Record<NavId, NavEntry> = {
     to: "/kanban",
     labelKey: "nav.board",
     shortKey: "nav.short.board",
-    /* kanban: three columns of different heights inside a frame */
+    kickerKey: "nav.kicker.board",
+    shortcut: "⌘2",
+    /* board: three lanes of different heights */
     icon: (
       <svg {...ICON}>
-        <rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.6" />
-        <path d="M7.9 16.4V9.8M12 16.4V7.6M16.1 16.4v-4.6" />
+        <rect x="3" y="4" width="5.5" height="16" rx="1.6" />
+        <rect x="9.25" y="4" width="5.5" height="11" rx="1.6" />
+        <rect x="15.5" y="4" width="5.5" height="14" rx="1.6" />
       </svg>
     ),
   },
@@ -110,13 +124,13 @@ const NAV: Record<NavId, NavEntry> = {
     to: "/chronology",
     labelKey: "nav.chronology",
     shortKey: "nav.short.chronology",
-    /* chronology: a vertical rail with two stops and their entry lines */
+    kickerKey: "nav.kicker.chronology",
+    shortcut: "⌘3",
+    /* calendar: a month frame with its two binder tabs */
     icon: (
       <svg {...ICON}>
-        <path d="M6.6 4.4v15.2" />
-        <circle cx="6.6" cy="8.4" r="1.9" />
-        <circle cx="6.6" cy="16.2" r="1.9" />
-        <path d="M11.2 8.4h7.2M11.2 16.2h4.8" />
+        <rect x="3" y="5" width="18" height="16" rx="2.4" />
+        <path d="M3 10h18M8 3v4M16 3v4" />
       </svg>
     ),
   },
@@ -124,12 +138,13 @@ const NAV: Record<NavId, NavEntry> = {
     to: "/docs",
     labelKey: "nav.workspace",
     shortKey: "nav.short.workspace",
-    /* workspace: a sheet with a folded corner and two text lines */
+    kickerKey: "nav.kicker.workspace",
+    shortcut: "⌘4",
+    /* workspace: a sheet with a folded corner */
     icon: (
       <svg {...ICON}>
-        <path d="M13.8 3.6H6.6a2 2 0 0 0-2 2v12.8a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2V8.2z" />
-        <path d="M13.8 3.6v2.6a2 2 0 0 0 2 2h2.6" />
-        <path d="M8.4 13.2h7.2M8.4 16.6h4.6" />
+        <path d="M4 4h10l6 6v10H4z" />
+        <path d="M14 4v6h6" />
       </svg>
     ),
   },
@@ -137,30 +152,31 @@ const NAV: Record<NavId, NavEntry> = {
     to: "/vault",
     labelKey: "nav.vault",
     shortKey: "nav.short.vault",
-    /* vault: a hexagonal gem with a keyhole at its heart */
+    kickerKey: "nav.kicker.vault",
+    /* vault: a padlock */
     icon: (
       <svg {...ICON}>
-        <path d="M12 3.2l7.5 4.3v9L12 20.8 4.5 16.5v-9z" />
-        <circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none" />
+        <rect x="4" y="10" width="16" height="10" rx="2.2" />
+        <path d="M8 10V7.5a4 4 0 0 1 8 0V10" />
       </svg>
     ),
   },
   agents: {
     to: "/agents",
     labelKey: "nav.agents",
-    /* agents: two small nodes linked to one larger hub */
+    kickerKey: "nav.kicker.agents",
+    /* agents: a core with radial spokes */
     icon: (
       <svg {...ICON}>
-        <circle cx="12" cy="7.4" r="2.7" />
-        <circle cx="5.4" cy="16.8" r="1.9" />
-        <circle cx="18.6" cy="16.8" r="1.9" />
-        <path d="M10.4 9.6 6.6 15.1M13.6 9.6l3.8 5.5" />
+        <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
+        <circle cx="12" cy="12" r="3.4" />
       </svg>
     ),
   },
   people: {
     to: "/friends",
     labelKey: "nav.people",
+    kickerKey: "nav.kicker.people",
     /* people: two figures, the nearer one filled at the shoulder */
     icon: (
       <svg {...ICON}>
@@ -174,6 +190,7 @@ const NAV: Record<NavId, NavEntry> = {
   settings: {
     to: "/settings",
     labelKey: "nav.settings",
+    kickerKey: "nav.kicker.settings",
     /* settings: two slider rails with an offset knob each */
     icon: (
       <svg {...ICON}>
@@ -189,18 +206,17 @@ const NAV: Record<NavId, NavEntry> = {
    different cuts of the same catalogue, so a destination can never exist in one
    and be missing from the other:
 
-     sidebar primary    Cockpit, Mission Board, Chronology, Workstation, Vault
-     sidebar secondary  Agents, People, Settings      (below the hairline rule)
-     bottom bar         Board, Chronology, COCKPIT, Workstation, Vault
-     drawer (phones)    Agents, People, Settings
+     sidebar primary    Cockpit ⌘1, Task board ⌘2, Calendar ⌘3, Workspace ⌘4
+     sidebar secondary  Vault, Agents, People, Settings (below the hairline rule)
+     bottom bar         Cockpit, Board, Calendar, Docs
+     drawer (phones)    Vault, Agents, People, Settings
 
-   The phone bar deliberately stops at five: everything beyond the five daily
-   destinations lives in the top-left drawer so the centre tab stays the point
-   of gravity. */
-const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "workspace", "vault"];
-const SIDEBAR_SECONDARY: NavId[] = ["agents", "people", "settings"];
-const BOTTOM_BAR: NavId[] = ["board", "chronology", "cockpit", "workspace", "vault"];
-const DRAWER: NavId[] = ["agents", "people", "settings"];
+   The phone bar deliberately stops at four: everything beyond the daily
+   destinations lives in the top-left drawer. */
+const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "workspace"];
+const SIDEBAR_SECONDARY: NavId[] = ["vault", "agents", "people", "settings"];
+const BOTTOM_BAR: NavId[] = ["cockpit", "board", "chronology", "workspace"];
+const DRAWER: NavId[] = ["vault", "agents", "people", "settings"];
 
 const ALL_NAV: NavId[] = [...SIDEBAR_PRIMARY, ...SIDEBAR_SECONDARY];
 
@@ -234,46 +250,10 @@ function useMediaQuery(query: string): boolean {
 }
 
 /* ---------------------------------------------------------------------------
-   The Project Crescent mark: a crescent slice lit by an orbital arc, with a
-   four-point glint. One inline SVG, used by the sidebar brand and the top
-   status strip — the favicon is the same drawing.
+   The Project Crescent mark lives in ../components/BrandMark (a rounded night
+   tile carrying the crescent glyph, re-exported above for older callers) — the
+   same drawing the favicon and the PWA icons are generated from.
    ------------------------------------------------------------------------- */
-export function BrandMark({ size = 28 }: { size?: number }) {
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const grad = `fcBrand-${uid}`;
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 32 32"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <defs>
-        <linearGradient id={grad} gradientUnits="userSpaceOnUse" x1="0" y1="6.4" x2="0" y2="26.4">
-          <stop offset="0" stopColor="#22d3ee" />
-          <stop offset="0.5" stopColor="#0ea5e9" />
-          <stop offset="1" stopColor="#0369a1" />
-        </linearGradient>
-      </defs>
-      <path
-        d="M19.405 24.682A10 10 0 1 1 15.302 6.513A9.7 9.7 0 0 0 19.405 24.682Z"
-        fill={`url(#${grad})`}
-      />
-      <path
-        d="M27.04 11.991A12.6 4.8 -20 0 1 3.36 20.609"
-        stroke="rgba(240,250,255,0.85)"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M24.8 4.2L25.3 6.5L27.6 7L25.3 7.5L24.8 9.8L24.3 7.5L22 7L24.3 6.5Z"
-        fill="rgba(240,250,255,0.92)"
-      />
-    </svg>
-  );
-}
 
 /* The wallpaper preset the browser last chose (see CabinBackground). */
 function readStoredPreset(): string | null {
@@ -290,9 +270,12 @@ export function Shell() {
   const { user, loading } = useAuth();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [jumpOpen, setJumpOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const jumpButtonRef = useRef<HTMLButtonElement | null>(null);
   const location = useLocation();
+  const navigate = useNavigate();
   const railed = useMediaQuery(STACK_QUERY);
   const compact = useMediaQuery(COMPACT_QUERY);
 
@@ -393,6 +376,33 @@ export function Shell() {
     if (!compact) setMenuOpen(false);
   }, [compact]);
 
+  /* Deck shortcuts: ⌘/Ctrl+1…4 jump to the four daily destinations, ⌘K (or
+     Ctrl+K on Windows/Linux) raises the jump palette. Bound on window so they
+     work from any page; a page's own handler still runs first. */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setJumpOpen((open) => !open);
+        return;
+      }
+      const digit = Number(event.key);
+      if (digit >= 1 && digit <= SIDEBAR_PRIMARY.length) {
+        event.preventDefault();
+        navigate(NAV[SIDEBAR_PRIMARY[digit - 1]].to);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navigate]);
+
+  const closeJump = useCallback(() => {
+    setJumpOpen(false);
+    // Focus returns to the field that opened the palette.
+    requestAnimationFrame(() => jumpButtonRef.current?.focus());
+  }, []);
+
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
     // Focus goes back to the control that opened the panel (a11y: the drawer
@@ -447,16 +457,34 @@ export function Shell() {
   // The status strip titles itself from the route.
   const route = location.pathname.replace(/\/+$/, "");
   const titleRoute = ROUTE_ALIAS[route] ?? route;
+  const navHit = useMemo(
+    () => ALL_NAV.map((id) => NAV[id]).find((item) => item.to === titleRoute),
+    [titleRoute]
+  );
   const pageTitle = useMemo(() => {
-    const hit = ALL_NAV.map((id) => NAV[id]).find((item) => item.to === titleRoute);
     // Unrouted / nested paths fall back to the product name, which stays
     // untranslated (it is a brand).
-    return hit ? t(hit.labelKey) : "Project Crescent";
-  }, [titleRoute, t]);
+    return navHit ? t(navHit.labelKey) : "Project Crescent";
+  }, [navHit, t]);
+  // The mono kicker beside the title: the section's own register (COMMAND DECK
+  // on the cockpit, MISSION BOARD on the board…), falling back to the product
+  // kicker on an unrouted path.
+  const pageKicker = navHit ? t(navHit.kickerKey) : t("nav.brandKicker");
 
   /* Only live keys light the topbar LEDs and feed the count chip — the rail
      below still lists revoked keys so their own state stays visible. */
   const activeAgents = useMemo(() => agents.filter((a) => a.active), [agents]);
+
+  // The footer role line pairs who you are with the zone the deck is running in
+  // — the same zone the hero clock prints. Read it above the loading/redirect
+  // guards so the hook order never changes between renders.
+  const zone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      return "UTC";
+    }
+  }, []);
 
   if (loading) {
     return <div className="boot-screen">{t("common.loading")}</div>;
@@ -489,6 +517,11 @@ export function Shell() {
           {item.icon}
         </span>
         <span className={variant === "drawer" ? "fc-drawer-label" : "fc-nav-label"}>{label}</span>
+        {variant === "sidebar" && item.shortcut && (
+          <kbd className="fc-nav-k" aria-hidden="true">
+            {item.shortcut}
+          </kbd>
+        )}
       </NavLink>
     );
   };
@@ -497,64 +530,43 @@ export function Shell() {
     <div className={`dashboard fc-shell${railed ? " fc-shell--rail" : ""}`}>
       <aside className="sidebar fc-sidebar" style={compact ? { display: "none" } : undefined}>
         <div className="fc-brand">
+          <BrandMark size={26} />
           <span className="fc-brand-text">
             <b>Project Crescent</b>
-            <span>{t("nav.console")}</span>
+            <span>{t("nav.brandKicker")}</span>
           </span>
         </div>
 
         <nav className="fc-nav" aria-label={t("nav.sections")}>
-          {/* primary: the five daily destinations, Vault last of them */}
+          {/* primary: the four daily destinations, each with its ⌘ digit */}
           {SIDEBAR_PRIMARY.map((id) => navRow(id, "sidebar"))}
           <div className="fc-nav-sep" role="presentation" />
           {/* secondary: account-scoped destinations, behind the rule */}
           {SIDEBAR_SECONDARY.map((id) => navRow(id, "sidebar"))}
         </nav>
 
-        <div className="fc-agents">
-          <div className="fc-agents-title">{t("nav.agentStatus")}</div>
-          <div className="fc-agents-list">
-            {agents.length === 0 && (
-              <div className="fc-agent-row">
-                <span className="fc-agent-dot idle" aria-hidden="true" />
-                <span className="fc-agent-name">{t("nav.noAgents")}</span>
-              </div>
-            )}
-            {agents.map((agent) => (
-              <div
-                key={agent.id}
-                className="fc-agent-row"
-                title={`${agent.name} · ${
-                  agent.active ? t("nav.active") : "REVOKED"
-                } · ${relativeTime(agent.lastSeenAt)}`}
-              >
-                <span
-                  className={`fc-agent-dot${agent.active ? "" : " idle"}`}
-                  aria-hidden="true"
-                />
-                <span className="fc-agent-name">{agent.name}</span>
-                <span className="fc-agent-status">
-                  {agent.active ? t("nav.active") : "REVOKED"} ·{" "}
-                  {relativeTime(agent.lastSeenAt)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
         <div className="fc-sidebar-footer" title={user.email}>
-          <span className="fc-user-chip">
+          {/* The deck's own health line. It reads "Systems nominal" while at
+              least one agent key is live, and says so plainly when none is —
+              the crew *list* now lives in the Cockpit's Telemetry widget, so
+              the rail only carries the verdict. */}
+          <div className={`fc-sys${activeAgents.length > 0 ? "" : " is-down"}`}>
+            <span className="fc-sys-dot" aria-hidden="true" />
+            {activeAgents.length > 0 ? t("nav.systemsNominal") : t("nav.systemsDegraded")}
+          </div>
+          <div className="fc-me">
             <span className="fc-user-avatar" aria-hidden="true">
               {identityInitials}
             </span>
-            <span
-              className="fc-user-email fc-user-name"
-              title={user.email}
-              onClick={(e) => e.preventDefault()}
-            >
-              {identityName}
+            <span className="fc-me-text">
+              <span className="fc-me-name" title={user.email}>
+                {identityName}
+              </span>
+              <span className="fc-me-role">
+                {t("nav.owner")} · {zone}
+              </span>
             </span>
-          </span>
+          </div>
         </div>
       </aside>
 
@@ -577,8 +589,43 @@ export function Shell() {
             <span />
           </span>
         </button>
-        <span className="fc-topbar-title">{pageTitle}</span>
-        <span className="fc-topbar-path">{route}</span>
+        {/* Phones carry the mark in the strip (the sidebar is gone there). */}
+        <span className="fc-topbar-mark-wrap">
+          <BrandMark size={22} />
+        </span>
+        <div className="fc-topbar-head">
+          <span className="fc-topbar-title">{pageTitle}</span>
+          <span className="fc-topbar-kicker">{pageKicker}</span>
+        </div>
+
+        {/* The ⌘K jump field. It is a button, not an input: typing happens in
+            the palette, so focus (and Escape) behave in one place only. */}
+        <button
+          ref={jumpButtonRef}
+          type="button"
+          className="fc-jump"
+          aria-label={t("nav.jumpAria")}
+          aria-haspopup="dialog"
+          aria-expanded={jumpOpen}
+          title={t("nav.jumpAria")}
+          onClick={() => setJumpOpen(true)}
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="m16.5 16.5 4 4" strokeLinecap="round" />
+          </svg>
+          <span className="fc-jump-text">{t("nav.jump")}</span>
+          <kbd className="fc-jump-kbd">⌘K</kbd>
+        </button>
+
         <div className="fc-topbar-meta">
           <span className="fc-topbar-leds" aria-hidden="true">
             {activeAgents.length === 0 ? (
@@ -591,8 +638,8 @@ export function Shell() {
             {/* Singular/plural are separate keys: {{count}} interpolation with
                 no ICU keeps every catalogue a flat string table. */}
             {activeAgents.length === 1
-              ? t("nav.agentCountOne")
-              : t("nav.agentCount", { count: activeAgents.length })}
+              ? t("nav.liveCountOne")
+              : t("nav.liveCount", { count: activeAgents.length })}
           </span>
         </div>
       </header>
@@ -636,6 +683,10 @@ export function Shell() {
           );
         })}
       </nav>
+
+      {/* ⌘K palette: a launcher over the whole shell, so it lives here rather
+          than inside any page. */}
+      <JumpPalette open={jumpOpen} onClose={closeJump} />
 
       {/* The drawer exists in the DOM at all widths (it transitions, and a
           display:none toggle cannot animate); CSS only reveals it ≤760px. */}

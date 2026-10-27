@@ -11,6 +11,7 @@ import { agentAdminRoutes } from "./routes/agents.js";
 import { userKanbanRoutes, agentKanbanRoutes } from "./routes/kanban.js";
 import { eventRoutes, agentEventRoutes } from "./routes/events.js";
 import { cockpitRoutes } from "./routes/cockpit.js";
+import { jumpRoutes } from "./routes/jump.js";
 import { activityRoutes } from "./routes/activity.js";
 import { backgroundRoutes } from "./routes/background.js";
 import { userPrefsRoutes } from "./routes/prefs.js";
@@ -46,6 +47,8 @@ app.route("/api/user", agentAdminRoutes);
 app.route("/api/user", userKanbanRoutes);
 app.route("/api/user", eventRoutes);
 app.route("/api/user", cockpitRoutes);
+// ⌘K "jump to…" — titles across cards, events, pages and agents.
+app.route("/api/user", jumpRoutes);
 app.route("/api/user", activityRoutes);
 app.route("/api/user", backgroundRoutes);
 // Generic per-account prefs (jsonb bag; PATCH shallow-merges the keys it gets).

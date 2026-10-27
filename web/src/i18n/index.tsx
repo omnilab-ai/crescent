@@ -109,8 +109,42 @@ export interface NavMessages {
   agentStatus: string;
   noAgents: string;
   active: string;
+  /** "{{count}} agents" / "1 agent" — the sidebar/topbar count chip. */
   agentCount: string;
   agentCountOne: string;
+  /** "{{count}} agents live" / "1 agent live" — the topbar's live count. */
+  liveCount: string;
+  liveCountOne: string;
+  /** Mono kicker printed beside the page title in the 56px topbar. */
+  kicker: {
+    cockpit: string;
+    board: string;
+    chronology: string;
+    workspace: string;
+    vault: string;
+    agents: string;
+    people: string;
+    settings: string;
+  };
+  /** ⌘K field placeholder. */
+  jump: string;
+  jumpAria: string;
+  /** Palette empty/hint states and the kind chips. */
+  jumpEmpty: string;
+  jumpHint: string;
+  jumpKind: {
+    card: string;
+    event: string;
+    page: string;
+    agent: string;
+  };
+  /** Sidebar brand kicker under the product name. */
+  brandKicker: string;
+  /** Sidebar floor status pill. */
+  systemsNominal: string;
+  systemsDegraded: string;
+  /** Sidebar footer role line under the user name. */
+  owner: string;
 }
 
 export interface CommonMessages {
@@ -203,6 +237,61 @@ export interface CockpitMessages {
   memoCreateError: string;
   memoSaveError: string;
   memoDeleteError: string;
+
+  /* ---- Command Deck (variant A) ------------------------------------------
+     The cockpit hero band, stat strip, flight plan, queue and telemetry. */
+  /** aria-label of the hero band (time, date, moon). */
+  heroAria: string;
+  illuminated: string;
+  nextFull: string;
+  nextNew: string;
+  nextUp: string;
+  liveNow: string;
+  inMinutes: string;
+  inHoursMinutes: string;
+  freeUntil: string;
+  inSession: string;
+  /** Stat strip labels + sub-lines. */
+  statInFlight: string;
+  statDueToday: string;
+  statUnread: string;
+  statCrew: string;
+  statCards: string;
+  statMsgs: string;
+  /** Flight plan. */
+  flightPlan: string;
+  blocksBooked: string;
+  openCalendar: string;
+  planEmpty: string;
+  hardDeadline: string;
+  nowLabel: string;
+  /** Memos list. */
+  memos: string;
+  newMemo: string;
+  memoPlaceholder: string;
+  memoEmpty: string;
+  /** My queue. */
+  myQueue: string;
+  openCount: string;
+  capturePlaceholder: string;
+  dueTodayAt: string;
+  overdueBy: string;
+  dueOn: string;
+  unassigned: string;
+  /** Telemetry widget. */
+  telemetry: string;
+  window24h: string;
+  agentCalls: string;
+  agentIdle: string;
+  agentsLink: string;
+  /** Kanban column labels — the queue's status pills. */
+  column: {
+    inbox: string;
+    backlog: string;
+    doing: string;
+    review: string;
+    done: string;
+  };
 }
 
 export interface AgentsMessages {
@@ -260,6 +349,32 @@ export const EN: Messages = {
     active: "Active",
     agentCount: "{{count}} agents",
     agentCountOne: "1 agent",
+    liveCount: "{{count}} agents live",
+    liveCountOne: "1 agent live",
+    kicker: {
+      cockpit: "Command deck",
+      board: "Mission board",
+      chronology: "Chronology",
+      workspace: "Workstation",
+      vault: "Credential vault",
+      agents: "Agent registry",
+      people: "Crew",
+      settings: "Preferences",
+    },
+    jump: "Jump to card, event, page or agent",
+    jumpAria: "Search cards, events, pages and agents",
+    jumpEmpty: "No matches",
+    jumpHint: "Keep typing — two characters minimum",
+    jumpKind: {
+      card: "Card",
+      event: "Event",
+      page: "Page",
+      agent: "Agent",
+    },
+    brandKicker: "Command deck",
+    systemsNominal: "Systems nominal",
+    systemsDegraded: "Agent link down",
+    owner: "Owner",
   },
   common: {
     save: "Save",
@@ -340,6 +455,53 @@ export const EN: Messages = {
     memoCreateError: "Could not create memo.",
     memoSaveError: "Could not save memo.",
     memoDeleteError: "Could not delete memo.",
+
+    /* ---- Command Deck (variant A) ---- */
+    heroAria: "Time, date and moon",
+    illuminated: "{{pct}}% illuminated",
+    nextFull: "Full · {{date}}",
+    nextNew: "New · {{date}}",
+    nextUp: "Next up",
+    liveNow: "live now",
+    inMinutes: "in {{count}}m",
+    inHoursMinutes: "in {{hours}}h {{minutes}}m",
+    freeUntil: "Focus window · free until {{time}}",
+    inSession: "In session · until {{time}}",
+    statInFlight: "In flight",
+    statDueToday: "Due today",
+    statUnread: "Unread signals",
+    statCrew: "Crew online",
+    statCards: "cards",
+    statMsgs: "msgs",
+    flightPlan: "Today’s flight plan",
+    blocksBooked: "{{count}} blocks · {{hours}}h {{minutes}}m booked",
+    openCalendar: "Open calendar",
+    planEmpty: "Nothing on the flight plan today.",
+    hardDeadline: "Hard deadline",
+    nowLabel: "NOW {{time}}",
+    memos: "Memos",
+    newMemo: "+ New",
+    memoPlaceholder: "Capture a memo…",
+    memoEmpty: "No memos yet.",
+    myQueue: "My queue",
+    openCount: "{{count}} open",
+    capturePlaceholder: "Capture a card or memo…",
+    dueTodayAt: "Due today {{time}}",
+    overdueBy: "Overdue {{duration}}",
+    dueOn: "Due {{date}}",
+    unassigned: "unassigned",
+    telemetry: "Telemetry",
+    window24h: "24h",
+    agentCalls: "{{count}} calls",
+    agentIdle: "idle",
+    agentsLink: "Agents",
+    column: {
+      inbox: "Inbox",
+      backlog: "Backlog",
+      doing: "In progress",
+      review: "In review",
+      done: "Done",
+    },
   },
   agents: {
     title: "Agents",

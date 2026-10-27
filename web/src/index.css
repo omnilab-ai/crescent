@@ -110,10 +110,11 @@
 
   /* Shell chrome geometry (stage 1 layout). The sidebar is 224px wide on the
      desktop stack, collapses to a 56px icon rail on tablets and gives way to
-     the bottom tab bar on phones; the status strip is 44px tall. */
+     the bottom tab bar on phones; the status strip is 56px tall (50px on
+     phones, where the header is a single compact line). */
   --fc-sidebar-w: 224px;
   --fc-rail-w: 56px;
-  --fc-topbar-h: 44px;
+  --fc-topbar-h: 56px;
 
   /* Cabin background: the default wallpaper is "Glacier Dawn" — a calm
      layered gradient: a cool sky wash on top, a glacier field below, ONE
@@ -609,6 +610,17 @@ body::after {
 
 .login-brand h1 {
   font-family: var(--font-sans);
+}
+
+/* mono kicker under the brand lockup — same "COMMAND DECK" register as the
+   topbar in the app shell. */
+.login-kicker {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--frost-ink-dim);
 }
 
 /* ---------- login: moon command strip beside the frosted pane ---------- */
@@ -2142,4 +2154,23 @@ input[type="time"] {
   body[data-typing="1"] .bottom-nav {
     display: none;
   }
+}
+
+/* ---------- the Crescent mark (rounded tile + crescent glyph) ------------
+   Shared by the sidebar/phone header, the login page and every other surface
+   that shows the product mark. The tile is always the dark one, even on a
+   light page: a bare glyph on the canvas reads as an icon, not as the brand.
+   The favicon and the PWA/apple-touch PNGs are generated from the same two
+   values — see web/src/components/BrandMark.tsx and scripts/icons.mjs. */
+.crescent-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: linear-gradient(160deg, #0b1a2b, #16324c);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 14px -10px #0b1a2b;
 }

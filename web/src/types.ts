@@ -173,6 +173,7 @@ export type CockpitKanbanItem = {
   /** First-class assignment: "user" or an agent id ("" unassigned). New field;
    *  assignee_agent_id is the legacy snapshot the cockpit endpoint still sends. */
   assigned_to?: string | null;
+  created_at?: string;
 };
 
 export type CockpitEvent = {
@@ -180,14 +181,69 @@ export type CockpitEvent = {
   title: string;
   starts_at: string;
   kind: "event" | "reminder";
+  /** The Command Deck timeline needs the end of a block to draw its duration
+   *  and to decide whether it is done; older rows carry null. */
+  ends_at?: string | null;
+  all_day?: boolean;
+  repeat?: "none" | "daily" | "weekly" | "monthly" | "monthly-weekday" | "yearly" | null;
+  repeat_until?: string | null;
+  /** Only monthly-weekday series use these two. */
+  repeat_weekday?: number | null;
+  repeat_occurrence?: number | null;
+  excluded_dates?: string[] | null;
+  notes?: string | null;
+  color?: string | null;
+  timezone?: string | null;
+};
+
+/** One user-defined priority level (`user_prefs.prefs.priorities`). */
+export type PriorityLevelPref = {
+  id: string;
+  label: string;
+  /** Ranking weight 0…1 — sorting reads this, never the array index. */
+  value: number;
+  color: string;
+};
+
+/** Per-agent 24h call history for the telemetry widget. */
+export type CockpitTelemetryAgent = {
+  id: string;
+  name: string;
+  calls: number;
+  last_at: string | null;
+  /** Hourly call counts, oldest → newest, `window_hours` entries. */
+  buckets: number[];
 };
 
 export type CockpitData = {
   now: string;
+  /** The owner's IANA zone — the day the stat strip counts and the zone the
+   *  hero clock prints. */
+  timezone?: string;
   pending_tasks: number;
+  /** Where the queue's capture field drops a new card; null if the owner has
+   *  no board yet (the field then stays disabled). */
+  board_id?: string | null;
+  /** The account's priority levels, positional (index 0 = "none"). */
+  priorities?: PriorityLevelPref[] | null;
   background_image: string | null;
   kanban_items: CockpitKanbanItem[];
   upcoming_events: CockpitEvent[];
+  /** Today's clocks, counted server-side so the client never has to guess a
+   *  timezone to bucket the owner's day. */
+  totals?: {
+    open_cards: number;
+    due_today: number;
+    unread: number;
+    /** Cards moved to Done since local midnight — the queue ring's numerator. */
+    done_today?: number;
+    crew_online: number;
+    crew_total: number;
+  };
+  telemetry?: {
+    window_hours: number;
+    agents: CockpitTelemetryAgent[];
+  };
 };
 
 export type ActivityActor = {

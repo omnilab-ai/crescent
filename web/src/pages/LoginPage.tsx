@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Navigate, useLocation } from "react-router-dom";
+import { BrandMark } from "../components/BrandMark";
 import { MoonDisc } from "../components/MoonDisc";
 import { useAuth } from "../hooks/useAuth";
 import { moonIllumination, moonName, moonPhase } from "../lib/moon";
@@ -179,8 +180,10 @@ export function LoginPage() {
       <LoginStrip />
       <form className="login-card" onSubmit={onSubmit}>
         <div className="login-brand">
+          <BrandMark size={40} className="login-mark" />
           <h1>Project Crescent</h1>
           <p className="muted">Agent Native Mission Control</p>
+          <p className="login-kicker">Command deck</p>
         </div>
         {mode === "register" && (
           <p className="hint">

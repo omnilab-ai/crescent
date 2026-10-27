@@ -573,6 +573,21 @@ export const pageAttachments = pgTable(
 export type UserPrefs = {
   /** URL served by GET /api/user/background-image, or null for the default texture. */
   backgroundImage?: string | null;
+  /** The account's priority levels (positional: index 0 is "none"). Owned by
+   *  the board's Priorities block; the cockpit prints these labels/colours. */
+  priorities?: PriorityLevelPref[];
+  /** Everything else a page keeps in the same bag (event colours, view state…). */
+  [key: string]: unknown;
+};
+
+/** One user-defined priority level, as stored in `user_prefs.prefs.priorities`. */
+export type PriorityLevelPref = {
+  id: string;
+  label: string;
+  /** Ranking weight 0…1; sorting reads this, never the array index. */
+  value: number;
+  /** #rrggbb */
+  color: string;
 };
 
 /**

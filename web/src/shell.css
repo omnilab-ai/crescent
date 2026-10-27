@@ -85,16 +85,18 @@
   border-bottom: 1px solid var(--frost-hair-soft);
 }
 
+/* Fallback tile for a caller that renders its own initial instead of the
+   BrandMark svg (kept so older markup still reads as a mark, not an empty box). */
 .fc-brand-mark {
   width: 26px;
   height: 26px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 7px;
-  background: linear-gradient(150deg, #0ea5e9 0%, #22d3ee 100%);
-  box-shadow: 0 6px 14px -8px rgba(14, 165, 233, 0.9);
-  color: #ffffff;
+  border-radius: 9px;
+  background: linear-gradient(160deg, #0b1a2b, #16324c);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 14px -10px #0b1a2b;
+  color: #dceaff;
   font-family: var(--frost-mono);
   font-size: 12px;
   font-weight: 700;
@@ -107,13 +109,16 @@
   min-width: 0;
 }
 
+/* The product name is a brand, so it stays sentence case and untranslated
+   (the mockup prints "Crescent"; the app's full name is Project Crescent). */
 .fc-brand-text b {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--frost-ink);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fc-brand-text span {
@@ -132,6 +137,12 @@
   flex-direction: column;
   gap: 2px;
   min-height: 0;
+  /* the nav is the only growing region: the status pill + identity chip stay
+     pinned to the floor of the rail */
+  flex: 1 1 auto;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--frost-hair-strong) transparent;
 }
 
 .fc-nav-sep {
@@ -214,6 +225,37 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* The ⌘ digit chip on the four primary rows. Quiet until the row is hovered or
+   active, so the rail reads as labels first and shortcuts second. */
+.fc-nav-k {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--frost-hair);
+  background: rgba(255, 255, 255, 0.7);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  color: var(--frost-ink-3);
+  opacity: 0.72;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+.fc-nav-link:hover .fc-nav-k,
+.fc-nav-link.active .fc-nav-k {
+  opacity: 1;
+  color: var(--frost-ink-2);
+}
+
+.fc-nav-link.active .fc-nav-k {
+  border-color: rgba(14, 165, 233, 0.28);
+  background: #ffffff;
 }
 
 /* ---------- agent status ---------- */
@@ -306,9 +348,89 @@
 /* ---------- sidebar footer ---------- */
 
 .fc-sidebar-footer {
+  margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--frost-hair-soft);
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+}
+
+/* The deck's health verdict. Teal dot + sentence case when the crew is up;
+   the rose-free steel variant when every agent key is revoked, so the rail
+   never cries wolf in red. */
+.fc-sys {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: rgba(20, 184, 166, 0.08);
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #0f766e;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-sys.is-down {
+  background: rgba(15, 23, 42, 0.05);
+  color: var(--frost-ink-3);
+}
+
+.fc-sys-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--frost-teal);
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.16);
+}
+
+.fc-sys.is-down .fc-sys-dot {
+  background: rgba(15, 23, 42, 0.28);
+  box-shadow: none;
+}
+
+/* Identity row: initials mark + display name + role/zone line, never wider
+   than the 224px rail. */
+.fc-me {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 2px;
+}
+
+.fc-me-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.fc-me-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--frost-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-me-role {
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--frost-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fc-user-email {
@@ -393,22 +515,97 @@
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
 }
 
-.fc-topbar-title {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--frost-ink);
-  white-space: nowrap;
+/* Phones only: the mark stands in for the missing sidebar brand. */
+.fc-topbar-mark-wrap {
+  display: none;
+  flex: none;
 }
 
-.fc-topbar-path {
+/* Title + mono kicker, stacked. The kicker is the section's register
+   ("COMMAND DECK", "MISSION BOARD", …) and never wraps. */
+.fc-topbar-head {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.fc-topbar-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+  color: var(--frost-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-topbar-kicker {
   font-family: var(--frost-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  line-height: 1.2;
   color: var(--frost-ink-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The ⌘K field. Sits between the title and the crew LEDs, centred in whatever
+   room is left, and never grows past 380px — on a 1440 desk it reads as the
+   mockup's jump bar rather than a full-width search box. */
+.fc-jump {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 380px;
+  min-width: 0;
+  height: 30px;
+  margin: 0 auto;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--frost-ink-3);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.fc-jump:hover {
+  border-color: rgba(14, 165, 233, 0.4);
+  background: #ffffff;
+  color: var(--frost-ink-2);
+}
+
+.fc-jump:focus-visible {
+  outline: none;
+  border-color: var(--frost-ice);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+
+.fc-jump-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-jump-kbd {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--frost-hair);
+  background: var(--frost-panel-2);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  color: var(--frost-ink-3);
 }
 
 .fc-topbar-meta {
@@ -802,6 +999,10 @@
     display: none;
   }
 
+  .fc-nav-k {
+    display: none;
+  }
+
   /* icon-only rail: a slightly larger glyph carries the navigation alone */
   .fc-nav-glyph svg {
     width: 21px;
@@ -842,6 +1043,9 @@
 @media (max-width: 760px) {
   .dashboard.fc-shell {
     grid-template-columns: 1fr;
+    /* phones carry a single-line 50px header, so the deck's height math (and
+       every page that fills the viewport) must follow it */
+    --fc-topbar-h: 50px;
   }
 
   .dashboard .fc-sidebar {
@@ -851,17 +1055,64 @@
   .dashboard .fc-topbar {
     left: 0;
     gap: 8px;
-    padding: 0 14px;
+    padding: 0 12px;
   }
 
-  /* the drawer's entry point: a 34px target on the left edge of the strip */
+  /* the sidebar is gone: the mark moves into the strip */
+  .fc-topbar-mark-wrap {
+    display: grid;
+    place-items: center;
+  }
+
+  .fc-topbar-mark-wrap .crescent-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+  }
+
+  .fc-topbar-mark-wrap .crescent-mark svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  /* the jump field keeps its place but drops to a 34px icon target; the
+     placeholder text would push the title off a 390px strip */
+  .fc-jump {
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    margin: 0 0 0 auto;
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .fc-jump:hover {
+    border-color: var(--frost-hair);
+  }
+
+  .fc-jump-text,
+  .fc-jump-kbd {
+    display: none;
+  }
+
+  .fc-topbar-count {
+    display: none;
+  }
+
+  .fc-topbar-title {
+    font-size: 14px;
+  }
+
+  /* the drawer's entry point: a 40px target on the left edge of the strip */
   .fc-menu-btn {
     display: grid;
     place-items: center;
     flex: none;
-    width: 34px;
-    height: 34px;
-    margin-left: -6px;
+    width: 40px;
+    height: 40px;
+    margin-left: -8px;
     padding: 0;
     border: 1px solid var(--frost-hair);
     border-radius: 10px;
@@ -965,15 +1216,14 @@
     box-shadow: inset 0 2px 0 var(--frost-ice);
   }
 
-  /* ---- the centre cell: Cockpit ------------------------------------------
-     A filled 44px teal medallion lifted out of the bar. The lift is a plain
-     `margin-top: -10px`, which pulls the pill up by 10px while shrinking the
-     cell's flow: 34px pill + 4px gap + 8.5px caption + 6px bottom pad = 52.5px,
-     still inside the 56px min-height. So the bar keeps its 57px (56 + hairline),
-     the neighbours never shift, and nothing needs a taller nav to hold it. */
+  /* ---- the first cell: Cockpit -------------------------------------------
+     The Command Deck bar is four equal cells with no raised medallion: the
+     cockpit is a destination like the other three and its icon sits on the
+     same baseline. The class stays in the markup (it still carries the
+     heavier ink), it just no longer lifts out of the bar. */
   .dashboard .bottom-nav-item--core {
-    align-content: start;
-    padding-top: 0;
+    align-content: center;
+    padding-top: 6px;
     position: relative;
     z-index: 1;
   }
@@ -981,42 +1231,25 @@
   .dashboard .bottom-nav-core {
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
-    margin-top: -10px;
-    border-radius: 15px;
-    background: linear-gradient(155deg, #2dd4bf 0%, var(--frost-teal) 52%, #0d9488 100%);
-    color: #ffffff;
-    box-shadow:
-      0 12px 22px -10px rgba(13, 148, 136, 0.8),
-      0 0 0 1px rgba(13, 148, 136, 0.38),
-      0 0 0 6px rgba(20, 184, 166, 0.12);
+    width: 21px;
+    height: 21px;
   }
 
   .dashboard .bottom-nav-core svg {
-    width: 22px;
-    height: 22px;
+    width: 21px;
+    height: 21px;
     display: block;
   }
 
-  /* heavier ink than the quiet captions, and teal rather than steel */
+  /* the cockpit keeps a slightly stronger caption, but no colour of its own */
   .dashboard .bottom-nav-item--core .bottom-nav-lab {
     font-weight: 800;
     letter-spacing: 0.02em;
-    color: #0f766e;
-  }
-
-  /* the filled medallion already marks the active state: the inset tick the
-     quiet cells use would draw a line straight through the raised button */
-  .dashboard .bottom-nav-item--core.active {
-    box-shadow: none;
+    color: inherit;
   }
 
   .dashboard .bottom-nav-item--core.active .bottom-nav-core {
-    box-shadow:
-      0 14px 26px -9px rgba(13, 148, 136, 0.92),
-      0 0 0 1px rgba(13, 148, 136, 0.55),
-      0 0 0 7px rgba(20, 184, 166, 0.18);
+    box-shadow: none;
   }
 }
 
@@ -1027,5 +1260,205 @@
   .dashboard .bottom-nav-lab {
     font-size: 7.5px;
     letter-spacing: 0;
+  }
+}
+
+/* ===========================================================================
+   ⌘K JUMP PALETTE
+   ---------------------------------------------------------------------------
+   Raised by the topbar's jump field or ⌘K. A scrim + a single 520px panel: an
+   input row, then up to twelve launcher rows. Rows are printed as
+   [kind chip] title … meta so a card, an event, a page and an agent all read
+   the same shape at a glance.
+   =========================================================================== */
+
+.jp-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(14vh, 120px) 16px 16px;
+  background: rgba(11, 26, 43, 0.28);
+  backdrop-filter: blur(3px) saturate(110%);
+  -webkit-backdrop-filter: blur(3px) saturate(110%);
+  animation: jp-fade 120ms ease-out;
+}
+
+.jp-panel {
+  width: min(520px, 100%);
+  max-height: min(62vh, 520px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--frost-hair);
+  border-radius: 14px;
+  background: #fdfeff;
+  box-shadow:
+    0 24px 60px -22px rgba(11, 26, 43, 0.45),
+    0 2px 0 rgba(255, 255, 255, 0.9) inset;
+  animation: jp-rise 140ms ease-out;
+}
+
+.jp-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+  color: var(--frost-ink-3);
+}
+
+.jp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--frost-sans);
+  font-size: 13.5px;
+  color: var(--frost-ink);
+  outline: none;
+}
+
+.jp-input::placeholder {
+  color: var(--frost-ink-3);
+}
+
+.jp-kbd {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--frost-hair);
+  background: var(--frost-panel-2);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  color: var(--frost-ink-3);
+}
+
+.jp-note {
+  margin: 0;
+  padding: 14px 14px 16px;
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+
+.jp-list {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--frost-hair-strong) transparent;
+}
+
+.jp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--frost-ink);
+  cursor: pointer;
+}
+
+.jp-row.is-active {
+  background: var(--frost-ice-wash);
+}
+
+.jp-kind {
+  flex: none;
+  width: 46px;
+  padding: 2px 0;
+  border-radius: 5px;
+  border: 1px solid var(--frost-hair);
+  background: rgba(255, 255, 255, 0.8);
+  font-family: var(--frost-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--frost-ink-3);
+}
+
+.jp-kind--card {
+  border-color: rgba(14, 165, 233, 0.3);
+  color: #0369a1;
+}
+
+.jp-kind--event {
+  border-color: rgba(20, 184, 166, 0.32);
+  color: #0f766e;
+}
+
+.jp-kind--page {
+  border-color: rgba(15, 23, 42, 0.16);
+  color: var(--frost-ink-2);
+}
+
+.jp-kind--agent {
+  border-color: rgba(245, 158, 11, 0.34);
+  color: #b45309;
+}
+
+.jp-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jp-meta {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+
+@keyframes jp-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes jp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jp-scrim,
+  .jp-panel {
+    animation: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .jp-scrim {
+    padding: 62px 12px 12px;
+  }
+
+  .jp-panel {
+    max-height: 72vh;
+  }
+
+  .jp-row {
+    min-height: 44px;
   }
 }
