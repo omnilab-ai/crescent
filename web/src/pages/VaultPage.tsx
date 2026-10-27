@@ -56,7 +56,9 @@ const VAULT_CSS = `
 /* ------------------------------------------------------------ form sheet */
 .vt-sheet { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .vt-sheet-title { font-size: 13px; font-weight: 600; color: var(--frost-ink); }
-.vt-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+/* crescent-ui-fix: vault-gutters — 1fr has a min-content floor, so the two fields
+   overflowed the grid by 5.4px (right inset 9.6 instead of 15). */
+.vt-grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .vt-field { display: flex; flex-direction: column; gap: 5px; }
 .vt-field.vt-span2 { grid-column: 1 / -1; }
 .vt-field label, .vt-field .vt-label {
@@ -155,7 +157,8 @@ const VAULT_CSS = `
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 12px 0;
+  /* crescent-ui-fix: vault-gutters — top inset was 11 (1+10) while the sides were 13 */
+  padding: 12px 12px 0;
 }
 .vt-hud {
   display: flex; flex-direction: column; gap: 4px; align-items: flex-start;
@@ -166,7 +169,10 @@ const VAULT_CSS = `
 .vt-chip {
   display: inline-flex; align-items: baseline; gap: 5px;
   background: rgba(255,255,255,.86);
-  border: 1px solid rgba(255,255,255,0.95);
+  /* crescent-ui-fix: vault-boundary — was rgba(255,255,255,.95) on a near-white frost
+     card: rendered border and fill were the same pixel (contrast 1.000:1), so stacked
+     label/value chips read as one run of loose text. Real hairline from the token set. */
+  border: 1px solid var(--frost-hair-strong);
   border-radius: 3px;
   padding: 3px 8px;
   box-shadow: 0 2px 6px -3px rgba(15,23,42,0.28);
@@ -218,9 +224,11 @@ const VAULT_CSS = `
   gap: 6px;
   max-width: 168px;
   padding: 2px 6px 2px 8px;
-  border: 1px solid rgba(14, 165, 233, 0.30);
+  /* crescent-ui-fix: vault-boundary — pill edge was 1.032:1 against the card and the wash
+     1.06:1, so the tag welded to its neighbours. Same cyan, enough weight to read as a pill. */
+  border: 1px solid rgba(14, 165, 233, 0.45);
   border-radius: 999px;
-  background: var(--frost-ice-wash);
+  background: rgba(14, 165, 233, 0.12);
   color: var(--frost-ice-deep);
   font-family: var(--frost-mono);
   font-size: 9px;
@@ -306,7 +314,7 @@ const VAULT_CSS = `
 .vt-passrow .vt-right { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 
 /* Edit sheet inside a card */
-.vt-edit { position: relative; z-index: 2; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.vt-edit { position: relative; z-index: 2; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 
 /* ------------------------------------------------------------ empty state */
 .vt-empty {
@@ -378,7 +386,9 @@ const VAULT_CSS = `
   text-transform: uppercase;
   color: var(--frost-ink-2);
   background: var(--frost-glass);
-  border: 1px solid var(--frost-hair);
+  /* crescent-ui-fix: vault-boundary — 0.10 hairline gave 1.13:1 on the page wash; the tag
+     filter pills read as one continuous string. Next step up in the same token set. */
+  border: 1px solid var(--frost-hair-strong);
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
