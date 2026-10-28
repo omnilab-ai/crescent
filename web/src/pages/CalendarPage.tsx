@@ -5,12 +5,24 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type RefObject,
 } from "react";
 import { api } from "../api/client";
 import { EventColorLabels, EventColorPalette, type PaletteEntry } from "../components/EventColorPalette";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
+import { useI18n } from "../i18n";
+import {
+  CAL_CSS,
+  CalEditor,
+  CalMonthBoard,
+  OCCURRENCE_ORDINALS,
+  OCCURRENCE_WEEKDAYS,
+  spanLabel,
+  type CalDay,
+  type CalDayItem,
+  type CalEditorLabels,
+  type CalRailModel,
+} from "./calendar/views";
 import {
   dateKey,
   expandEventsByDay,
@@ -21,6 +33,18 @@ import {
   type RecurringEventLike,
   type RepeatRule,
 } from "../lib/recurrence";
+import {
+  BROWSER_ZONE,
+  dateKeyInZone,
+  hhmmToMinutes,
+  instantInZone,
+  safeZone,
+  supportedZones,
+  timeLabel,
+  timePart,
+  timePartInZone,
+  zoneOffsetLabel,
+} from "./calendar/time";
 
 /* ---------------------------------------------------------------------------
    Crescent Calendar page — Event-dial rebuild (stage 2D).
@@ -86,9 +110,6 @@ interface DraftContext {
 type CalView = "month" | "week" | "list";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const WEEKDAY_NAMES = [
-  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-];
 const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
@@ -101,14 +122,6 @@ const REPEAT_RULES: { value: RepeatRule; label: string }[] = [
   { value: "monthly-weekday", label: "Monthly (same weekday)" },
   { value: "yearly", label: "Yearly" },
 ];
-const REPEAT_SHORT: Record<RepeatRule, string> = {
-  none: "Off",
-  daily: "Daily",
-  weekly: "Weekly",
-  monthly: "Monthly",
-  "monthly-weekday": "Monthly · wd",
-  yearly: "Yearly",
-};
 /* Frost Console palette for the colour picker lives in
    components/EventColorPalette.tsx (EVENT_SWATCHES). */
 const MAX_CHIPS = 3;
@@ -143,174 +156,6 @@ function monthApiRange(view: Date): { from: string; to: string } {
     from: new Date(y, m, 1 - 7).toISOString(),
     to: new Date(y, m, last + 7, 23, 59, 59, 999).toISOString(),
   };
-}
-
-function timePart(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-
-function timeLabel(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
-
-function hhmmToMinutes(v: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(v);
-  if (!m) return null;
-  const mins = Number(m[1]) * 60 + Number(m[2]);
-  return mins >= 0 && mins < 1440 ? mins : null;
-}
-
-/* ---------------------------------------------------------------------------
-   IANA zone helpers. The dial stores a zone NAME (never an offset), so every
-   wall clock is read from and written to the instant in that zone: 21:00 typed
-   in Asia/Hong_Kong must still read 21:00 after the row is re-anchored to
-   another zone, which means the INSTANT is recomputed and the text is not.
-   --------------------------------------------------------------------------- */
-
-/** The browser's own zone: the fallback when a row carries none. */
-const BROWSER_ZONE = (() => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-})();
-
-/** A zone the runtime accepts, or the browser zone when it does not. */
-function safeZone(zone: string | null | undefined): string {
-  const z = (zone ?? "").trim();
-  if (!z) return BROWSER_ZONE;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: z });
-    return z;
-  } catch {
-    return BROWSER_ZONE;
-  }
-}
-
-/** The wall clock of an instant as seen in `zone`. */
-function zonePartsOf(
-  date: Date,
-  zone: string,
-): { y: number; mo: number; d: number; h: number; mi: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const num = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
-  return {
-    y: num("year"),
-    mo: num("month"),
-    d: num("day"),
-    h: num("hour") % 24,
-    mi: num("minute"),
-  };
-}
-
-/** Offset of `zone` at the instant `utcMs`: local = utc + offset. */
-function zoneOffsetMs(utcMs: number, zone: string): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date(utcMs));
-  const num = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
-  const asUtc = Date.UTC(
-    num("year"),
-    num("month") - 1,
-    num("day"),
-    num("hour") % 24,
-    num("minute"),
-    num("second"),
-  );
-  return asUtc - utcMs;
-}
-
-/**
- * The instant a wall clock in `zone` denotes. One correction pass is enough
- * for every offset except a DST change, which the second pass resolves.
- */
-function instantInZone(
-  y: number,
-  mo: number,
-  d: number,
-  h: number,
-  mi: number,
-  zone: string,
-): number {
-  const asUtc = Date.UTC(y, mo, d, h, mi);
-  let offset = zoneOffsetMs(asUtc, zone);
-  let ms = asUtc - offset;
-  const again = zoneOffsetMs(ms, zone);
-  if (again !== offset) ms = asUtc - again;
-  return ms;
-}
-
-/** Wall clock of an instant read in `zone`, as "HH:MM". */
-function timePartInZone(iso: string, zone: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const p = zonePartsOf(d, zone);
-  return `${String(p.h).padStart(2, "0")}:${String(p.mi).padStart(2, "0")}`;
-}
-
-/** Wall clock day of an instant read in `zone`, as "YYYY-MM-DD". */
-function dateKeyInZone(iso: string, zone: string): string | null {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  const p = zonePartsOf(d, zone);
-  return `${p.y}-${String(p.mo).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
-}
-
-let zoneListCache: string[] | null = null;
-/** Every zone the runtime knows, with the browser zone always present. */
-function supportedZones(): string[] {
-  if (!zoneListCache) {
-    const intl = Intl as typeof Intl & {
-      supportedValuesOf?: (key: "timeZone") => string[];
-    };
-    let list: string[] = [];
-    try {
-      list = typeof intl.supportedValuesOf === "function" ? intl.supportedValuesOf("timeZone") : [];
-    } catch {
-      list = [];
-    }
-    zoneListCache = list.includes(BROWSER_ZONE) ? list : [BROWSER_ZONE, ...list];
-  }
-  return zoneListCache;
-}
-
-const offsetLabelCache = new Map<string, string>();
-/** "UTC+8" / "UTC-5:30" / "UTC+0" for a zone, so zones read apart in the list. */
-function zoneOffsetLabel(zone: string): string {
-  const hit = offsetLabelCache.get(zone);
-  if (hit) return hit;
-  let label = "UTC+0";
-  try {
-    const mins = Math.round(zoneOffsetMs(Date.now(), zone) / 60000);
-    const abs = Math.abs(mins);
-    const h = Math.floor(abs / 60);
-    const m = abs % 60;
-    label = `UTC${mins < 0 ? "-" : "+"}${h}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
-  } catch {
-    /* an unrecognised zone reads as UTC rather than throwing */
-  }
-  offsetLabelCache.set(zone, label);
-  return label;
 }
 
 /** Build startsAt (and payload extras) from a draft; null when invalid. */
@@ -477,38 +322,6 @@ function dayOfYear(d: Date): number {
   const start = new Date(d.getFullYear(), 0, 1);
   const here = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   return Math.round((here.getTime() - start.getTime()) / 86_400_000) + 1;
-}
-
-/** "Tue · 28 Oct 2026" for the date station. */
-function longDateLabel(key: string): string {
-  const d = parseDateKey(key);
-  if (!d) return key;
-  return `${WEEKDAYS[d.getDay()]} · ${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`;
-}
-
-/** Countdown chip for the parked side card: T-3d / TODAY / T+2d. */
-function countdownLabel(key: string): string {
-  const d = parseDateKey(key);
-  if (!d) return "T—";
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const days = Math.round((d.getTime() - today.getTime()) / 86_400_000);
-  if (days === 0) return "TODAY";
-  return days > 0 ? `T-${days}d` : `T+${Math.abs(days)}d`;
-}
-
-/** Side-card sub line: the size of the block. */
-function windowLabel(draft: EventDraft): string {
-  if (draft.allDay) return "all-day block";
-  const start = draft.time ? hhmmToMinutes(draft.time) : null;
-  const end = draft.endTime ? hhmmToMinutes(draft.endTime) : null;
-  if (start === null) return "no time set";
-  if (end === null) return `opens ${draft.time}`;
-  const mins = end > start ? end - start : end + 1440 - start;
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  const len = h ? `${h}h${m ? String(m).padStart(2, "0") : ""}` : `${m}m`;
-  return `${draft.time} · ${len} block`;
 }
 
 /* self-contained layout CSS — index.css and shell.css are not touched */
@@ -1640,9 +1453,6 @@ function DayCell({
 /* event dial — centre pop-up                                          */
 /* ------------------------------------------------------------------ */
 
-/** Which dropdown chip is open under the title row. */
-type DialChip = "kind" | "repeat" | "color";
-
 /**
  * The palette arrives from two doors: GET /api/user/event-colors answers
  * `{ colors: [...] }` and GET/PATCH /api/user/prefs answers
@@ -1685,680 +1495,6 @@ function newPaletteId(): string {
   return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-interface EventDialogProps {
-  draft: EventDraft;
-  onDraft: (d: EventDraft) => void;
-  onSave: () => void;
-  onCancel: () => void;
-  onDelete: (() => void) | null;
-  saving: boolean;
-  formError: string | null;
-  firstFieldRef: RefObject<HTMLInputElement>;
-  /** The owner's labelled colour palette, owned and persisted by the page. */
-  palette: PaletteEntry[];
-  /** Palette writes: each one persists and rejects on failure. */
-  onAddColor: (label: string, color: string) => Promise<void>;
-  onRenameColor: (id: string, label: string) => Promise<void>;
-  onRecolorColor: (id: string, color: string) => Promise<void>;
-  onDeleteColor: (id: string) => Promise<void>;
-}
-
-function EventDialog({
-  draft,
-  onDraft,
-  onSave,
-  onCancel,
-  onDelete,
-  saving,
-  formError,
-  firstFieldRef,
-  palette,
-  onAddColor,
-  onRenameColor,
-  onRecolorColor,
-  onDeleteColor,
-}: EventDialogProps) {
-  const modalRef = useRef<HTMLDivElement | null>(null);
-  /* the mount effect must never re-run on a keystroke, or focus jumps back to
-     the title. Keep the latest cancel handler behind a ref instead. */
-  const cancelRef = useRef(onCancel);
-  cancelRef.current = onCancel;
-  const set = <K extends keyof EventDraft>(key: K, value: EventDraft[K]) =>
-    onDraft({ ...draft, [key]: value });
-
-  const isEdit = draft.id !== null;
-  const colorHex = normalizeHex(draft.color);
-  const hasColor = Boolean(colorHex);
-
-  /* ---------- chips: entry type / repeat / colour as dropdowns ---------- */
-  const [openChip, setOpenChip] = useState<DialChip | null>(null);
-  const openChipRef = useRef<DialChip | null>(null);
-  openChipRef.current = openChip;
-  const chipsRef = useRef<HTMLDivElement | null>(null);
-  const popRef = useRef<HTMLDivElement | null>(null);
-  const chipRefs = useRef<Record<DialChip, HTMLButtonElement | null>>({
-    kind: null,
-    repeat: null,
-    color: null,
-  });
-
-  /* ---------- notes: body copy that grows to fit, clamps, then toggles ---------- */
-  const notesRef = useRef<HTMLTextAreaElement | null>(null);
-  const [notesExpanded, setNotesExpanded] = useState(false);
-  const [notesOverflow, setNotesOverflow] = useState(false);
-
-  /* ---------- the owner's labelled colour palette (owned by the page) ----------
-     The list arrives as a prop, so a label added here is on screen in the rail,
-     in the chip and in the next save without a reload. The one thing this dial
-     owes the open event is honesty about a label that has just gone: the chip
-     label is derived from the palette on every render, so it can never hold a
-     dead reference, and the note below says out loud what changed. */
-  const [colorNote, setColorNote] = useState<string | null>(null);
-
-  /* the palette entry this draft's colour currently points at, if any */
-  const matchedEntry = (color: string): PaletteEntry | null => {
-    const hex = normalizeHex(color);
-    return hex ? palette.find((entry) => normalizeHex(entry.color) === hex) ?? null : null;
-  };
-
-  /* Renaming a label the open event carries is not a break: the chip re-reads
-     the label on every render, so the event simply starts carrying the new
-     name. Say so rather than leaving the user to notice it themselves. */
-  const renameColor = async (id: string, label: string) => {
-    const before = palette.find((entry) => entry.id === id) ?? null;
-    await onRenameColor(id, label);
-    if (!before || before.label === label) return;
-    if (matchedEntry(draft.color)?.id === id) {
-      setColorNote(`"${before.label}" is now "${label}". This event carries the new label.`);
-    }
-  };
-
-  /* Removing a label the open event carries leaves the colour in place (the
-     stored hex is the event's, not the label's) but drops the label contract.
-     The chip falls back to the raw hex; this note says why. */
-  const dropColor = async (id: string) => {
-    const gone = palette.find((entry) => entry.id === id) ?? null;
-    await onDeleteColor(id);
-    if (gone && matchedEntry(draft.color)?.id === id) {
-      setColorNote(
-        `"${gone.label}" was removed. This event keeps its colour but no longer carries a label.`
-      );
-    }
-  };
-
-  /* a fresh record starts on a clean slate */
-  useEffect(() => {
-    setColorNote(null);
-  }, [draft.id]);
-
-  const zoneOptions = useMemo(() => {
-    const list = supportedZones();
-    return list.includes(draft.timezone) ? list : [draft.timezone, ...list];
-  }, [draft.timezone]);
-
-  const colorLabel = colorHex
-    ? palette.find((entry) => normalizeHex(entry.color) === colorHex)?.label ??
-      draft.color.trim().toLowerCase()
-    : null;
-
-  /* Esc closes, Tab cycles inside the dialog, focus returns on close. */
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    firstFieldRef.current?.focus();
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        /* Escape peels one layer at a time: an open chip drops first and keeps
-           focus on its trigger, and only a bare dial closes the dialog. */
-        const open = openChipRef.current;
-        if (open) {
-          openChipRef.current = null;
-          setOpenChip(null);
-          chipRefs.current[open]?.focus();
-          return;
-        }
-        cancelRef.current();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const node = modalRef.current;
-      if (!node) return;
-      const focusable = Array.from(
-        node.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      document.body.style.overflow = prevOverflow;
-      opener?.focus?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  /* An open chip dismisses on a click anywhere outside the chip row. A click
-     on ANOTHER chip is left to that chip's own onClick, which swaps over. */
-  useEffect(() => {
-    if (!openChip) return;
-    const onDown = (e: MouseEvent) => {
-      const host = chipsRef.current;
-      if (host && e.target instanceof Node && host.contains(e.target)) return;
-      setOpenChip(null);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [openChip]);
-
-  /* Focus follows the popup that just opened, so Tab lands on its controls and
-     the Escape layer above knows which layer to peel. */
-  useEffect(() => {
-    if (!openChip) return;
-    popRef.current?.focus();
-  }, [openChip]);
-
-  /* A fresh record starts collapsed. Declared BEFORE the measure effect so the
-     first measurement of a new id always sees the closed state. */
-  useEffect(() => {
-    setNotesExpanded(false);
-  }, [draft.id]);
-
-  /* Notes read as body copy: the field grows to fit and never scrolls. Short
-     text is untouched; past the collapsed cap (340px desktop, 240px on a
-     phone) the field clamps and the View more toggle appears, and "open" drops
-     the cap so the dialog does the scrolling. */
-  const measureNotes = useCallback(() => {
-    const el = notesRef.current;
-    if (!el) return;
-    const cap = window.matchMedia("(max-width: 760px)").matches ? 240 : 340;
-    el.style.height = "auto"; // collapse to content so scrollHeight is truthful
-    const content = el.scrollHeight;
-    const clamped = Math.min(content + 1, cap);
-    const over = content > cap + 1;
-    el.style.height = `${notesExpanded ? content + 1 : clamped}px`;
-    setNotesOverflow(over);
-    /* A clamped field must never trap the caret: focusing an overflowing field
-       opens it instead of leaving the tail hidden below the cap. */
-    if (over && !notesExpanded && document.activeElement === el) setNotesExpanded(true);
-  }, [notesExpanded]);
-
-  useEffect(() => {
-    measureNotes();
-  }, [measureNotes, draft.notes, draft.id]);
-
-  /* Re-measure when the dialog changes width (resize, phone rotation). */
-  useEffect(() => {
-    const node = modalRef.current;
-    let raf = 0;
-    const schedule = () => {
-      window.cancelAnimationFrame(raf);
-      raf = window.requestAnimationFrame(() => measureNotes());
-    };
-    window.addEventListener("resize", schedule);
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
-    if (ro && node) ro.observe(node);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener("resize", schedule);
-      ro?.disconnect();
-    };
-  }, [measureNotes]);
-
-  return (
-    <div className="fc-ev-root">
-      <div className="fc-ev-dim" aria-hidden="true" onClick={onCancel} />
-      <div
-        className="fc-ev-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="fc-ev-dialog-title"
-        ref={modalRef}
-      >
-        <div className="fc-ev-head">
-          <span className="fc-ev-caps" id="fc-ev-dialog-title">
-            <b>{isEdit ? "Edit event" : "New event"}</b> · Event dial
-          </span>
-          <button
-            type="button"
-            className="fc-ev-close"
-            onClick={onCancel}
-            aria-label="Close event dialog"
-          >
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-              <path d="M1 1l10 10M11 1L1 11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" />
-            </svg>
-          </button>
-        </div>
-
-        <form
-          className="fc-ev-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSave();
-          }}
-        >
-          <div className="fc-ev-body">
-            <div className="fc-ev-title-row">
-              <div className="fc-ev-title-wrap">
-                <label className="fc-ev-label" htmlFor="fc-ev-title-input">
-                  Event designation
-                </label>
-                <input
-                  id="fc-ev-title-input"
-                  ref={firstFieldRef}
-                  className="fc-ev-title"
-                  value={draft.title}
-                  onChange={(e) => set("title", e.target.value)}
-                  placeholder="Untitled block"
-                  aria-label="Event title"
-                  autoComplete="off"
-                />
-              </div>
-              <span className="fc-ev-coord">
-                {draft.date.slice(5).replace("-", "·")} / {draft.allDay ? "ALLDAY" : draft.time || "TBD"}
-              </span>
-            </div>
-
-            {/* ALERT / CYCLE / COLOUR live here as dropdown chips, directly
-                under the title row: same state, same controls, relocated. */}
-            <div className="fc-ev-chips" ref={chipsRef}>
-              <button
-                type="button"
-                ref={(node) => {
-                  chipRefs.current.kind = node;
-                }}
-                className={`fc-ev-chip${openChip === "kind" ? " on" : ""}`}
-                aria-haspopup="dialog"
-                aria-expanded={openChip === "kind"}
-                onClick={() => setOpenChip((open) => (open === "kind" ? null : "kind"))}
-              >
-                <span className="fc-ev-chip-lab">Type</span>
-                <span className="fc-ev-chip-val">
-                  {draft.kind === "reminder" ? "Reminder" : "Event"}
-                </span>
-                <svg className="fc-ev-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 9l6 6 6-6" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                ref={(node) => {
-                  chipRefs.current.repeat = node;
-                }}
-                className={`fc-ev-chip${openChip === "repeat" ? " on" : ""}`}
-                aria-haspopup="dialog"
-                aria-expanded={openChip === "repeat"}
-                onClick={() => setOpenChip((open) => (open === "repeat" ? null : "repeat"))}
-              >
-                <span className="fc-ev-chip-lab">Repeat</span>
-                <span className="fc-ev-chip-val">
-                  {draft.repeat === "none" ? "Off" : REPEAT_SHORT[draft.repeat]}
-                </span>
-                <svg className="fc-ev-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 9l6 6 6-6" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                ref={(node) => {
-                  chipRefs.current.color = node;
-                }}
-                className={`fc-ev-chip${openChip === "color" ? " on" : ""}`}
-                aria-haspopup="dialog"
-                aria-expanded={openChip === "color"}
-                onClick={() => setOpenChip((open) => (open === "color" ? null : "color"))}
-              >
-                <span className="fc-ev-chip-lab">Colour</span>
-                {colorLabel ? (
-                  <>
-                    <span
-                      className="fc-ev-chip-dot"
-                      style={{ background: colorHex ?? "transparent" }}
-                      aria-hidden="true"
-                    />
-                    <span className="fc-ev-chip-val">{colorLabel}</span>
-                  </>
-                ) : (
-                  <span className="fc-ev-chip-val">AUTO</span>
-                )}
-                <svg className="fc-ev-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 9l6 6 6-6" />
-                </svg>
-              </button>
-
-              {openChip === "kind" && (
-                <div className="fc-ev-pop" role="dialog" aria-label="Entry type" tabIndex={-1} ref={popRef}>
-                  <div className="fc-ev-row">
-                    <span className="fc-ev-tag">ALERT</span>
-                    <span className="fc-ev-label">Type</span>
-                    <span className="fc-ev-spacer" />
-                    <div className="fc-ev-choice" role="radiogroup" aria-label="Entry type">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={draft.kind === "event"}
-                        className={`fc-ev-pick${draft.kind === "event" ? " on" : ""}`}
-                        onClick={() => {
-                          set("kind", "event");
-                          setOpenChip(null);
-                          chipRefs.current.kind?.focus();
-                        }}
-                      >
-                        Event
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={draft.kind === "reminder"}
-                        className={`fc-ev-pick${draft.kind === "reminder" ? " on" : ""}`}
-                        onClick={() => {
-                          set("kind", "reminder");
-                          setOpenChip(null);
-                          chipRefs.current.kind?.focus();
-                        }}
-                      >
-                        Reminder
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {openChip === "repeat" && (
-                <div
-                  className="fc-ev-pop"
-                  role="dialog"
-                  aria-label="Repeat rule"
-                  tabIndex={-1}
-                  ref={popRef}
-                >
-                  <div className="fc-ev-row">
-                    <span className={`fc-ev-tag${draft.repeat === "none" ? " off" : ""}`}>CYC</span>
-                    <span className="fc-ev-label">Repeat</span>
-                    <span className="fc-ev-spacer" />
-                    <span className={`fc-ev-val mono${draft.repeat === "none" ? " dim" : ""}`}>
-                      {draft.repeat === "none" ? "OFF" : REPEAT_SHORT[draft.repeat].toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="fc-ev-row">
-                    {REPEAT_RULES.map((r) => (
-                      <button
-                        key={r.value}
-                        type="button"
-                        className={`fc-ev-pick${draft.repeat === r.value ? " on" : ""}`}
-                        aria-pressed={draft.repeat === r.value}
-                        title={r.label}
-                        onClick={() => set("repeat", r.value)}
-                      >
-                        {REPEAT_SHORT[r.value]}
-                      </button>
-                    ))}
-                  </div>
-                  {draft.repeat === "monthly-weekday" && (
-                    <div className="fc-ev-row">
-                      <span className="fc-ev-label">Weekday</span>
-                      <select
-                        className="fc-ev-input"
-                        value={draft.repeatWeekday}
-                        aria-label="Repeat weekday"
-                        onChange={(e) => set("repeatWeekday", Number(e.target.value))}
-                      >
-                        {WEEKDAY_NAMES.map((name, i) => (
-                          <option key={name} value={i}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
-                      <span className="fc-ev-label">Occurrence</span>
-                      <select
-                        className="fc-ev-input"
-                        value={draft.repeatOccurrence}
-                        aria-label="Repeat occurrence"
-                        onChange={(e) => set("repeatOccurrence", Number(e.target.value))}
-                      >
-                        <option value="1">1st</option>
-                        <option value="2">2nd</option>
-                        <option value="3">3rd</option>
-                        <option value="4">4th</option>
-                        <option value="5">5th</option>
-                        <option value="-1">Last</option>
-                      </select>
-                    </div>
-                  )}
-                  {draft.repeat !== "none" && (
-                    <div className="fc-ev-row">
-                      <span className="fc-ev-label">Until</span>
-                      <input
-                        type="date"
-                        className="fc-ev-input grow"
-                        value={draft.repeatUntil}
-                        aria-label="Repeat until"
-                        onChange={(e) => set("repeatUntil", e.target.value)}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {openChip === "color" && (
-                <div className="fc-ev-pop" role="dialog" aria-label="Colour" tabIndex={-1} ref={popRef}>
-                  <div className="fc-ev-row">
-                    <span className={`fc-ev-tag${hasColor ? "" : " off"}`}>COL</span>
-                    <span className="fc-ev-label">Colour</span>
-                    <span className="fc-ev-spacer" />
-                    <span className={`fc-ev-val mono${hasColor ? "" : " dim"}`}>
-                      {colorLabel ?? "AUTO"}
-                    </span>
-                  </div>
-                  {/* the rail leads with the owner's labelled colours, so a
-                      label picked here is the one the save sends as
-                      colorLabel and the one the chip shows above */}
-                  <EventColorPalette
-                    value={draft.color}
-                    entries={palette}
-                    onChange={(c) => {
-                      setColorNote(null);
-                      set("color", c);
-                    }}
-                  />
-                  {/* the labelled vocabulary itself: add, rename, re-colour,
-                      remove. Every write goes through the page's prefs
-                      read-modify-write, and the list is the same state the
-                      rail and the chip read, so nothing here waits on a
-                      reload to be true. */}
-                  <EventColorLabels
-                    entries={palette}
-                    initialColor={colorHex ?? undefined}
-                    onAdd={(label, color) => {
-                      setColorNote(null);
-                      return onAddColor(label, color);
-                    }}
-                    onRename={renameColor}
-                    onRecolor={onRecolorColor}
-                    onDelete={dropColor}
-                  />
-                  {colorNote && (
-                    <div className="fc-ev-row">
-                      <p className="fc-ec-flag" role="status">
-                        {colorNote}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="fc-ev-sidebar">
-              <span className="fc-ev-side-big">{countdownLabel(draft.date)}</span>
-              <span className="fc-ev-side-sub">{windowLabel(draft)}</span>
-            </div>
-
-            <div className="fc-ev-dial">
-              <span className="fc-ev-rail" aria-hidden="true" />
-
-              {/* DAT — date + time range + all-day */}
-              <div className="fc-ev-station">
-                <span className="fc-ev-dot" aria-hidden="true" />
-                <div className="fc-ev-row">
-                  <span className="fc-ev-tag">DAT</span>
-                  <span className="fc-ev-label">Date</span>
-                  <span className="fc-ev-spacer" />
-                  <span className="fc-ev-val mono">{longDateLabel(draft.date)}</span>
-                </div>
-                <div className="fc-ev-row">
-                  <input
-                    type="date"
-                    className="fc-ev-input grow"
-                    value={draft.date}
-                    aria-label="Event date"
-                    onChange={(e) => set("date", e.target.value)}
-                  />
-                </div>
-                <div className="fc-ev-row">
-                  <span className="fc-ev-label">Time</span>
-                  <input
-                    type="time"
-                    className="fc-ev-input time"
-                    value={draft.time}
-                    disabled={draft.allDay}
-                    aria-label="Start time"
-                    onChange={(e) => set("time", e.target.value)}
-                  />
-                  <span className="fc-ev-dash" aria-hidden="true">–</span>
-                  <input
-                    type="time"
-                    className="fc-ev-input time"
-                    value={draft.endTime}
-                    disabled={draft.allDay}
-                    aria-label="End time"
-                    onChange={(e) => set("endTime", e.target.value)}
-                  />
-                  <span className="fc-ev-spacer" />
-                  <span className="fc-ev-val mono dim">
-                    {draft.allDay ? "timed off" : windowLabel(draft)}
-                  </span>
-                </div>
-                <div className="fc-ev-row">
-                  <span className="fc-ev-label" aria-hidden="true">All-day block</span>
-                  <span className="fc-ev-spacer" />
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={draft.allDay}
-                    aria-label="All day"
-                    className={`fc-ev-toggle${draft.allDay ? "" : " off"}`}
-                    onClick={() => set("allDay", !draft.allDay)}
-                  >
-                    <span className="knob" aria-hidden="true" />
-                  </button>
-                </div>
-                <div className="fc-ev-row">
-                  <label className="fc-ev-label" htmlFor="fc-ev-zone">
-                    Zone
-                  </label>
-                  <select
-                    id="fc-ev-zone"
-                    className="fc-ev-input grow"
-                    value={draft.timezone}
-                    disabled={draft.allDay}
-                    onChange={(e) => set("timezone", safeZone(e.target.value))}
-                  >
-                    {zoneOptions.map((zone) => (
-                      <option key={zone} value={zone}>
-                        {zone} · {zoneOffsetLabel(zone)}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="fc-ev-val mono dim">
-                    {draft.allDay ? "not needed" : zoneOffsetLabel(draft.timezone)}
-                  </span>
-                </div>
-              </div>
-
-            </div>
-
-            <div className={`fc-ev-notes${notesExpanded ? " is-open" : ""}`}>
-              <label className="fc-ev-label" htmlFor="fc-ev-notes">
-                Notes
-              </label>
-              <textarea
-                id="fc-ev-notes"
-                ref={notesRef}
-                value={draft.notes}
-                onChange={(e) => set("notes", e.target.value)}
-                onFocus={() => measureNotes()}
-                rows={3}
-                placeholder="Walk-down notes, context, links…"
-              />
-              {notesOverflow && (
-                <button
-                  type="button"
-                  className="fc-ev-notes-more"
-                  aria-expanded={notesExpanded}
-                  aria-controls="fc-ev-notes"
-                  onClick={() => setNotesExpanded((open) => !open)}
-                >
-                  {notesExpanded ? "View less" : "View more"}
-                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </button>
-              )}
-            </div>
-
-            {formError && (
-              <p className="fc-ev-error" role="alert">
-                {formError}
-              </p>
-            )}
-          </div>
-
-          <div className="fc-ev-foot">
-            {onDelete && (
-              <button
-                type="button"
-                className="fc-ev-btn fc-ev-btn-del"
-                onClick={onDelete}
-                disabled={saving}
-              >
-                Delete
-              </button>
-            )}
-            <span className="fc-ev-spacer" />
-            <button
-              type="button"
-              className="fc-ev-btn fc-ev-btn-cancel"
-              onClick={onCancel}
-            >
-              Cancel
-            </button>
-            <button type="submit" className="fc-ev-btn fc-ev-btn-save" disabled={saving}>
-              {saving ? "Saving…" : "Save"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /* page                                                                */
@@ -2366,6 +1502,7 @@ function EventDialog({
 
 export function CalendarPage() {
   const { user } = useAuth();
+  const { t } = useI18n();
   /* What the "user" assignee id reads as: the signed-in person's own name, or
      "Me" while the profile has no name yet. Display only — every comparison
      keeps comparing the raw id "user". */
@@ -2410,7 +1547,6 @@ export function CalendarPage() {
      is what keeps a month change from being answered with the previous
      month's rows — the old guard simply dropped the second request. */
   const loadSeq = useRef(0);
-  const firstFieldRef = useRef<HTMLInputElement>(null);
 
   /* ---------- the owner's labelled colour palette (prefs.eventColors) ----------
      One list, owned here, read once from the agent-facing route and shared by
@@ -2641,8 +1777,13 @@ export function CalendarPage() {
 
   /** Whole visible grid: always full weeks, out-of-month days kept quiet. */
   const cells = useMemo<{ key: string; day: number; out: boolean }[]>(() => {
-    const total = Math.ceil((lead + days) / 7) * 7;
-    const start = new Date(year, month, 1 - lead);
+    /* The board's columns are Monday-first (the weekdays prop starts at Monday),
+       so the lead into the first row is Monday-based. A Sunday-based lead painted
+       every first row one column to the right and numbered each row's week one
+       week low. */
+    const leadMon = (lead + 6) % 7;
+    const total = Math.ceil((leadMon + days) / 7) * 7;
+    const start = new Date(year, month, 1 - leadMon);
     return Array.from({ length: total }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       return { key: dateKey(d), day: d.getDate(), out: d.getMonth() !== month };
@@ -2945,7 +2086,244 @@ export function CalendarPage() {
     await deleteEntry(ctx.event, ctx.day);
   };
 
-  /* ---------- rendering ---------- */
+  /* ---------- month board model (02-calendar-month-board) ---------- */
+
+  /** palette label behind a hex, so a chip can name its category */
+  const categoryOf = (hex: string) =>
+    palette.find((entry) => normalizeHex(entry.color) === normalizeHex(hex))?.label ?? "";
+
+  /** One day of the board: calendar occurrences plus task reminders, sorted. */
+  const itemsForDay = (key: string): CalDayItem[] => {
+    const items: CalDayItem[] = [];
+    for (const occ of byDay.get(key) ?? []) {
+      const ev = occ.event as CalendarEvent;
+      const color = railColor(ev);
+      const category = categoryOf(color);
+      const allDay = Boolean(ev.allDay);
+      /* The grid maths need minutes, so read the wall clock as HH:MM in the
+         same zone every other calendar surface prints (the browser's own).
+         Never re-parse a locale-formatted label: "12:00 PM" is not HH:MM, so
+         hhmmToMinutes returned null and every timed block dropped out of the
+         rail (one full-day FREE band, 0m booked). */
+      const startClock = allDay || !ev.startsAt ? "" : timePart(ev.startsAt);
+      const endClock = allDay || !ev.endsAt ? "" : timePart(ev.endsAt);
+      const startMin = startClock ? hhmmToMinutes(startClock) : null;
+      const endMin = endClock ? hhmmToMinutes(endClock) : null;
+      items.push({
+        id: `ev-${ev.id}-${occ.dateKey}`,
+        kind: ev.kind === "reminder" ? "reminder" : "event",
+        title: ev.title,
+        color,
+        category,
+        allDay,
+        time: startClock,
+        end: endClock,
+        startMin,
+        endMin,
+        dayKey: occ.dateKey,
+        eventId: ev.id,
+        /* the chip shows a dot + title only; the tooltip carries the rest */
+        tooltip: `${allDay ? t("cal.month.allDay") : `${startClock} – ${endClock || t("cal.month.allDay")}`} · ${ev.title}${
+          category ? ` (${category})` : ""
+        }`,
+      });
+    }
+    for (const remind of remindsByDay.get(key) ?? []) {
+      const time = timePart(remind.remindAt);
+      const startMin = hhmmToMinutes(time);
+      items.push({
+        id: `rm-${remind.id}`,
+        kind: "task",
+        title: remind.title,
+        color: "#0ea5e9",
+        category: t("cal.day.taskReminder"),
+        allDay: false,
+        time,
+        end: "",
+        startMin,
+        endMin: startMin === null ? null : startMin + 30,
+        dayKey: key,
+        tooltip: `${time} · ${remind.title} (${t("cal.day.taskReminder")})`,
+      });
+    }
+    const rank = (item: CalDayItem) => (item.allDay ? -1 : (item.startMin ?? 0));
+    return items.sort((a, b) => rank(a) - rank(b));
+  };
+
+  const boardDays: CalDay[] = cells.map((cell) => {
+    const date = parseDateKey(cell.key);
+    const dayOfWeek = date ? date.getDay() : 1;
+    return {
+      key: cell.key,
+      dateNumber: cell.day,
+      out: cell.out,
+      weekend: dayOfWeek === 0 || dayOfWeek === 6,
+      isoWeek: date ? weekNumber(date) : 0,
+      monthShort:
+        cell.day === 1 && date ? MONTH_NAMES[date.getMonth()].slice(0, 3).toUpperCase() : "",
+      items: itemsForDay(cell.key),
+    };
+  });
+
+  const railItems = itemsForDay(selectedDay);
+  const railBooked = railItems.reduce(
+    (sum, item) =>
+      item.allDay || item.startMin === null
+        ? sum
+        : sum + Math.max(0, (item.endMin ?? item.startMin) - item.startMin),
+    0,
+  );
+  const nowDate = new Date();
+  const railModel: CalRailModel = {
+    items: railItems,
+    nowMin:
+      selectedDay === todayKey ? nowDate.getHours() * 60 + nowDate.getMinutes() : null,
+    dowLabel: selectedDate ? WEEKDAYS[selectedDate.getDay()].toUpperCase() : "",
+    dayLabel: selectedDate ? String(selectedDate.getDate()) : "--",
+    monthLabel: selectedDate
+      ? `${MONTH_NAMES[selectedDate.getMonth()]} ${selectedDate.getFullYear()}`
+      : "",
+    weekLabel: selectedDate ? t("cal.month.week", { n: weekNumber(selectedDate) }) : "",
+    meta: railItems.length
+      ? `${railItems.length === 1 ? t("cal.month.dayEventsOne") : t("cal.month.dayEvents", { count: railItems.length })} · ${spanLabel(railBooked)}`
+      : t("cal.month.emptyDay"),
+  };
+
+  /* the month's own numbers: real occurrences, real minutes — nothing invented */
+  const monthBooked = boardDays.reduce(
+    (sum, day) =>
+      sum +
+      day.items.reduce(
+        (inner, item) =>
+          item.allDay || item.startMin === null
+            ? inner
+            : inner + Math.max(0, (item.endMin ?? item.startMin) - item.startMin),
+        0,
+      ),
+    0,
+  );
+  const monthTotal = boardDays.reduce((sum, day) => sum + day.items.length, 0);
+  const boardSubLine = `${railModel.weekLabel} · ${
+    monthTotal === 1 ? t("cal.month.eventsThisMonthOne") : t("cal.month.eventsThisMonth", { count: monthTotal })
+  } · ${t("cal.month.booked", { label: spanLabel(monthBooked) })}`;
+
+  const comingUp = useMemo(() => {
+    const now = Date.now();
+    return events
+      .filter((ev) => {
+        const at = new Date(ev.startsAt).getTime();
+        return Number.isFinite(at) && at >= now;
+      })
+      .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime())
+      .slice(0, 3)
+      .map((ev) => {
+        const date = new Date(ev.startsAt);
+        return {
+          id: String(ev.id),
+          title: ev.title,
+          color: railColor(ev),
+          when: `${WEEKDAYS[date.getDay()]} ${
+            ev.allDay ? t("cal.month.allDay") : timePart(ev.startsAt)
+          }`,
+        };
+      });
+  }, [events, t]);
+
+  const editorLabels: CalEditorLabels = {
+    newTitle: t("cal.editor.newTitle"),
+    editTitle: t("cal.editor.editTitle"),
+    titlePlaceholder: t("cal.editor.titlePlaceholder"),
+    allDay: t("cal.editor.allDay"),
+    allDayOff: t("cal.editor.allDayOff"),
+    allDayOn: t("cal.editor.allDayOn"),
+    date: t("cal.editor.date"),
+    start: t("cal.editor.start"),
+    end: t("cal.editor.end"),
+    category: t("cal.editor.category"),
+    notes: t("cal.editor.notes"),
+    notesPlaceholder: t("cal.editor.notesPlaceholder"),
+    moreTitle: t("cal.editor.moreTitle"),
+    type: t("cal.editor.type"),
+    typeEvent: t("cal.editor.typeEvent"),
+    typeReminder: t("cal.editor.typeReminder"),
+    repeat: t("cal.editor.repeat"),
+    repeatNone: t("cal.editor.repeatNone"),
+    repeatDaily: t("cal.editor.repeatDaily"),
+    repeatWeekly: t("cal.editor.repeatWeekly"),
+    repeatMonthly: t("cal.editor.repeatMonthly"),
+    repeatYearly: t("cal.editor.repeatYearly"),
+    repeatUntil: t("cal.editor.repeatUntil"),
+    timezone: t("cal.editor.timezone"),
+    save: t("cal.editor.save"),
+    saving: t("common.saving"),
+    cancel: t("common.cancel"),
+    del: t("common.delete"),
+    close: t("cal.editor.close"),
+  };
+
+  /* the head strip of the editor: date · times · duration */
+  const editorDraftDate = draft ? parseDateKey(draft.date) : null;
+  const editorDuration =
+    draft && !draft.allDay && draft.time && draft.endTime
+      ? (() => {
+          const from = hhmmToMinutes(draft.time);
+          const to = hhmmToMinutes(draft.endTime);
+          return from !== null && to !== null && to > from ? spanLabel(to - from) : "";
+        })()
+      : "";
+  const editorSummary = draft
+    ? [
+        editorDraftDate
+          ? editorDraftDate.toLocaleDateString(undefined, {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+            })
+          : draft.date,
+        draft.allDay ? t("cal.month.allDay") : draft.time ? `${draft.time}${draft.endTime ? `–${draft.endTime}` : ""}` : "",
+        editorDuration,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+  /* "WEEK 44" plus a relative day when the catalogue has one. Only today and
+     tomorrow exist across the 15 locales, so anything further out keeps the
+     bare week number rather than inventing an "in N days" phrase. */
+  const editorRelativeDay = (() => {
+    if (!editorDraftDate) return "";
+    const today = new Date();
+    const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const days = Math.round((editorDraftDate.getTime() - midnight.getTime()) / 86_400_000);
+    if (days === 0) return t("cockpit.today");
+    if (days === 1) return t("cockpit.tomorrow");
+    return "";
+  })();
+  const editorDateHint = editorDraftDate
+    ? [t("cal.month.week", { n: weekNumber(editorDraftDate) }), editorRelativeDay]
+        .filter(Boolean)
+        .join(" · ")
+        .toUpperCase()
+    : "";
+
+  const editorRepeatSummary =
+    draft && draft.repeat !== "none"
+      ? `${
+          draft.repeat === "monthly-weekday"
+            ? `Monthly · ${OCCURRENCE_ORDINALS.find(
+                (o) => o.value === (draft.repeatOccurrence ?? 1),
+              )?.label ?? "1st"} ${OCCURRENCE_WEEKDAYS[draft.repeatWeekday ?? 0]}`
+            : editorLabels[
+                draft.repeat === "daily"
+                  ? "repeatDaily"
+                  : draft.repeat === "weekly"
+                    ? "repeatWeekly"
+                    : draft.repeat === "yearly"
+                      ? "repeatYearly"
+                      : "repeatMonthly"
+              ]
+        }${draft.repeatUntil ? ` · ${t("cal.editor.repeatUntil")} ${draft.repeatUntil}` : ""}`
+      : "";
+
 
   const panelTitle =
     view === "week" ? "Week grid" : view === "list" ? "Month agenda" : "Month grid";
@@ -2966,6 +2344,8 @@ export function CalendarPage() {
   return (
     <div className="fc-page">
       <style>{PAGE_CSS}</style>
+      {/* the month board + shared editor carry their own scoped sheet */}
+      <style>{CAL_CSS}</style>
 
       <header className="fc-head">
         <div className="fc-head-main">
@@ -3060,6 +2440,48 @@ export function CalendarPage() {
 
       {loading && events.length === 0 ? (
         <p className="muted">Loading calendar…</p>
+      ) : view === "month" ? (
+        /* month board — its own panel + day rail, so it owns the body */
+        <div className="fc-body cv-wrap">
+          <CalMonthBoard
+            monthName={MONTH_NAMES[month]}
+            year={year}
+            subLine={boardSubLine}
+            weekdays={[1, 2, 3, 4, 5, 6, 0].map((d) => WEEKDAYS[d])}
+            weekHeadLabel={t("cal.month.weekShort")}
+            days={boardDays}
+            selectedKey={selectedDay}
+            todayKey={todayKey}
+            legend={palette.map((entry) => ({ label: entry.label, color: entry.color }))}
+            allDayLabel={t("cal.month.allDay")}
+            rail={railModel}
+            comingUp={comingUp}
+            comingUpLabel={t("cal.day.comingUp")}
+            emptyDayHint={t("cal.day.emptyDay")}
+            addEventLabel={t("cal.day.addEvent")}
+            openDayLabel={t("cal.day.openDay")}
+            moreLabel={(hidden) =>
+              hidden === 1 ? t("cal.month.moreOne") : t("cal.month.more", { count: hidden })
+            }
+            freeLabel={(minutes) => t("cal.day.free", { label: spanLabel(minutes) })}
+            nowLabel={(time) => `${t("cal.day.now")} ${time}`}
+            onPrev={() => shiftMonth(-1)}
+            onNext={() => shiftMonth(1)}
+            onSelectDay={selectDay}
+            onOpenDay={() => openDraftForDay(selectedDay)}
+            onNewEvent={() => openDraftForDay(selectedDay)}
+            onOpenItem={(item) => {
+              if (item.eventId === undefined) {
+                /* a task reminder has no event row — select its day instead */
+                selectDay(item.dayKey);
+                return;
+              }
+              const event = events.find((ev) => ev.id === item.eventId);
+              if (event) openEventFromCell(event, item.dayKey);
+              else selectDay(item.dayKey);
+            }}
+          />
+        </div>
       ) : (
         <div className="fc-body">
           <div className="fc-layout">
@@ -3125,32 +2547,7 @@ export function CalendarPage() {
                       );
                     })
                   )
-                ) : view === "month" ? (
-                  <div className="fc-month">
-                    <div className="fc-dow" aria-hidden="true">
-                      {WEEKDAYS.map((w) => (
-                        <span key={w}>{w}</span>
-                      ))}
-                    </div>
-                    <div className="fc-month-grid">
-                      {cells.map((cell) => (
-                        <DayCell
-                          key={cell.key}
-                          dayKey={cell.key}
-                          dayNumber={cell.day}
-                          out={cell.out}
-                          today={cell.key === todayKey}
-                          selected={cell.key === selectedDay}
-                          occurrences={byDay.get(cell.key) ?? []}
-                          reminds={remindsByDay.get(cell.key) ?? []}
-                          selfName={selfName}
-                          onSelect={selectDay}
-                          onOpenEvent={openEventFromCell}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ) : (
+                ) : view === "week" ? (
                   <div className="fc-week">
                     <div className="fc-week-head" aria-hidden="true">
                       <span className="fc-gh" />
@@ -3185,7 +2582,7 @@ export function CalendarPage() {
                       </div>
                     </div>
                   </div>
-                )}
+                ) : null}
               </div>
             </section>
 
@@ -3352,20 +2749,46 @@ export function CalendarPage() {
       )}
 
       {draft && (
-        <EventDialog
+        <CalEditor
+          open
+          presentation="dialog"
+          mode={draftCtx?.event ? "edit" : "create"}
           draft={draft}
-          onDraft={setDraft}
-          onSave={() => void submitDraft()}
-          onCancel={closeDraft}
-          onDelete={draftCtx?.event ? () => void deleteFromDraft() : null}
-          saving={saving}
-          formError={formError}
-          firstFieldRef={firstFieldRef}
           palette={palette}
-          onAddColor={addColorEntry}
-          onRenameColor={renameColorEntry}
-          onRecolorColor={recolorColorEntry}
-          onDeleteColor={deleteColorEntry}
+          timezoneHint={`${safeZone(draft.timezone)} · ${zoneOffsetLabel(safeZone(draft.timezone))}`}
+          summary={editorSummary}
+          dateHint={editorDateHint}
+          durationLabel={editorDuration}
+          repeatSummary={editorRepeatSummary}
+          zones={supportedZones()}
+          labels={editorLabels}
+          saving={saving}
+          error={formError}
+          categoryExtra={
+            <div style={{ marginTop: 8 }}>
+              <EventColorPalette
+                value={draft.color}
+                entries={palette}
+                onChange={(hex) => setDraft((prev) => (prev ? { ...prev, color: hex } : prev))}
+              />
+              {/* the owner's labelled colour vocabulary: add / rename /
+                  recolour / delete. It writes prefs.eventColors directly, so
+                  the chips just above and every agent reading
+                  /api/user/event-colors see the change at once. */}
+              <EventColorLabels
+                entries={palette}
+                initialColor={draft.color}
+                onAdd={addColorEntry}
+                onRename={renameColorEntry}
+                onRecolor={recolorColorEntry}
+                onDelete={deleteColorEntry}
+              />
+            </div>
+          }
+          onChange={(patchValue) => setDraft((prev) => (prev ? { ...prev, ...patchValue } : prev))}
+          onSave={() => void submitDraft()}
+          onDelete={draftCtx?.event ? () => void deleteFromDraft() : () => undefined}
+          onClose={closeDraft}
         />
       )}
     </div>

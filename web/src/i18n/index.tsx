@@ -353,12 +353,79 @@ export interface AgentsMessages {
   scopes: string;
 }
 
+/** Calendar: three view labels, the month board, the day rail, the editor. */
+export interface CalMessages {
+  view: {
+    month: string;
+    week: string;
+    agenda: string;
+  };
+  month: {
+    week: string;
+    weekShort: string;
+    eventsThisMonth: string;
+    eventsThisMonthOne: string;
+    booked: string;
+    allDay: string;
+    more: string;
+    moreOne: string;
+    dayEvents: string;
+    dayEventsOne: string;
+    emptyDay: string;
+  };
+  day: {
+    allDay: string;
+    free: string;
+    now: string;
+    addEvent: string;
+    openDay: string;
+    comingUp: string;
+    taskReminder: string;
+    noCategory: string;
+  };
+  editor: {
+    newTitle: string;
+    editTitle: string;
+    titleLabel: string;
+    titlePlaceholder: string;
+    allDay: string;
+    allDayOff: string;
+    allDayOn: string;
+    when: string;
+    date: string;
+    time: string;
+    start: string;
+    end: string;
+    duration: string;
+    category: string;
+    notes: string;
+    notesPlaceholder: string;
+    moreTitle: string;
+    type: string;
+    typeEvent: string;
+    typeReminder: string;
+    repeat: string;
+    repeatNone: string;
+    repeatDaily: string;
+    repeatWeekly: string;
+    repeatMonthly: string;
+    repeatYearly: string;
+    repeatUntil: string;
+    timezone: string;
+    save: string;
+    endsBeforeStart: string;
+    titleRequired: string;
+    close: string;
+  };
+}
+
 export interface Messages {
   nav: NavMessages;
   common: CommonMessages;
   settings: SettingsMessages;
   cockpit: CockpitMessages;
   agents: AgentsMessages;
+  cal: CalMessages;
 }
 
 /** Recursive partial: a locale only has to carry the keys it really translates. */
@@ -608,6 +675,70 @@ export const EN: Messages = {
     register: "Register agent",
     lastSeen: "Last seen",
     scopes: "Access",
+  },
+  cal: {
+    view: {
+      month: "Month",
+      week: "Week",
+      agenda: "Agenda",
+    },
+    month: {
+      week: "Week {{n}}",
+      weekShort: "Wk",
+      eventsThisMonth: "{{count}} events this month",
+      eventsThisMonthOne: "1 event this month",
+      booked: "{{label}} booked",
+      allDay: "All-day",
+      more: "+{{count}} more",
+      moreOne: "+1 more",
+      dayEvents: "{{count}} events",
+      dayEventsOne: "1 event",
+      emptyDay: "Nothing scheduled",
+    },
+    day: {
+      allDay: "All-day",
+      free: "Free {{label}}",
+      now: "Now",
+      addEvent: "Add event",
+      openDay: "Open day",
+      comingUp: "Coming up",
+      taskReminder: "Task",
+      noCategory: "Unfiled",
+    },
+    editor: {
+      newTitle: "New event",
+      editTitle: "Edit event",
+      titleLabel: "Title",
+      titlePlaceholder: "Event title",
+      allDay: "All-day",
+      allDayOff: "No",
+      allDayOn: "Has start + end times",
+      when: "When",
+      date: "Date",
+      time: "Time",
+      start: "Start",
+      end: "End",
+      duration: "{{label}} long",
+      category: "Category",
+      notes: "Notes",
+      notesPlaceholder: "Context, links, who is coming",
+      moreTitle: "Repeat, reminders & timezone",
+      type: "Type",
+      typeEvent: "Event",
+      typeReminder: "Reminder",
+      repeat: "Repeat",
+      repeatNone: "Once",
+      repeatDaily: "Daily",
+      repeatWeekly: "Weekly",
+      repeatMonthly: "Monthly",
+      repeatYearly: "Yearly",
+      repeatUntil: "Until",
+      timezone: "Timezone",
+      save: "Save event",
+      endsBeforeStart: "The end time is before the start time.",
+      titleRequired: "Give the event a title first.",
+      close: "Close editor",
+    },
   },
 };
 
