@@ -206,19 +206,37 @@ const NAV: Record<NavId, NavEntry> = {
    different cuts of the same catalogue, so a destination can never exist in one
    and be missing from the other:
 
-     sidebar primary    Cockpit ⌘1, Task board ⌘2, Calendar ⌘3, Workspace ⌘4
-     sidebar secondary  Vault, Agents, People, Settings (below the hairline rule)
-     bottom bar         Cockpit, Board, Calendar, Docs
+     sidebar primary    Cockpit ⌘1, Task board ⌘2, Calendar ⌘3, Workstation ⌘4,
+                        then Vault — above the rule, directly under Workstation
+     sidebar secondary  Agents, Settings (only these two fall below the rule)
+     bottom bar         Cockpit, Board, Chrono, Station
      drawer (phones)    Vault, Agents, People, Settings
 
    The phone bar deliberately stops at four: everything beyond the daily
-   destinations lives in the top-left drawer. */
-const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "workspace"];
-const SIDEBAR_SECONDARY: NavId[] = ["vault", "agents", "people", "settings"];
+   destinations lives in the top-left drawer. People keeps a home in that
+   drawer only — the approved shell lists nothing between Agents and Settings. */
+const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "workspace", "vault"];
+const SIDEBAR_SECONDARY: NavId[] = ["agents", "settings"];
 const BOTTOM_BAR: NavId[] = ["cockpit", "board", "chronology", "workspace"];
 const DRAWER: NavId[] = ["vault", "agents", "people", "settings"];
 
-const ALL_NAV: NavId[] = [...SIDEBAR_PRIMARY, ...SIDEBAR_SECONDARY];
+/* The route catalogue used to resolve the topbar title: every destination the
+   shell knows, including the ones without a sidebar row (People), so a page
+   that is only reachable by URL or the drawer still names itself. */
+const ALL_NAV: NavId[] = [
+  "cockpit",
+  "board",
+  "chronology",
+  "workspace",
+  "vault",
+  "agents",
+  "people",
+  "settings",
+];
+
+/* ⌘1…4 belong to the four modules; Vault carries no digit, so the shortcut
+   list is derived from the entries that actually print a chip. */
+const SHORTCUT_NAV: NavId[] = SIDEBAR_PRIMARY.filter((id) => Boolean(NAV[id].shortcut));
 
 /* /calendar stays a working alias of the chronology page; the topbar title has
    to resolve both to the one label. */
@@ -388,9 +406,9 @@ export function Shell() {
         return;
       }
       const digit = Number(event.key);
-      if (digit >= 1 && digit <= SIDEBAR_PRIMARY.length) {
+      if (digit >= 1 && digit <= SHORTCUT_NAV.length) {
         event.preventDefault();
-        navigate(NAV[SIDEBAR_PRIMARY[digit - 1]].to);
+        navigate(NAV[SHORTCUT_NAV[digit - 1]].to);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -532,7 +550,7 @@ export function Shell() {
         <div className="fc-brand">
           <BrandMark size={26} />
           <span className="fc-brand-text">
-            <b>Project Crescent</b>
+            <b>Crescent</b>
             <span>{t("nav.brandKicker")}</span>
           </span>
         </div>

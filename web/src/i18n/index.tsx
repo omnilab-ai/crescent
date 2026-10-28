@@ -345,8 +345,8 @@ export type TParams = Record<string, string | number>;
 export const EN: Messages = {
   nav: {
     cockpit: "Cockpit",
-    board: "Mission Board",
-    chronology: "Chronology",
+    board: "Task board",
+    chronology: "Calendar",
     calendar: "Calendar",
     workspace: "Workstation",
     vault: "Vault",
@@ -355,7 +355,7 @@ export const EN: Messages = {
     settings: "Settings",
     short: {
       cockpit: "Cockpit",
-      board: "Mission",
+      board: "Board",
       chronology: "Chrono",
       calendar: "Calendar",
       workspace: "Station",
@@ -376,8 +376,8 @@ export const EN: Messages = {
     liveCountOne: "1 agent live",
     kicker: {
       cockpit: "Command deck",
-      board: "Mission board",
-      chronology: "Chronology",
+      board: "Task board",
+      chronology: "Calendar",
       workspace: "Workstation",
       vault: "Credential vault",
       agents: "Agent registry",

@@ -110,11 +110,11 @@
 }
 
 /* The product name is a brand, so it stays sentence case and untranslated
-   (the mockup prints "Crescent"; the app's full name is Project Crescent). */
+   (the approved shell prints "Crescent", 14.5px, over an 8px mono kicker). */
 .fc-brand-text b {
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
   color: var(--frost-ink);
   white-space: nowrap;
   overflow: hidden;
@@ -123,8 +123,8 @@
 
 .fc-brand-text span {
   font-family: var(--frost-mono);
-  font-size: 9px;
-  letter-spacing: 0.18em;
+  font-size: 8px;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--frost-ink-3);
   white-space: nowrap;
@@ -1143,18 +1143,19 @@
     padding: 20px 16px;
   }
 
-  /* the fixed tab bar covers the bottom 56px (+ home indicator), so every page
+  /* the fixed tab bar covers the bottom 64px (+ home indicator), so every page
      reserves that much breathing room instead of letting its last row sit under
      the captions */
   .dashboard .fc-main > .shell {
-    padding-bottom: calc(56px + env(safe-area-inset-bottom));
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
   }
 
   .dashboard .bottom-nav {
     display: grid;
-    /* five equal cells — Mission Board, Chronology, Cockpit, Workspace, Vault.
-       auto-flow keeps the cell count derived from the render (a hard-coded
-       repeat() would wrap an extra tab onto a second row and double the bar) */
+    /* one equal cell per destination in the render — Cockpit, Board, Chrono,
+       Station. auto-flow keeps the cell count derived from the render (a
+       hard-coded repeat() would wrap an extra tab onto a second row and double
+       the bar) */
     grid-template-columns: none;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
@@ -1175,11 +1176,11 @@
     justify-items: center;
     align-content: center;
     gap: 2px;
-    /* icon (21px) + 4px + caption (~9px) inside the 56px cell: 12px of padding
-       leaves 44px, so the pair centres without clipping */
+    /* icon (21px) + 4px + caption (~9px) inside the 64px cell: 12px of padding
+       leaves 52px, so the pair centres without clipping */
     row-gap: 4px;
-    min-height: 56px;
-    padding: 6px 2px;
+    min-height: 64px;
+    padding: 8px 2px;
     color: var(--frost-ink-3);
     text-decoration: none;
     font-size: 0.62rem;
