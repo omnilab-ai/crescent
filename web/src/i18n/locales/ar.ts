@@ -105,6 +105,11 @@ const ar: LocaleMessages = {
     memoCreateError: "تعذّر إنشاء الملاحظة.",
     memoSaveError: "تعذّر حفظ الملاحظة.",
     memoDeleteError: "تعذّر حذف الملاحظة.",
+    memoSelect: "تحديد",
+    memoExitSelect: "إنهاء التحديد",
+    memoSelected: "{{count}} محدد",
+    memoDelete: "حذف",
+    newMemo: "ملاحظة جديدة",
   },
   agents: {
     title: "الوكلاء",

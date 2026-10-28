@@ -105,6 +105,11 @@ const de: LocaleMessages = {
     memoCreateError: "Notiz konnte nicht erstellt werden.",
     memoSaveError: "Notiz konnte nicht gespeichert werden.",
     memoDeleteError: "Notiz konnte nicht gelöscht werden.",
+    memoSelect: "Auswählen",
+    memoExitSelect: "Auswahl beenden",
+    memoSelected: "{{count}} ausgewählt",
+    memoDelete: "Löschen",
+    newMemo: "Neue Notiz",
   },
   agents: {
     title: "Agenten",

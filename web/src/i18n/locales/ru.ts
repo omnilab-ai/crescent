@@ -105,6 +105,11 @@ const ru: LocaleMessages = {
     memoCreateError: "Не удалось создать заметку.",
     memoSaveError: "Не удалось сохранить заметку.",
     memoDeleteError: "Не удалось удалить заметку.",
+    memoSelect: "Выбрать",
+    memoExitSelect: "Выйти из выбора",
+    memoSelected: "Выбрано: {{count}}",
+    memoDelete: "Удалить",
+    newMemo: "Новая заметка",
   },
   agents: {
     title: "Агенты",

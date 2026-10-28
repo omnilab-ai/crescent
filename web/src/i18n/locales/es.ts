@@ -105,6 +105,11 @@ const es: LocaleMessages = {
     memoCreateError: "No se pudo crear la nota.",
     memoSaveError: "No se pudo guardar la nota.",
     memoDeleteError: "No se pudo eliminar la nota.",
+    memoSelect: "Seleccionar",
+    memoExitSelect: "Salir de la selección",
+    memoSelected: "{{count}} seleccionadas",
+    memoDelete: "Eliminar",
+    newMemo: "Nueva nota",
   },
   agents: {
     title: "Agentes",

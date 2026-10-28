@@ -105,6 +105,11 @@ const id: LocaleMessages = {
     memoCreateError: "Gagal membuat memo.",
     memoSaveError: "Gagal menyimpan memo.",
     memoDeleteError: "Gagal menghapus memo.",
+    memoSelect: "Pilih",
+    memoExitSelect: "Selesai pilih",
+    memoSelected: "{{count}} dipilih",
+    memoDelete: "Hapus",
+    newMemo: "Catatan baru",
   },
   agents: {
     title: "Agen",

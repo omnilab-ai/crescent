@@ -105,6 +105,11 @@ const zhHant: LocaleMessages = {
     memoCreateError: "無法新增備忘。",
     memoSaveError: "無法儲存備忘。",
     memoDeleteError: "無法刪除備忘。",
+    memoSelect: "選擇",
+    memoExitSelect: "結束選擇",
+    memoSelected: "已選 {{count}}",
+    memoDelete: "刪除",
+    newMemo: "新建備忘",
   },
   agents: {
     title: "代理",

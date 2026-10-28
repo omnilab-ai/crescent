@@ -105,6 +105,11 @@ const ja: LocaleMessages = {
     memoCreateError: "メモを作成できませんでした。",
     memoSaveError: "メモを保存できませんでした。",
     memoDeleteError: "メモを削除できませんでした。",
+    memoSelect: "選択",
+    memoExitSelect: "選択を終了",
+    memoSelected: "{{count}} 件を選択",
+    memoDelete: "削除",
+    newMemo: "新しいメモ",
   },
   agents: {
     title: "エージェント",

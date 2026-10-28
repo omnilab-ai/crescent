@@ -105,6 +105,11 @@ const zhHans: LocaleMessages = {
     memoCreateError: "无法创建备忘录。",
     memoSaveError: "无法保存备忘录。",
     memoDeleteError: "无法删除备忘录。",
+    memoSelect: "选择",
+    memoExitSelect: "退出选择",
+    memoSelected: "已选 {{count}}",
+    memoDelete: "删除",
+    newMemo: "新建备忘",
   },
   agents: {
     title: "代理",

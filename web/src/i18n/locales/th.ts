@@ -105,6 +105,11 @@ const th: LocaleMessages = {
     memoCreateError: "สร้างบันทึกไม่สำเร็จ",
     memoSaveError: "บันทึกไม่สำเร็จ",
     memoDeleteError: "ลบบันทึกไม่สำเร็จ",
+    memoSelect: "เลือก",
+    memoExitSelect: "ออกจากการเลือก",
+    memoSelected: "เลือก {{count}} รายการ",
+    memoDelete: "ลบ",
+    newMemo: "โน้ตใหม่",
   },
   agents: {
     title: "เอเจนต์",

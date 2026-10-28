@@ -105,6 +105,11 @@ const hi: LocaleMessages = {
     memoCreateError: "मेमो बनाया नहीं जा सका।",
     memoSaveError: "मेमो सहेजा नहीं जा सका।",
     memoDeleteError: "मेमो हटाया नहीं जा सका।",
+    memoSelect: "चुनें",
+    memoExitSelect: "चयन बंद करें",
+    memoSelected: "{{count}} चयनित",
+    memoDelete: "हटाएँ",
+    newMemo: "नई नोट",
   },
   agents: {
     title: "एजेंट",

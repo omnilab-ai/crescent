@@ -105,6 +105,11 @@ const ko: LocaleMessages = {
     memoCreateError: "메모를 만들지 못했습니다.",
     memoSaveError: "메모를 저장하지 못했습니다.",
     memoDeleteError: "메모를 삭제하지 못했습니다.",
+    memoSelect: "선택",
+    memoExitSelect: "선택 종료",
+    memoSelected: "{{count}}개 선택",
+    memoDelete: "삭제",
+    newMemo: "새 메모",
   },
   agents: {
     title: "에이전트",

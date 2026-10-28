@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { CardPeek } from "../components/CardPeek";
@@ -139,6 +140,54 @@ function shortDate(date: Date, locale: string): string {
 }
 
 /* ---------------------------------------------------------------------------
+   Memo board helpers
+   ------------------------------------------------------------------------- */
+
+/** The cockpit reflow breakpoint; the board turns into a stacked list below it. */
+const MOBILE_MAX = 860;
+
+function useIsMobile(): boolean {
+  const [mobile, setMobile] = useState(
+    () => typeof window !== "undefined" && window.innerWidth <= MOBILE_MAX
+  );
+  useEffect(() => {
+    const onResize = () => setMobile(window.innerWidth <= MOBILE_MAX);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return mobile;
+}
+
+/** Spiral out from the centre for the first spot that does not overlap an
+ *  existing sticker, so `+` never buries a memo under another one. */
+function findFreeSpot(existing: { x: number; y: number }[]): { x: number; y: number } {
+  const HALF_W = 10;
+  const HALF_H = 8;
+  const STEP = 6;
+  const RADIUS_MAX = 44;
+  const overlaps = (x: number, y: number): boolean =>
+    existing.some((m) => Math.abs(m.x - x) < 2 * HALF_W && Math.abs(m.y - y) < 2 * HALF_H);
+  const dirs = [
+    [1, 0],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [1, 1],
+  ];
+  for (let radius = STEP; radius <= RADIUS_MAX; radius += STEP) {
+    for (const [dx, dy] of dirs) {
+      const x = Math.min(90, Math.max(10, 50 + dx * radius));
+      const y = Math.min(90, Math.max(10, 50 + dy * radius));
+      if (!overlaps(x, y)) return { x, y };
+    }
+  }
+  return { x: 12, y: 12 };
+}
+
+/* ---------------------------------------------------------------------------
    Page
    ------------------------------------------------------------------------- */
 
@@ -149,12 +198,22 @@ export function CockpitPage() {
   const [data, setData] = useState<CockpitData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [memos, setMemos] = useState<Memo[]>([]);
-  /* The board's write errors are surfaced inside the pop-up (next stage); the
-     loader still records them so a failed fetch is not swallowed. */
-  const [, setMemoError] = useState<string | null>(null);
+  /* Board write errors are surfaced inside the pop-up, not on the page. */
+  const [memoError, setMemoError] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
   /** The memo board pop-up — opened only from the memo tile. */
   const [boardOpen, setBoardOpen] = useState(false);
+  /** Sticker being edited inline (dbl-click), and its draft text. */
+  const [editingMemo, setEditingMemo] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [selectMode, setSelectMode] = useState(false);
+  const [selIds, setSelIds] = useState<string[]>([]);
+  /** Live position while a sticker is being dragged; null when idle. */
+  const [dragPos, setDragPos] = useState<{ id: string; x: number; y: number } | null>(null);
+  /** A sticker opened from elsewhere flashes for 3s. */
+  const [focusMemoId, setFocusMemoId] = useState<string | null>(null);
+  const didDrag = useRef(false);
+  const boardRef = useRef<HTMLDivElement | null>(null);
   const [capture, setCapture] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -396,6 +455,184 @@ export function CockpitPage() {
   const fullIn = new Date(now.getTime() + ((0.5 - phase + 1) % 1) * SYNODIC_DAYS * DAY_MS);
   const newIn = new Date(now.getTime() + ((1 - phase) % 1) * SYNODIC_DAYS * DAY_MS);
 
+  /* ---------- memo board ---------- */
+
+  const isMobile = useIsMobile();
+
+  /** Live position while dragging reads dragPos, otherwise the stored x/y. */
+  function positionOf(memo: Memo): { x: number; y: number } {
+    if (!isMobile && dragPos && dragPos.id === memo.id) return dragPos;
+    return { x: memo.x, y: memo.y };
+  }
+
+  async function patchMemo(
+    id: string,
+    patch: Partial<Pick<Memo, "x" | "y" | "title" | "content">>
+  ) {
+    const res = await api<{ item?: Memo }>(`/api/user/memos/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    const item = res?.item;
+    if (!item) {
+      /* A 200 without an item is a contract break, not a save: never let it
+         blank the sticker out of the list. */
+      setMemoError(t("cockpit.memoSaveError"));
+      void loadMemos();
+      return;
+    }
+    setMemos((prev) => prev.map((m) => (m.id === id ? item : m)));
+  }
+
+  /** Open the board; an optional memoId flashes + scrolls that sticker in. */
+  function openMemoBoard(memoId?: string | null) {
+    setSelectMode(false);
+    setSelIds([]);
+    setEditingMemo(null);
+    setBoardOpen(true);
+    if (memoId) setFocusMemoId(memoId);
+  }
+
+  function closeMemoBoard() {
+    setBoardOpen(false);
+    setEditingMemo(null);
+    setSelectMode(false);
+    setSelIds([]);
+    setMemoError(null);
+  }
+
+  /** POST at an exact spot (defaults to the next free one); a silent add leaves
+   *  the textarea closed. */
+  async function createMemo(opts?: { spot?: { x: number; y: number }; silent?: boolean }) {
+    try {
+      const spot = opts?.spot ?? findFreeSpot(memos);
+      const text = opts?.silent ? "" : `${t("cockpit.newMemo")} · ${shortDate(new Date(), locale)}`;
+      const res = await api<{ item?: Memo }>("/api/user/memos", {
+        method: "POST",
+        body: JSON.stringify({ ...spot, title: text, content: "" }),
+      });
+      const item = res?.item;
+      if (!item) {
+        setMemoError(t("cockpit.memoCreateError"));
+        return null;
+      }
+      setMemos((prev) => [item, ...prev]);
+      if (!opts?.silent) {
+        setEditingMemo(item.id);
+        setDraft("");
+      }
+      setMemoError(null);
+      return item;
+    } catch {
+      setMemoError(t("cockpit.memoCreateError"));
+      return null;
+    }
+  }
+
+  function startEditing(memo: Memo) {
+    setEditingMemo(memo.id);
+    setDraft(memo.title ? `${memo.title}\n${memo.content ?? ""}`.trimStart() : memo.content ?? "");
+  }
+
+  /** First line of the draft is the title; the rest is the body. */
+  function commitEditing(memo: Memo) {
+    if (editingMemo !== memo.id) return;
+    const lines = draft.split("\n");
+    const title = (lines[0] ?? "").slice(0, 80);
+    const content = lines.slice(1).join("\n").slice(0, 4000);
+    setEditingMemo(null);
+    void patchMemo(memo.id, { title, content }).catch(() =>
+      setMemoError(t("cockpit.memoSaveError"))
+    );
+  }
+
+  /** Mass delete from the select-mode bar only. */
+  async function deleteSelectedMemos() {
+    if (selIds.length === 0) return;
+    const ids = [...selIds];
+    setMemos((prev) => prev.filter((m) => !ids.includes(m.id)));
+    setSelIds([]);
+    setSelectMode(false);
+    try {
+      await Promise.all(ids.map((id) => api(`/api/user/memos/${id}`, { method: "DELETE" })));
+      setMemoError(null);
+    } catch {
+      setMemoError(t("cockpit.memoDeleteError"));
+      void loadMemos();
+    }
+  }
+
+  /** Pointer drag to reposition a sticker (desktop only); any movement voids
+   *  the trailing click so click-to-place never fires after a drag. */
+  function startDrag(event: React.PointerEvent<HTMLDivElement>, memo: Memo) {
+    if (selectMode || isMobile || editingMemo === memo.id) return;
+    const board = boardRef.current;
+    if (!board) return;
+    const rect = board.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    event.preventDefault();
+    let moved = false;
+    didDrag.current = false;
+
+    const clamp = (v: number) => Math.min(94, Math.max(2, v));
+    const onMove = (ev: PointerEvent) => {
+      moved = true;
+      setDragPos({
+        id: memo.id,
+        x: clamp(memo.x + ((ev.clientX - startX) / rect.width) * 100),
+        y: clamp(memo.y + ((ev.clientY - startY) / rect.height) * 100),
+      });
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      didDrag.current = moved;
+      if (moved) window.setTimeout(() => (didDrag.current = false), 50);
+      const x = clamp(memo.x + ((ev.clientX - startX) / rect.width) * 100);
+      const y = clamp(memo.y + ((ev.clientY - startY) / rect.height) * 100);
+      setDragPos(null);
+      void patchMemo(memo.id, { x, y }).catch(() => setMemoError(t("cockpit.memoSaveError")));
+    };
+    setDragPos({ id: memo.id, x: memo.x, y: memo.y });
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  /* Esc closes inline editing first, then the board itself. */
+  useEffect(() => {
+    if (!boardOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (editingMemo) {
+        setEditingMemo(null);
+        event.stopPropagation();
+        return;
+      }
+      closeMemoBoard();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // closeMemoBoard is stable enough for this listener (it only sets state).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardOpen, editingMemo]);
+
+  /* Clear the 3s focus halo, and scroll that sticker into view. */
+  useEffect(() => {
+    if (!focusMemoId) return;
+    const board = boardRef.current;
+    const el = board?.querySelector<HTMLElement>(`[data-memo-id="${focusMemoId}"]`);
+    if (el && board) {
+      board.scrollTo({
+        top: Math.max(0, el.offsetTop - board.clientHeight / 2 + el.offsetHeight / 2),
+        behavior: "smooth",
+      });
+    }
+    const id = window.setTimeout(() => setFocusMemoId(null), 3000);
+    return () => window.clearTimeout(id);
+  }, [focusMemoId, boardOpen]);
+
   /* ---------- capture ---------- */
 
   const submitCapture = async () => {
@@ -571,7 +808,7 @@ export function CockpitPage() {
             aria-haspopup="dialog"
             aria-expanded={boardOpen}
             aria-label={t("cockpit.memoBoardTitle")}
-            onClick={() => setBoardOpen(true)}
+            onClick={() => openMemoBoard()}
           >
             <span className="ck-stat-k">{t("cockpit.statMemoBoard")}</span>
             <span className="ck-stat-val">
@@ -634,6 +871,218 @@ export function CockpitPage() {
           </div>
         </div>
       </div>
+
+      {/* ---- memo board pop-up: the memo tile is its only entry point ---- */}
+      {boardOpen &&
+        createPortal(
+          <div
+            className="ck-overlay"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) closeMemoBoard();
+            }}
+          >
+            <div
+              className="ck-modal ck-modal--memos"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t("cockpit.memoBoardTitle")}
+            >
+              <div className="ck-modal-head">
+                <h2>{t("cockpit.memoBoardTitle")}</h2>
+                <div className="ck-modal-tools">
+                  <button
+                    type="button"
+                    className="ck-mboard-btn"
+                    aria-pressed={selectMode}
+                    onClick={() => {
+                      setSelectMode((prev) => !prev);
+                      setSelIds([]);
+                      setEditingMemo(null);
+                    }}
+                  >
+                    {selectMode ? t("cockpit.memoExitSelect") : t("cockpit.memoSelect")}
+                  </button>
+                  <button
+                    type="button"
+                    className="ck-memo-icon"
+                    aria-label={t("cockpit.newMemo")}
+                    title={t("cockpit.newMemo")}
+                    onClick={() => void createMemo()}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="ck-modal-close"
+                    aria-label={t("common.close")}
+                    onClick={closeMemoBoard}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {selectMode && (
+                <div className="ck-selbar" role="status">
+                  <span className="ck-selbar-count">
+                    {t("cockpit.memoSelected", { count: selIds.length })}
+                  </span>
+                  <button
+                    type="button"
+                    className="ck-mboard-btn danger"
+                    disabled={selIds.length === 0}
+                    onClick={() => void deleteSelectedMemos()}
+                  >
+                    {t("cockpit.memoDelete")}
+                  </button>
+                </div>
+              )}
+
+              <div className="ck-modal-body ck-modal-body--board">
+                {memoError && (
+                  <p className="ck-inline-error" role="alert">
+                    {memoError}
+                  </p>
+                )}
+                <div
+                  className="ck-mboard"
+                  ref={boardRef}
+                  onClick={(e) => {
+                    if (selectMode || editingMemo) return;
+                    const target = e.target as Element;
+                    if (target.closest(".ck-sticker, .ck-mboard-btn, .ck-memo-icon")) return;
+                    if (didDrag.current) {
+                      didDrag.current = false;
+                      return;
+                    }
+                    const board = boardRef.current;
+                    if (!board) return;
+                    const rect = board.getBoundingClientRect();
+                    if (rect.width === 0 || rect.height === 0) return;
+                    const clampPct = (v: number) => Math.min(94, Math.max(2, Math.round(v)));
+                    void createMemo({
+                      spot: {
+                        x: clampPct(((e.clientX - rect.left) / rect.width) * 100),
+                        y: clampPct(((e.clientY - rect.top) / rect.height) * 100),
+                      },
+                    });
+                  }}
+                >
+                  {memos.length === 0 ? (
+                    <p className="ck-board-empty">
+                      <b>{t("cockpit.noMemos")}</b>
+                      {isMobile
+                        ? t("cockpit.memoBoardEmptyMobile")
+                        : t("cockpit.memoBoardEmpty")}
+                    </p>
+                  ) : (
+                    memos.map((memo) => {
+                      const pos = positionOf(memo);
+                      const editing = editingMemo === memo.id;
+                      const selected = selectMode && selIds.includes(memo.id);
+                      const flashing = focusMemoId === memo.id;
+                      return (
+                        <div
+                          key={memo.id}
+                          data-memo-id={memo.id}
+                          className={`ck-sticker${dragPos?.id === memo.id ? " dragging" : ""}${
+                            editing ? " editing" : ""
+                          }${selectMode ? " selecting" : ""}${selected ? " selected" : ""}${
+                            flashing ? " ck-sticker-flash" : ""
+                          }`}
+                          style={
+                            isMobile
+                              ? undefined
+                              : { left: `calc(${pos.x}% - 88px)`, top: `calc(${pos.y}% - 48px)` }
+                          }
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            startDrag(e, memo);
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (selectMode) {
+                              if (editing) return;
+                              e.preventDefault();
+                              setSelIds((prev) =>
+                                prev.includes(memo.id)
+                                  ? prev.filter((id) => id !== memo.id)
+                                  : [...prev, memo.id]
+                              );
+                              return;
+                            }
+                            /* The phone has no double-click, and its hint promises
+                               "tap a memo to edit": open the editor on a single tap. */
+                            if (isMobile && !editing) startEditing(memo);
+                          }}
+                          onDoubleClick={() => {
+                            if (!selectMode && !editing) startEditing(memo);
+                          }}
+                        >
+                          {selectMode && !editing && (
+                            <span
+                              className={`ck-stick-check${selected ? " on" : ""}`}
+                              aria-hidden="true"
+                            >
+                              {selected ? "✓" : ""}
+                            </span>
+                          )}
+                          {editing ? (
+                            <>
+                              <textarea
+                                className="ck-stick-edit"
+                                value={draft}
+                                autoFocus
+                                aria-label={t("cockpit.memoBoardTitle")}
+                                onChange={(e) => setDraft(e.target.value)}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onBlur={() => commitEditing(memo)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setEditingMemo(null);
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="ck-stick-done"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={(e) => {
+                                  /* Stop the click reaching the sticker's tap-to-edit. */
+                                  e.stopPropagation();
+                                  commitEditing(memo);
+                                }}
+                              >
+                                {t("cockpit.done")}
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <p className="ck-stick-title" title={memo.title || undefined}>
+                                {memo.title || t("cockpit.untitled")}
+                              </p>
+                              {memo.content && <p className="ck-stick-content">{memo.content}</p>}
+                              <div className="ck-stick-date">
+                                {shortDate(new Date(memo.createdAt), locale)}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <p className="ck-board-hint">
+                  {isMobile ? t("cockpit.memoPinHintMobile") : t("cockpit.memoPinHint")}
+                </p>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {peekId && (
         <CardPeek
@@ -2268,10 +2717,6 @@ const COCKPIT_CSS = `
     min-height: 44px;
     font-size: 14px;
   }
-
-  .ck-memo-input {
-    font-size: 14px;
-  }
 }
 
 @media (max-width: 420px) {
@@ -2291,9 +2736,399 @@ const COCKPIT_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .ck-stat,
   .ck-chip,
-  .ck-knob,
-  .ck-memo-del {
+  .ck-knob {
     transition: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Memo board pop-up — restored from the shipped design (1eca020 / b4a9667).
+   Pale-blue ruled board, paper stickers with an ice tab, ±0.8° alternating tilt.
+   Opened only from the memo tile; it is a dialog, not a page.
+   ------------------------------------------------------------------------- */
+
+.ck-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(2px);
+}
+
+.ck-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(80vh, 640px);
+  overflow: hidden;
+  border: 1px solid var(--frost-hair);
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+}
+
+/* 560px is too narrow for eight stickers, so the board is wider than a form. */
+.ck-modal--memos {
+  width: min(720px, 100%);
+}
+
+.ck-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+}
+
+.ck-modal-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 560;
+  letter-spacing: -0.005em;
+}
+
+.ck-modal-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ck-mboard-btn {
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #fff, #f8fafc);
+  color: var(--frost-ink-2);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.ck-mboard-btn[aria-pressed="true"] {
+  border-color: rgba(14, 165, 233, 0.5);
+  color: var(--frost-ice-deep);
+}
+
+.ck-mboard-btn.danger {
+  color: var(--frost-rose);
+}
+
+.ck-mboard-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ck-memo-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #fff, #f8fafc);
+  color: var(--frost-ice-deep);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ck-modal-close {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  background: none;
+  color: var(--frost-ink-3);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ck-selbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+  background: #f8fafc;
+}
+
+.ck-selbar-count {
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  color: var(--frost-ink-2);
+}
+
+.ck-modal-body {
+  padding: 12px 14px;
+  overflow: auto;
+}
+
+.ck-modal-body--board {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+
+/* The board itself: pale blue wash with 28px rule lines — the "blue gradient". */
+.ck-mboard {
+  position: relative;
+  height: 54vh;
+  min-height: 300px;
+  overflow: auto;
+  background:
+    linear-gradient(rgba(14, 165, 233, 0.05) 1px, transparent 1px) 0 0 / 100% 28px,
+    rgba(240, 246, 252, 0.6);
+}
+
+/* A sticker: paper sheet, ice tab on the left edge, hairline tilt. */
+.ck-sticker {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 176px;
+  min-height: 96px;
+  padding: 9px 11px 9px 15px;
+  border: 1px solid rgba(14, 165, 233, 0.18);
+  border-radius: 3px;
+  background: linear-gradient(180deg, rgba(248, 252, 255, 0.98), rgba(235, 245, 252, 0.94));
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+  cursor: grab;
+  user-select: none;
+  overflow: hidden;
+}
+
+.ck-sticker::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 14px;
+  width: 8px;
+  height: 28px;
+  border-radius: 1px;
+  background: var(--frost-ice);
+  opacity: 0.55;
+  clip-path: polygon(0 0, 100% 12%, 70% 100%, 0 100%);
+}
+
+.ck-sticker:nth-child(odd) {
+  transform: rotate(-0.8deg);
+}
+
+.ck-sticker:nth-child(even) {
+  transform: rotate(0.8deg);
+}
+
+.ck-sticker:hover {
+  z-index: 4;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
+}
+
+.ck-sticker.dragging {
+  z-index: 5;
+  cursor: grabbing;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.2);
+}
+
+.ck-sticker.selecting {
+  cursor: pointer;
+}
+
+/* The sheet being edited must sit above its neighbours — the textarea is the
+   whole point of the state. */
+.ck-sticker.editing {
+  z-index: 6;
+  cursor: default;
+}
+
+.ck-sticker.selected {
+  border-color: var(--frost-ice);
+  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.35), 0 8px 22px rgba(15, 23, 42, 0.12);
+}
+
+.ck-sticker-flash {
+  animation: ck-flash 3s ease-out;
+}
+
+@keyframes ck-flash {
+  0%,
+  60% {
+    box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.5), 0 8px 22px rgba(15, 23, 42, 0.12);
+  }
+  100% {
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12);
+  }
+}
+
+.ck-stick-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--frost-hair);
+  border-radius: 50%;
+  background: #fff;
+  color: #fff;
+  font-size: 11px;
+}
+
+.ck-stick-check.on {
+  border-color: var(--frost-ice);
+  background: var(--frost-ice);
+}
+
+.ck-stick-title {
+  margin: 0;
+  padding-right: 16px;
+  font-size: 12.6px;
+  font-weight: 560;
+  letter-spacing: -0.005em;
+  /* A long title must not stretch the sticker: clamp to two lines like the
+     approved mockup, with the full text on the element's title attribute. */
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.ck-stick-content {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--frost-ink-2);
+  white-space: pre-wrap;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.ck-stick-date {
+  margin-top: auto;
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  color: var(--frost-ink-3);
+}
+
+.ck-stick-edit {
+  flex: 1;
+  width: 100%;
+  min-height: 76px;
+  padding: 6px 8px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 11.5px;
+  resize: none;
+}
+
+.ck-stick-done {
+  align-self: flex-end;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--frost-ice-deep);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.ck-board-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 2px;
+  padding: 20px;
+  text-align: center;
+  color: var(--frost-ink-3);
+  font-size: 12px;
+  line-height: 1.7;
+  pointer-events: none;
+}
+
+.ck-board-empty b {
+  display: block;
+  color: var(--frost-ink-2);
+  font-size: 12.5px;
+  font-weight: 520;
+}
+
+.ck-board-hint {
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--frost-hair-soft);
+  color: var(--frost-ink-3);
+  font-family: var(--frost-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+/* Phone: the board becomes a stacked list inside a full-height sheet. */
+@media (max-width: 860px) {
+  .ck-overlay {
+    padding: 12px;
+    align-items: stretch;
+  }
+
+  .ck-modal,
+  .ck-modal--memos {
+    width: 100%;
+    max-height: none;
+    height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
+  }
+
+  .ck-mboard {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 10px;
+    height: auto;
+    min-height: 240px;
+    padding: 12px;
+    overflow: auto;
+  }
+
+  .ck-sticker {
+    position: static;
+    display: block;
+    width: auto;
+    min-height: 44px;
+    transform: none;
+    /* Stickers must keep their own height and let the BOARD scroll: as shrinkable
+       flex items they squashed to ~48px, which pushed the date out of the sticker
+       and clipped the body once a phone held more than a handful of memos. */
+    flex: none;
+  }
+
+  .ck-sticker:nth-child(odd),
+  .ck-sticker:nth-child(even) {
+    transform: none;
+  }
+
+  .ck-mboard-btn,
+  .ck-memo-icon,
+  .ck-modal-close,
+  .ck-stick-done {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 `;

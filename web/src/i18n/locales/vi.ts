@@ -105,6 +105,11 @@ const vi: LocaleMessages = {
     memoCreateError: "Không tạo được ghi chú.",
     memoSaveError: "Không lưu được ghi chú.",
     memoDeleteError: "Không xoá được ghi chú.",
+    memoSelect: "Chọn",
+    memoExitSelect: "Thoát chọn",
+    memoSelected: "Đã chọn {{count}}",
+    memoDelete: "Xóa",
+    newMemo: "Ghi chú mới",
   },
   agents: {
     title: "Agent",

@@ -105,6 +105,11 @@ const pt: LocaleMessages = {
     memoCreateError: "Não foi possível criar a nota.",
     memoSaveError: "Não foi possível salvar a nota.",
     memoDeleteError: "Não foi possível excluir a nota.",
+    memoSelect: "Selecionar",
+    memoExitSelect: "Sair da seleção",
+    memoSelected: "{{count}} selecionadas",
+    memoDelete: "Excluir",
+    newMemo: "Nova nota",
   },
   agents: {
     title: "Agentes",
