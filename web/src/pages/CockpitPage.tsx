@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { CardPeek } from "../components/CardPeek";
@@ -12,27 +11,42 @@ import type {
   CockpitData,
   CockpitEvent,
   CockpitKanbanItem,
-  CockpitReminder,
   CockpitTelemetryAgent,
 } from "../types";
 
 /* ---------------------------------------------------------------------------
-   Project Crescent — Cockpit, "Command Deck" (approved variant)
+   Project Crescent — Cockpit, "Command Deck" (design variant A).
+
+   One board, read top to bottom: a night-sky hero carrying the clock, the moon
+   and the next block; four counters; then two columns — today's flight plan and
+   the memo rail on the left, my queue and the crew telemetry on the right.
+
+   Everything on this page is live: the hero clock ticks, the flight plan moves
+   its NOW rule as blocks start, chips count down, and the telemetry bars come
+   from the last 24 hours of real agent calls. No sample data anywhere.
+
+   Layout rules that matter:
+     · the deck fills the shell's content column and scrolls internally, so at
+       1440×900 the whole cockpit is on screen with no page scroll
+     · ≤860px it becomes one column, in the order flight plan → queue →
+       telemetry → memos (the two rhythm columns turn into display:contents so
+       the four panels can be re-ordered without nesting them twice)
+     · on phones nothing sits closer than 44px to its neighbour, and the scroll
+       area reserves the height of the fixed bottom tab bar
+
+   Data: GET /api/user/cockpit (one aggregate: totals + today's events + queue +
+   telemetry), plus the memo CRUD and the card capture route.
    ------------------------------------------------------------------------- */
 
 const REFRESH_MS = 60_000;
+/** A block with no ends_at is drawn as this long — the shortest sensible slot. */
 const DEFAULT_BLOCK_MIN = 30;
 const QUEUE_ROWS = 4;
+const MEMO_ROWS = 5;
 const TELEMETRY_ROWS = 3;
+/** An agent counts as "online" if it called within this window (server agrees). */
 const ONLINE_WINDOW_MS = 15 * 60_000;
 const DAY_MS = 86_400_000;
-/* Timeline scale: pixels per hour on the flight plan, and how far back the
-   view opens. A fixed px/hour keeps spacing honest to the real timestamps —
-   events past the panel's bottom edge simply fall below the fold (the panel
-   is locked to the queue+telemetry height, so it never grows to fit them). */
-const TIMELINE_PX_PER_HOUR = 46;
-const TIMELINE_BACK_MS = 2 * 60 * 60 * 1000;
-const MOBILE_MAX = 760;
 
 type Memo = {
   id: string;
@@ -53,50 +67,7 @@ type Block = {
   notes: string | null;
 };
 
-/** One reminder for the "today" popup — a card (remind_at) or a calendar
- *  event flagged as a reminder. Both carry enough to list title + time. */
-type ReminderItem = {
-  id: string;
-  title: string;
-  at: Date | null;
-  notes: string | null;
-  source: "card" | "event";
-};
-
-/** True on phone-width viewports; drives the memo board's touch behaviour. */
-function useIsMobile(): boolean {
-  const [mobile, setMobile] = useState(() => window.innerWidth <= MOBILE_MAX);
-  useEffect(() => {
-    const onResize = () => setMobile(window.innerWidth <= MOBILE_MAX);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-  return mobile;
-}
-
-/** Spiral out from centre for the first non-overlapping sticker spot, so a
- *  new memo never lands on top of an existing one. */
-function findFreeSpot(existing: { x: number; y: number }[]): { x: number; y: number } {
-  const HALF_W = 10;
-  const HALF_H = 8;
-  const STEP = 6;
-  const RADIUS_MAX = 44;
-  const overlaps = (x: number, y: number): boolean =>
-    existing.some((m) => Math.abs(m.x - x) < 2 * HALF_W && Math.abs(m.y - y) < 2 * HALF_H);
-  const dirs = [
-    [1, 0], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1], [1, 1],
-  ];
-  for (let radius = STEP; radius <= RADIUS_MAX; radius += STEP) {
-    for (const [dx, dy] of dirs) {
-      const x = Math.min(90, Math.max(10, 50 + dx * radius));
-      const y = Math.min(90, Math.max(10, 50 + dy * radius));
-      if (!overlaps(x, y)) return { x, y };
-    }
-  }
-  return { x: 12, y: 12 };
-}
-
-/* ---------- formatters ---------- */
+/* ---------- small formatters (locale-aware, no hardcoded units) ---------- */
 
 function unitName(locale: string, name: "minute" | "hour", value: number): string {
   try {
@@ -111,6 +82,7 @@ function unitName(locale: string, name: "minute" | "hour", value: number): strin
   }
 }
 
+/** "45m" / "1h 30m" — a block's duration in the timeline meta line. */
 function durationText(locale: string, minutes: number): string {
   const mins = Math.max(0, Math.round(minutes));
   if (mins < 60) return unitName(locale, "minute", mins);
@@ -133,11 +105,13 @@ function timeParts(date: Date, timeZone?: string): { h: string; m: string; s: st
   return { h: pick("hour"), m: pick("minute"), s: pick("second") };
 }
 
+/** "14:45" in the owner's zone. */
 function clockTime(date: Date, timeZone?: string): string {
   const { h, m } = timeParts(date, timeZone);
   return `${h}:${m}`;
 }
 
+/** "UTC+08:00" for the owner's zone right now (DST-aware). */
 function utcOffsetLabel(date: Date, timeZone?: string): string {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -152,6 +126,7 @@ function utcOffsetLabel(date: Date, timeZone?: string): string {
   }
 }
 
+/** Same calendar day in the browser's zone (the zone the grid is drawn in). */
 function sameDay(a: Date, b: Date): boolean {
   return (
     a.getFullYear() === b.getFullYear() &&
@@ -163,30 +138,6 @@ function sameDay(a: Date, b: Date): boolean {
 function shortDate(date: Date, locale: string): string {
   return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" }).format(date);
 }
-
-function countdownLabel(
-  t: (key: string, params?: Record<string, string | number>) => string,
-  ms: number
-): string {
-  const minutes = Math.max(0, Math.round(ms / 60_000));
-  if (minutes < 60) return t("cockpit.inMinutes", { count: minutes });
-  return t("cockpit.inHoursMinutes", {
-    hours: Math.floor(minutes / 60),
-    minutes: String(minutes % 60).padStart(2, "0"),
-  });
-}
-
-// Moon phase keys - only use if they exist in i18n; otherwise fall back to moonName
-const PHASE_KEY: Record<string, string> = {
-  "New moon": "cockpit.moonPhase.new",
-  "Waxing crescent": "cockpit.moonPhase.waxingCrescent",
-  "First quarter": "cockpit.moonPhase.firstQuarter",
-  "Waxing gibbous": "cockpit.moonPhase.waxingGibbous",
-  "Full moon": "cockpit.moonPhase.full",
-  "Waning gibbous": "cockpit.moonPhase.waningGibbous",
-  "Last quarter": "cockpit.moonPhase.lastQuarter",
-  "Waning crescent": "cockpit.moonPhase.waningCrescent",
-};
 
 /* ---------------------------------------------------------------------------
    Page
@@ -201,31 +152,23 @@ export function CockpitPage() {
   const [memos, setMemos] = useState<Memo[]>([]);
   const [memoError, setMemoError] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
+  const [editingMemo, setEditingMemo] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
   const [capture, setCapture] = useState("");
   const [busy, setBusy] = useState(false);
 
-  /* memo sticker board (restored): modal + per-sticker edit/drag/select */
-  const [memoOpen, setMemoOpen] = useState(false);
-  const [editingMemo, setEditingMemo] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
-  const [selectMode, setSelectMode] = useState(false);
-  const [selIds, setSelIds] = useState<string[]>([]);
-  const [dragPos, setDragPos] = useState<{ id: string; x: number; y: number } | null>(null);
-  const [focusMemoId, setFocusMemoId] = useState<string | null>(null);
-  const didDrag = useRef(false);
-  const boardRef = useRef<HTMLDivElement | null>(null);
-
-  /* reminders-today popup */
-  const [remindersOpen, setRemindersOpen] = useState(false);
-
+  /* The one clock on the page. Every derived value (which block is live, how
+     long until the next one, whether the NOW rule has moved) reads from this
+     tick rather than from the payload's `now` instant. */
   const [now, setNow] = useState(() => new Date());
 
   const captureRef = useRef<HTMLInputElement | null>(null);
-  const isMobile = useIsMobile();
   const tz = data?.timezone;
 
   const load = useCallback(async () => {
     try {
+      // The browser's zone is the fallback the server buckets the owner's day
+      // with when the profile has none; the response echoes whichever it used.
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const res = await api<CockpitData>(
         `/api/user/cockpit?tz=${encodeURIComponent(zone ?? "UTC")}`
@@ -252,6 +195,8 @@ export function CockpitPage() {
     void loadMemos();
   }, [load, loadMemos]);
 
+  /* The ticker: one interval for the whole page, one second. A slower interval
+     re-pulls the aggregate so the queue and counters never drift far behind. */
   useEffect(() => {
     const tick = window.setInterval(() => setNow(new Date()), 1000);
     const refresh = window.setInterval(() => void load(), REFRESH_MS);
@@ -261,7 +206,7 @@ export function CockpitPage() {
     };
   }, [load]);
 
-  /* ⌘E */
+  /* ⌘E — the capture field is the deck's only keyboard-first input. */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "e") return;
@@ -279,10 +224,12 @@ export function CockpitPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  /* ---------- flight plan ---------- */
+  /* ---------- today's flight plan ---------- */
 
   const blocks = useMemo<Block[]>(() => {
     if (!data) return [];
+    // The endpoint speaks snake_case (it is a DB row); the recurrence helpers
+    // speak camelCase. One mapping keeps the two vocabularies apart.
     const asRecurring = (event: CockpitEvent): RecurringEventLike => ({
       id: event.id,
       title: event.title,
@@ -311,9 +258,12 @@ export function CockpitPage() {
     for (const occurrence of today) {
       const event = raw.get(String(occurrence.event.id));
       if (!event) continue;
+      // All-day rows belong to the calendar grid; a time-block timeline would
+      // have to invent a start and an end for them.
       if (event.all_day) continue;
       const base = new Date(event.starts_at);
       if (Number.isNaN(base.getTime())) continue;
+      // A recurring series runs on today's date but keeps its own time of day.
       const day = parseDateKey(occurrence.dateKey);
       if (!day) continue;
       const start = new Date(
@@ -342,9 +292,25 @@ export function CockpitPage() {
   }, [data, now]);
 
   const bookedMinutes = useMemo(
-    () => blocks.reduce((sum, block) => sum + (block.end.getTime() - block.start.getTime()) / 60_000, 0),
+    () =>
+      blocks.reduce(
+        (sum, block) => sum + (block.end.getTime() - block.start.getTime()) / 60_000,
+        0
+      ),
     [blocks]
   );
+
+  const nextBlock = useMemo(() => blocks.find((block) => block.end > now) ?? null, [blocks, now]);
+
+  /* The NOW rule sits after the last block that has already started — the
+     boundary between "done" and "ahead", not a wall-clock hour line. */
+  const nowIndex = useMemo(() => {
+    let index = -1;
+    blocks.forEach((block, i) => {
+      if (block.start <= now) index = i;
+    });
+    return index;
+  }, [blocks, now]);
 
   /* ---------- stats ---------- */
 
@@ -352,197 +318,113 @@ export function CockpitPage() {
   const crewOnline = totals?.crew_online ?? 0;
   const crewTotal = totals?.crew_total ?? data?.telemetry?.agents.length ?? 0;
 
-  /* "Reminders today": open cards with a remind_at inside the day (the server
-     sends these) merged with the calendar's reminder-kind events for today.
-     Sorted by time so the popup reads in order. */
-  const reminders = useMemo<ReminderItem[]>(() => {
-    const fromCards: ReminderItem[] = (data?.reminders ?? [])
-      .filter((r) => r.remind_at && !Number.isNaN(Date.parse(r.remind_at)))
-      .map((r: CockpitReminder) => ({
-        id: `card-${r.id}`,
-        title: r.title,
-        at: new Date(r.remind_at!),
-        notes: r.description ?? null,
-        source: "card",
-      }));
-    const fromEvents: ReminderItem[] = blocks
-      .filter((b) => b.kind === "reminder")
-      .map((b) => ({
-        id: `event-${b.id}`,
-        title: b.title,
-        at: b.start,
-        notes: b.notes,
-        source: "event",
-      }));
-    return [...fromCards, ...fromEvents].sort(
-      (a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0)
+  const crewSeries = useMemo(() => {
+    const agents = data?.telemetry?.agents ?? [];
+    if (agents.length === 0) return [];
+    const len = data?.telemetry?.window_hours ?? 24;
+    return Array.from({ length: len }, (_, hour) =>
+      agents.reduce((sum, agent) => sum + (agent.buckets[hour] ?? 0), 0)
     );
-  }, [data, blocks]);
-
-  /* "New tasks this week": the server's rolling 7-day count + per-day series. */
-  const newTasksWeek = data?.new_tasks?.week ?? 0;
-  const newTasksSeries = useMemo(
-    () => (data?.new_tasks?.series ?? []).map((d) => d.n),
-    [data]
-  );
+  }, [data]);
 
   const cards = useMemo<CockpitKanbanItem[]>(() => data?.kanban_items ?? [], [data]);
   const levels = useMemo<PriorityLevel[]>(() => resolvePriorityLevels(data?.priorities), [data]);
 
+  /* The board sorts by raw index; the deck sorts by the level's WEIGHT (a
+     renamed or re-weighted level must not reorder the queue by accident), then
+     by the next due stamp. */
   const queueCards = useMemo<CockpitKanbanItem[]>(() => {
     const weight = (index: number) => levels[index]?.value ?? 0;
-    const dueAt = (card: CockpitKanbanItem) => (card.due_date ? Date.parse(card.due_date) : Number.POSITIVE_INFINITY);
+    const dueAt = (card: CockpitKanbanItem) =>
+      card.due_date ? Date.parse(card.due_date) : Number.POSITIVE_INFINITY;
     return [...cards]
       .sort((a, b) => weight(b.priority) - weight(a.priority) || dueAt(a) - dueAt(b))
       .slice(0, QUEUE_ROWS);
   }, [cards, levels]);
-
   const doneToday = totals?.done_today ?? 0;
   const dueToday = totals?.due_today ?? 0;
-  const ringPct = doneToday + dueToday === 0 ? 0 : Math.round((doneToday / (doneToday + dueToday)) * 100);
+  const ringPct =
+    doneToday + dueToday === 0 ? 0 : Math.round((doneToday / (doneToday + dueToday)) * 100);
+
+  /* The soonest card that is still due today — the due-today tile prints its
+     clock time as the sub-line instead of repeating the count. */
+  const nextDue = cards
+    .map((card) => (card.due_date ? new Date(card.due_date) : null))
+    .filter((due): due is Date =>
+      Boolean(due && !Number.isNaN(due.getTime()) && sameDay(due, now) && due >= now)
+    )
+    .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
 
   const agents = useMemo<CockpitTelemetryAgent[]>(
-    () => [...(data?.telemetry?.agents ?? [])].sort((a, b) => b.calls - a.calls).slice(0, TELEMETRY_ROWS),
+    () =>
+      [...(data?.telemetry?.agents ?? [])]
+        .sort((a, b) => b.calls - a.calls)
+        .slice(0, TELEMETRY_ROWS),
     [data]
   );
-  const agentNames = useMemo(() => new Map((data?.telemetry?.agents ?? []).map((agent) => [agent.id, agent.name])), [data]);
+  const agentNames = useMemo(
+    () => new Map((data?.telemetry?.agents ?? []).map((agent) => [agent.id, agent.name])),
+    [data]
+  );
 
-  /* ---------- moon ---------- */
+  /* ---------- the moon ---------- */
 
   const phase = moonPhase(now);
   const illumination = Math.round(moonIllumination(phase) * 100);
   const fullIn = new Date(now.getTime() + ((0.5 - phase + 1) % 1) * SYNODIC_DAYS * DAY_MS);
   const newIn = new Date(now.getTime() + ((1 - phase) % 1) * SYNODIC_DAYS * DAY_MS);
 
-  /* ---------- memo sticker board ---------- */
+  /* ---------- memos ---------- */
 
-  const memoList = memos;
+  const visibleMemos = memos.slice(0, MEMO_ROWS);
+  const memoTitle = (memo: Memo) => {
+    const title = (memo.title ?? "").trim();
+    if (title) return title;
+    const first = (memo.content ?? "").split("\n")[0].trim();
+    return first || t("cockpit.untitled");
+  };
 
-  /** Live position while dragging reads dragPos, otherwise the stored x/y. */
-  function positionOf(memo: Memo): { x: number; y: number } {
-    if (!isMobile && dragPos && dragPos.id === memo.id) return dragPos;
-    return { x: memo.x, y: memo.y };
-  }
-
-  async function patchMemo(
-    id: string,
-    patch: Partial<Pick<Memo, "x" | "y" | "title" | "content">>
-  ) {
-    const res = await api<{ item: Memo }>(`/api/user/memos/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
-    setMemos((prev) => prev.map((m) => (m.id === id ? res.item : m)));
-  }
-
-  /** Open the board; an optional memoId flashes + scrolls that sticker in. */
-  function openMemoBoard(memoId?: string | null) {
-    setSelectMode(false);
-    setEditingMemo(null);
-    setMemoOpen(true);
-    if (memoId) setFocusMemoId(memoId);
-  }
-
-  /** POST at an exact spot (defaults to a free spot); silent adds without
-   *  opening the editor (the tile's "+" does that). */
-  async function createMemo(opts?: { spot?: { x: number; y: number }; silent?: boolean }) {
+  const createMemo = async () => {
     try {
-      const spot = opts?.spot ?? findFreeSpot(memoList);
-      const text = opts?.silent ? "" : `New memo ${shortDate(new Date(), locale)}`;
       const res = await api<{ item: Memo }>("/api/user/memos", {
         method: "POST",
-        body: JSON.stringify({ ...spot, title: text, content: "" }),
+        body: JSON.stringify({ x: 20, y: 20, title: "", content: "" }),
       });
-      setMemos((prev) => [res.item, ...prev]);
-      if (!opts?.silent) {
-        setEditingMemo(res.item.id);
-        setDraft("");
-      }
+      setMemos((list) => [res.item, ...list]);
+      setEditingMemo(res.item.id);
+      setDraft("");
       setMemoError(null);
-      return res.item;
     } catch {
       setMemoError(t("cockpit.memoCreateError"));
-      return null;
     }
-  }
+  };
 
-  function startEditing(memo: Memo) {
-    setEditingMemo(memo.id);
-    setDraft(memo.title ? `${memo.title}\n${memo.content ?? ""}`.trimStart() : memo.content ?? "");
-  }
-
-  /** First line of the draft is the title; the rest is the body. */
-  function commitEditing(memo: Memo) {
-    const lines = draft.split("\n");
-    const title = (lines[0] ?? "").slice(0, 80);
-    const content = lines.slice(1).join("\n").slice(0, 4000);
+  const saveMemo = async (memo: Memo) => {
+    const content = draft;
+    const firstLine = content.split("\n")[0].trim().slice(0, 80);
     setEditingMemo(null);
-    void patchMemo(memo.id, { title, content }).catch(() =>
-      setMemoError(t("cockpit.memoSaveError"))
-    );
-  }
-
-  /** Mass delete from the select-mode bar only. */
-  async function deleteSelectedMemos() {
-    if (selIds.length === 0) return;
-    const ids = [...selIds];
-    setMemos((prev) => prev.filter((m) => !ids.includes(m.id)));
-    setSelIds([]);
-    setSelectMode(false);
     try {
-      await Promise.all(ids.map((id) => api(`/api/user/memos/${id}`, { method: "DELETE" })));
+      const res = await api<{ item: Memo }>(`/api/user/memos/${memo.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: firstLine, content }),
+      });
+      setMemos((list) => list.map((item) => (item.id === memo.id ? res.item : item)));
+      setMemoError(null);
+    } catch {
+      setMemoError(t("cockpit.memoSaveError"));
+    }
+  };
+
+  const deleteMemo = async (memo: Memo) => {
+    setMemos((list) => list.filter((item) => item.id !== memo.id));
+    try {
+      await api(`/api/user/memos/${memo.id}`, { method: "DELETE" });
       setMemoError(null);
     } catch {
       setMemoError(t("cockpit.memoDeleteError"));
       void loadMemos();
     }
-  }
-
-  /** Pointer drag to reposition a sticker (desktop only); any movement voids
-   *  the trailing click so click-to-pin never fires after a drag. */
-  function startDrag(event: React.PointerEvent<HTMLDivElement>, memo: Memo) {
-    if (selectMode || isMobile || editingMemo === memo.id) return;
-    const board = boardRef.current;
-    if (!board) return;
-    const rect = board.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    event.preventDefault();
-    let moved = false;
-    didDrag.current = false;
-
-    const onMove = (ev: PointerEvent) => {
-      moved = true;
-      setDragPos({
-        id: memo.id,
-        x: Math.min(94, Math.max(2, memo.x + ((ev.clientX - startX) / rect.width) * 100)),
-        y: Math.min(94, Math.max(2, memo.y + ((ev.clientY - startY) / rect.height) * 100)),
-      });
-    };
-    const onUp = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      didDrag.current = moved;
-      if (moved) window.setTimeout(() => (didDrag.current = false), 50);
-      const x = Math.min(94, Math.max(2, memo.x + ((ev.clientX - startX) / rect.width) * 100));
-      const y = Math.min(94, Math.max(2, memo.y + ((ev.clientY - startY) / rect.height) * 100));
-      setDragPos(null);
-      void patchMemo(memo.id, { x, y }).catch(() =>
-        setMemoError(t("cockpit.memoSaveError"))
-      );
-    };
-    setDragPos({ id: memo.id, x: memo.x, y: memo.y });
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  }
-
-  /* clear the 3s focus halo after a widget-row jump */
-  useEffect(() => {
-    if (!focusMemoId) return;
-    const id = window.setTimeout(() => setFocusMemoId(null), 3000);
-    return () => window.clearTimeout(id);
-  }, [focusMemoId]);
+  };
 
   /* ---------- capture ---------- */
 
@@ -551,6 +433,7 @@ export function CockpitPage() {
     if (!title || busy || !data?.board_id) return;
     setBusy(true);
     try {
+      // Cards live inside a board; the payload names the owner's first one.
       await api(`/api/user/boards/${data.board_id}/cards`, {
         method: "POST",
         body: JSON.stringify({ title, column: "inbox" }),
@@ -558,6 +441,8 @@ export function CockpitPage() {
       setCapture("");
       await load();
     } catch {
+      // The field keeps its text so nothing typed is lost; the reload above
+      // still shows the queue as the server has it.
       setError(t("cockpit.loadError"));
     } finally {
       setBusy(false);
@@ -589,36 +474,23 @@ export function CockpitPage() {
     );
   }
 
-  const phaseName = moonName(phase);
-  const phaseLabel = (() => {
-    const key = PHASE_KEY[phaseName];
-    if (key) {
-      try {
-        // If key exists in translations, use it; otherwise fallback
-        const translated = t(key);
-        if (translated && translated !== key) return translated;
-      } catch {
-        // ignore
-      }
-    }
-    return phaseName;
-  })();
-  // TODO(i18n): map moon phase names if missing keys
-
   return (
     <div className="fc-page ck-page">
       <style>{COCKPIT_CSS}</style>
 
       <div className="ck-scroll">
-        {/* Hero */}
+        {/* ---- hero: sky, moon, clock, next up ---- */}
         <section className="ck-sky" aria-label={t("cockpit.heroAria")}>
           <div className="ck-sky-left">
             <span className="ck-disc">
               <MoonDisc phase={phase} />
             </span>
             <div className="ck-moon">
-              <span className="ck-moon-name">{phaseLabel}</span>
-              <span className="ck-moon-meta">{t("cockpit.illuminated", { pct: illumination })}</span>
+              {/* Phase names are the lunar vocabulary in lib/moon.ts (English). */}
+              <span className="ck-moon-name">{moonName(phase)}</span>
+              <span className="ck-moon-meta">
+                {t("cockpit.illuminated", { pct: illumination })}
+              </span>
               <span className="ck-moon-meta">
                 {t("cockpit.nextFull", { date: shortDate(fullIn, locale) })}
                 {" · "}
@@ -648,102 +520,93 @@ export function CockpitPage() {
 
           <div className="ck-sky-right">
             <span className="ck-next-label">{t("cockpit.nextUp")}</span>
-            {blocks.find((b) => b.end > now) ? (
-              (() => {
-                const nextBlock = blocks.find((b) => b.end > now)!;
-                return (
-                  <>
-                    <span className="ck-next-title" title={nextBlock.title}>
-                      {nextBlock.title}
-                    </span>
-                    <span className="ck-next-row">
-                      <span className="ck-next-time">{clockTime(nextBlock.start, tz)}</span>
-                      <span className={`ck-chip${nextBlock.start <= now ? " is-live" : ""}`}>
-                        {nextBlock.start <= now
-                          ? t("cockpit.liveNow")
-                          : countdownLabel(t, nextBlock.start.getTime() - now.getTime())}
-                      </span>
-                    </span>
-                    <span className="ck-focus">
-                      {nextBlock.start <= now
-                        ? t("cockpit.inSession", { time: clockTime(nextBlock.end, tz) })
-                        : t("cockpit.freeUntil", { time: clockTime(nextBlock.start, tz) })}
-                    </span>
-                  </>
-                );
-              })()
+            {nextBlock ? (
+              <>
+                <span className="ck-next-title" title={nextBlock.title}>{nextBlock.title}</span>
+                <span className="ck-next-row">
+                  <span className="ck-next-time">{clockTime(nextBlock.start, tz)}</span>
+                  <span className={`ck-chip${nextBlock.start <= now ? " is-live" : ""}`}>
+                    {nextBlock.start <= now
+                      ? t("cockpit.liveNow")
+                      : countdownLabel(t, nextBlock.start.getTime() - now.getTime())}
+                  </span>
+                </span>
+                <span className="ck-focus">
+                  {nextBlock.start <= now
+                    ? t("cockpit.inSession", { time: clockTime(nextBlock.end, tz) })
+                    : t("cockpit.freeUntil", { time: clockTime(nextBlock.start, tz) })}
+                </span>
+              </>
             ) : (
               <span className="ck-next-title ck-next-empty">{t("cockpit.planEmpty")}</span>
             )}
           </div>
         </section>
 
-        {/* Stats */}
+        {/* ---- stat strip ---- */}
         <div className="ck-stats">
-          <button
-            type="button"
-            className="ck-stat ck-stat--ice ck-stat--btn"
-            onClick={() => openMemoBoard()}
-            aria-label={t("cockpit.statMemoBoard")}
-          >
-            <span className="ck-stat-k">{t("cockpit.statMemoBoard")}</span>
-            <span className="ck-stat-row">
-              <span className="ck-stat-v">{memos.length.toLocaleString()}</span>
-            </span>
-            <span className="ck-stat-sub">{t("cockpit.statMemoHint")}</span>
-            <span className="ck-stat-bar" aria-hidden="true" />
-          </button>
-
           <StatTile
-            label={t("cockpit.statActiveAgents")}
+            label={t("cockpit.statInFlight")}
+            value={totals?.open_cards ?? 0}
+            sub={t("cockpit.statCards")}
+            accent="ice"
+          />
+          <StatTile
+            label={t("cockpit.statDueToday")}
+            value={dueToday}
+            sub={
+              nextDue ? t("cockpit.dueTodayAt", { time: clockTime(nextDue, tz) }) : t("cockpit.statCards")
+            }
+            accent="amber"
+          />
+          <StatTile
+            label={t("cockpit.statUnread")}
+            value={totals?.unread ?? 0}
+            sub={t("cockpit.statMsgs")}
+            accent="steel"
+          />
+          <StatTile
+            label={t("cockpit.statCrew")}
             value={crewOnline}
             sub={`${crewOnline}/${crewTotal}`}
             accent="teal"
-          />
-
-          <button
-            type="button"
-            className={`ck-stat ck-stat--amber ck-stat--btn${reminders.length > 0 ? " has-reminders" : ""}`}
-            onClick={() => setRemindersOpen(true)}
-            aria-label={t("cockpit.statReminders")}
-          >
-            <span className="ck-stat-k">{t("cockpit.statReminders")}</span>
-            <span className="ck-stat-row">
-              <span className="ck-stat-v">{reminders.length.toLocaleString()}</span>
-            </span>
-            <span className="ck-stat-sub">
-              {reminders.length === 0
-                ? t("cockpit.statRemindersEmpty")
-                : reminders[0]?.at
-                  ? clockTime(reminders[0].at, tz)
-                  : t("cockpit.statReminders")}
-            </span>
-            <span className="ck-stat-bar" aria-hidden="true" />
-          </button>
-
-          <StatTile
-            label={t("cockpit.statNewTasks")}
-            value={newTasksWeek}
-            sub={t("cockpit.statNewTasksHint", { count: newTasksWeek })}
-            accent="steel"
-            series={newTasksSeries}
+            series={crewSeries}
           />
         </div>
 
-        {/* Columns */}
+        {/* ---- two columns ---- */}
         <div className="ck-cols">
-          <div className="ck-col ck-col--plan">
+          <div className="ck-col ck-col-left">
             <FlightPlan
               blocks={blocks}
               now={now}
+              nowIndex={nowIndex}
               bookedMinutes={bookedMinutes}
               tz={tz}
               locale={locale}
               onOpenCalendar={() => navigate("/calendar")}
             />
+            <MemosPanel
+              memos={visibleMemos}
+              total={memos.length}
+              editingId={editingMemo}
+              draft={draft}
+              error={memoError}
+              onDraft={setDraft}
+              onNew={() => void createMemo()}
+              onStartEdit={(memo) => {
+                setEditingMemo(memo.id);
+                setDraft(memo.content ?? "");
+              }}
+              onSave={(memo) => void saveMemo(memo)}
+              onCancel={() => setEditingMemo(null)}
+              onDelete={(memo) => void deleteMemo(memo)}
+              locale={locale}
+              memoTitle={memoTitle}
+            />
           </div>
 
-          <div className="ck-col">
+          <div className="ck-col ck-col-right">
             <QueuePanel
               cards={queueCards}
               levels={levels}
@@ -762,7 +625,12 @@ export function CockpitPage() {
               onOpenCard={setPeekId}
               onOpenBoard={() => navigate("/kanban")}
             />
-            <TelemetryPanel agents={agents} now={now} locale={locale} onOpenAgents={() => navigate("/agents")} />
+            <TelemetryPanel
+              agents={agents}
+              now={now}
+              locale={locale}
+              onOpenAgents={() => navigate("/agents")}
+            />
           </div>
         </div>
       </div>
@@ -776,251 +644,25 @@ export function CockpitPage() {
           }}
         />
       )}
-
-      {memoOpen &&
-        createPortal(
-          <div
-            className="ck-overlay"
-            onMouseDown={(e) => {
-              if (e.target === e.currentTarget) {
-                setMemoOpen(false);
-                setEditingMemo(null);
-                setSelectMode(false);
-                setSelIds([]);
-              }
-            }}
-          >
-            <div className="ck-modal ck-modal--memos" role="dialog" aria-label={t("cockpit.memoBoardTitle")}>
-              <div className="ck-modal-head">
-                <h2>{t("cockpit.memoBoardTitle")}</h2>
-                <div className="ck-modal-tools">
-                  <button
-                    type="button"
-                    className="ck-mboard-btn"
-                    aria-pressed={selectMode}
-                    onClick={() => {
-                      setSelectMode((prev) => !prev);
-                      setSelIds([]);
-                    }}
-                  >
-                    {selectMode ? t("cockpit.memoExitSelect") : t("cockpit.memoSelect")}
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-memo-icon"
-                    aria-label={t("cockpit.newMemo")}
-                    onClick={() => void createMemo()}
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-modal-close"
-                    aria-label={t("common.close")}
-                    onClick={() => {
-                      setMemoOpen(false);
-                      setEditingMemo(null);
-                      setSelectMode(false);
-                      setSelIds([]);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-
-              {selectMode && (
-                <div className="ck-selbar" role="status">
-                  <span className="ck-selbar-count">{t("cockpit.memoSelected", { count: selIds.length })}</span>
-                  <button
-                    type="button"
-                    className="ck-mboard-btn danger"
-                    disabled={selIds.length === 0}
-                    onClick={() => void deleteSelectedMemos()}
-                  >
-                    {t("cockpit.memoDelete")}
-                  </button>
-                </div>
-              )}
-
-              <div className="ck-modal-body ck-modal-body--board">
-                {memoError && (
-                  <p className="ck-inline-error" role="alert">
-                    {memoError}
-                  </p>
-                )}
-                <div
-                  className="ck-mboard"
-                  ref={boardRef}
-                  onClick={(e) => {
-                    if (selectMode || editingMemo) return;
-                    const target = e.target as Element;
-                    if (target.closest(".ck-sticker, .ck-mboard-btn, .ck-memo-icon")) return;
-                    if (didDrag.current) {
-                      didDrag.current = false;
-                      return;
-                    }
-                    const board = boardRef.current;
-                    if (!board) return;
-                    const rect = board.getBoundingClientRect();
-                    if (rect.width === 0 || rect.height === 0) return;
-                    const clampPct = (v: number) => Math.min(94, Math.max(2, Math.round(v)));
-                    void createMemo({
-                      spot: {
-                        x: clampPct(((e.clientX - rect.left) / rect.width) * 100),
-                        y: clampPct(((e.clientY - rect.top) / rect.height) * 100),
-                      },
-                    });
-                  }}
-                >
-                  {memoList.length === 0 ? (
-                    <p className="ck-board-empty">
-                      {isMobile ? t("cockpit.memoBoardEmptyMobile") : t("cockpit.memoBoardEmpty")}
-                    </p>
-                  ) : (
-                    memoList.map((memo) => {
-                      const pos = positionOf(memo);
-                      const editing = editingMemo === memo.id;
-                      const selected = selectMode && selIds.includes(memo.id);
-                      const flashing = focusMemoId === memo.id;
-                      return (
-                        <div
-                          key={memo.id}
-                          className={`ck-sticker${dragPos?.id === memo.id ? " dragging" : ""}${editing ? " editing" : ""}${selectMode ? " selecting" : ""}${selected ? " selected" : ""}${flashing ? " ck-sticker-flash" : ""}`}
-                          style={
-                            isMobile
-                              ? undefined
-                              : { left: `calc(${pos.x}% - 88px)`, top: `calc(${pos.y}% - 48px)` }
-                          }
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            startDrag(e, memo);
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (selectMode && !editing) {
-                              e.preventDefault();
-                              setSelIds((prev) =>
-                                prev.includes(memo.id)
-                                  ? prev.filter((id) => id !== memo.id)
-                                  : [...prev, memo.id]
-                              );
-                            }
-                          }}
-                          onDoubleClick={() => {
-                            if (!selectMode) startEditing(memo);
-                          }}
-                        >
-                          {selectMode && !editing && (
-                            <span className={`ck-stick-check${selected ? " on" : ""}`} aria-hidden="true">
-                              {selected ? "✓" : ""}
-                            </span>
-                          )}
-                          {editing ? (
-                            <>
-                              <textarea
-                                className="ck-stick-edit"
-                                value={draft}
-                                autoFocus
-                                onChange={(e) => setDraft(e.target.value)}
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onBlur={() => commitEditing(memo)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Escape") {
-                                    e.preventDefault();
-                                    setEditingMemo(null);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="ck-stick-done"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => commitEditing(memo)}
-                              >
-                                {t("cockpit.done")}
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <p className="ck-stick-title">{memo.title || t("cockpit.untitled")}</p>
-                              {memo.content && <p className="ck-stick-content">{memo.content}</p>}
-                              <div className="ck-stick-date">
-                                {new Intl.DateTimeFormat(locale, {
-                                  day: "numeric",
-                                  month: "short",
-                                }).format(new Date(memo.createdAt))}
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-                <p className="ck-board-hint">
-                  {isMobile ? t("cockpit.memoPinHintMobile") : t("cockpit.memoPinHint")}
-                </p>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {remindersOpen &&
-        createPortal(
-          <div
-            className="ck-overlay"
-            onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setRemindersOpen(false);
-            }}
-          >
-            <div className="ck-modal ck-modal--reminders" role="dialog" aria-label={t("cockpit.remindersTitle")}>
-              <div className="ck-modal-head">
-                <h2>{t("cockpit.remindersTitle")}</h2>
-                <button
-                  type="button"
-                  className="ck-modal-close"
-                  aria-label={t("common.close")}
-                  onClick={() => setRemindersOpen(false)}
-                >
-                  ×
-                </button>
-              </div>
-              <div className="ck-modal-body">
-                {reminders.length === 0 ? (
-                  <p className="ck-empty">{t("cockpit.remindersEmpty")}</p>
-                ) : (
-                  <ul className="ck-rem-list">
-                    {reminders.map((r) => (
-                      <li key={r.id} className="ck-rem-row">
-                        <span className={`ck-rem-dot ck-rem-dot--${r.source}`} aria-hidden="true" />
-                        <span className="ck-rem-main">
-                          <span className="ck-rem-title">{r.title}</span>
-                          {r.notes && <span className="ck-rem-notes">{r.notes}</span>}
-                        </span>
-                        <span className="ck-rem-when">
-                          {r.at ? clockTime(r.at, tz) : ""}
-                          <span className="ck-rem-src">
-                            {r.source === "card" ? t("cockpit.remindersCardSource") : t("cockpit.remindersEventSource")}
-                          </span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
     </div>
   );
 }
 
+/** "in 32m" / "in 1h 05m" — the chip beside the next-up time. */
+function countdownLabel(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  ms: number
+): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return t("cockpit.inMinutes", { count: minutes });
+  return t("cockpit.inHoursMinutes", {
+    hours: Math.floor(minutes / 60),
+    minutes: String(minutes % 60).padStart(2, "0"),
+  });
+}
+
 /* ---------------------------------------------------------------------------
-   Components
+   Stat tile
    ------------------------------------------------------------------------- */
 
 function StatTile({
@@ -1049,6 +691,7 @@ function StatTile({
   );
 }
 
+/** 44×16 hairline sparkline; flat when the window has no calls at all. */
 function Spark({ series }: { series: number[] }) {
   const max = Math.max(...series, 1);
   const step = 44 / Math.max(1, series.length - 1);
@@ -1057,14 +700,25 @@ function Spark({ series }: { series: number[] }) {
     .join(" ");
   return (
     <svg className="ck-spark" viewBox="0 0 44 16" aria-hidden="true">
-      <polyline points={points} fill="none" strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round" />
+      <polyline
+        points={points}
+        fill="none"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
 
+/* ---------------------------------------------------------------------------
+   Today's flight plan
+   ------------------------------------------------------------------------- */
+
 function FlightPlan({
   blocks,
   now,
+  nowIndex,
   bookedMinutes,
   tz,
   locale,
@@ -1072,6 +726,7 @@ function FlightPlan({
 }: {
   blocks: Block[];
   now: Date;
+  nowIndex: number;
   bookedMinutes: number;
   tz?: string;
   locale: string;
@@ -1081,39 +736,6 @@ function FlightPlan({
   const hours = Math.floor(bookedMinutes / 60);
   const minutes = Math.round(bookedMinutes % 60);
 
-  /* Proportional timeline: the view opens 2h back (TIMELINE_BACK_MS) and lays
-     each block out at a fixed px-per-hour. The NOW rule sits exactly 2h down
-     from the top. Events past the panel's height fall below the fold — the
-     panel is locked to the queue+telemetry height and never grows to fit. */
-  const anchor = useMemo(() => new Date(now.getTime() - TIMELINE_BACK_MS), [now]);
-
-  /* Pack blocks into lanes so overlapping events never stack on top of each
-     other; a block is placed in the first lane whose last block has ended. */
-  const placed = useMemo(() => {
-    const sorted = [...blocks].sort((a, b) => a.start.getTime() - b.start.getTime());
-    const laneLastEnd: number[] = [];
-    const rows = sorted.map((block) => {
-      const start = block.start.getTime();
-      const end = block.end.getTime();
-      let lane = laneLastEnd.findIndex((lastEnd) => lastEnd <= start);
-      if (lane < 0) {
-        lane = laneLastEnd.length;
-        laneLastEnd.push(end);
-      } else {
-        laneLastEnd[lane] = end;
-      }
-      const topPx = ((start - anchor.getTime()) / 3_600_000) * TIMELINE_PX_PER_HOUR;
-      const heightPx = Math.max(20, ((end - start) / 3_600_000) * TIMELINE_PX_PER_HOUR);
-      return { block, lane, topPx, heightPx, key: `${block.id}-${block.start.toISOString()}` };
-    });
-    return { rows, laneCount: Math.max(1, laneLastEnd.length) };
-  }, [blocks, anchor]);
-
-  /* The axis fills whatever height the panel has (locked to the queue+telemetry
-     height on desktop) and clips overflow, so events beyond the fold simply
-     fall below it. No inline height here on purpose. */
-  const nowTopPx = ((now.getTime() - anchor.getTime()) / 3_600_000) * TIMELINE_PX_PER_HOUR;
-
   return (
     <section className="ck-panel ck-plan" aria-label={t("cockpit.flightPlan")}>
       <header className="ck-panel-head">
@@ -1121,58 +743,171 @@ function FlightPlan({
         <span className="ck-panel-meta">
           {t("cockpit.blocksBooked", { count: blocks.length, hours, minutes })}
         </span>
-        <button type="button" className="ck-link ck-link--nav" onClick={onOpenCalendar}>
-          {t("cockpit.openCalendar")}{" "}
-          <span aria-hidden="true">→</span>
+        <button type="button" className="ck-link" onClick={onOpenCalendar}>
+          {t("cockpit.openCalendar")}
+          <span aria-hidden="true"> →</span>
         </button>
       </header>
 
       {blocks.length === 0 ? (
         <p className="ck-empty">{t("cockpit.planEmpty")}</p>
       ) : (
-        <div className="ck-axis">
-          <div className="ck-tl-now" style={{ top: `${nowTopPx}px` }}>
-            <span className="ck-tl-now-label">
-              {t("cockpit.nowLabel", { time: clockTime(now, tz) })}
-            </span>
-            <span className="ck-tl-now-dot" aria-hidden="true" />
-            <span className="ck-tl-now-line" aria-hidden="true" />
-          </div>
-          {placed.rows.map(({ block, lane, topPx, heightPx, key }) => {
+        <ol className="ck-timeline">
+          {blocks.map((block, index) => {
             const done = block.end <= now;
             const live = block.start <= now && now < block.end;
-            const widthPct = 100 / placed.laneCount;
             return (
-              <div
-                key={key}
-                className={`ck-tl-block${done ? " is-done" : ""}${live ? " is-live" : ""}${block.kind === "reminder" ? " is-reminder" : ""}`}
-                style={{
-                  top: `${topPx}px`,
-                  height: `${heightPx}px`,
-                  left: `${lane * widthPct}%`,
-                  width: `${widthPct}%`,
-                }}
-              >
-                <span className="ck-tl-time">{clockTime(block.start, tz)}</span>
-                <div className="ck-tl-card">
-                  <span className="ck-tl-title">{block.title}</span>
-                  <span className="ck-tl-meta">
-                    {durationText(locale, (block.end.getTime() - block.start.getTime()) / 60_000)}
-                    {block.notes ? ` · ${block.notes}` : ""}
+              <li key={`${block.id}-${block.start.toISOString()}`}>
+                {/* Nothing has started yet: the rule opens the list. */}
+                {index === 0 && nowIndex < 0 && <NowRule now={now} tz={tz} />}
+                <div className={`ck-row${done ? " is-done" : ""}${live ? " is-live" : ""}`}>
+                  <span className="ck-gut">{clockTime(block.start, tz)}</span>
+                  <span className="ck-spine" aria-hidden="true">
+                    <span className="ck-knob" />
+                  </span>
+                  <span className="ck-row-body">
+                    <span className="ck-row-title">{block.title}</span>
+                    <span className="ck-row-meta">
+                      {durationText(locale, (block.end.getTime() - block.start.getTime()) / 60_000)}
+                      {block.notes ? ` · ${block.notes}` : ""}
+                    </span>
                   </span>
                   {live && <span className="ck-chip is-live">{t("cockpit.liveNow")}</span>}
                   {block.kind === "reminder" && !live && (
                     <span className="ck-chip is-deadline">{t("cockpit.hardDeadline")}</span>
                   )}
                 </div>
-              </div>
+                {/* The rule follows the block that just started. */}
+                {index === nowIndex && <NowRule now={now} tz={tz} />}
+              </li>
             );
           })}
-        </div>
+        </ol>
       )}
     </section>
   );
 }
+
+function NowRule({ now, tz }: { now: Date; tz?: string }) {
+  const { t } = useI18n();
+  return (
+    <div className="ck-now" role="presentation">
+      <span className="ck-now-label">{t("cockpit.nowLabel", { time: clockTime(now, tz) })}</span>
+      <span className="ck-now-spine">
+        <span className="ck-now-dot" />
+      </span>
+      <span className="ck-now-line" />
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   Memos
+   ------------------------------------------------------------------------- */
+
+function MemosPanel({
+  memos,
+  total,
+  editingId,
+  draft,
+  error,
+  onDraft,
+  onNew,
+  onStartEdit,
+  onSave,
+  onCancel,
+  onDelete,
+  locale,
+  memoTitle,
+}: {
+  memos: Memo[];
+  total: number;
+  editingId: string | null;
+  draft: string;
+  error: string | null;
+  onDraft: (value: string) => void;
+  onNew: () => void;
+  onStartEdit: (memo: Memo) => void;
+  onSave: (memo: Memo) => void;
+  onCancel: () => void;
+  onDelete: (memo: Memo) => void;
+  locale: string;
+  memoTitle: (memo: Memo) => string;
+}) {
+  const { t } = useI18n();
+  return (
+    <section className="ck-panel ck-memos" aria-label={t("cockpit.memos")}>
+      <header className="ck-panel-head">
+        <span className="ck-panel-title">{t("cockpit.memos")}</span>
+        <span className="ck-panel-meta">{total}</span>
+        <button type="button" className="ck-link" onClick={onNew}>
+          {t("cockpit.newMemo")}
+        </button>
+      </header>
+
+      {error && <p className="ck-inline-error">{error}</p>}
+
+      {memos.length === 0 ? (
+        <p className="ck-empty">{t("cockpit.memoEmpty")}</p>
+      ) : (
+        <ul className="ck-memo-list">
+          {memos.map((memo) => (
+            <li key={memo.id}>
+              {editingId === memo.id ? (
+                <div className="ck-memo ck-memo--editing">
+                  <textarea
+                    className="ck-memo-input"
+                    value={draft}
+                    autoFocus
+                    placeholder={t("cockpit.memoPlaceholder")}
+                    onChange={(event) => onDraft(event.target.value)}
+                    onBlur={() => onSave(memo)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        onSave(memo);
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        onCancel();
+                      }
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="ck-memo">
+                  <button type="button" className="ck-memo-open" onClick={() => onStartEdit(memo)}>
+                    <span className="ck-memo-title">{memoTitle(memo)}</span>
+                    <span className="ck-memo-date">
+                      {new Intl.DateTimeFormat(locale, {
+                        day: "numeric",
+                        month: "short",
+                      }).format(new Date(memo.createdAt))}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ck-memo-del"
+                    aria-label={t("common.delete")}
+                    onClick={() => onDelete(memo)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {total > memos.length && (
+        <p className="ck-panel-foot">{t("cockpit.moreMemos", { count: total - memos.length })}</p>
+      )}
+    </section>
+  );
+}
+
+/* ---------------------------------------------------------------------------
+   My queue
+   ------------------------------------------------------------------------- */
 
 function QueuePanel({
   cards,
@@ -1322,6 +1057,10 @@ function QueuePanel({
   );
 }
 
+/* ---------------------------------------------------------------------------
+   Telemetry — replaces the old Signals widget
+   ------------------------------------------------------------------------- */
+
 function TelemetryPanel({
   agents,
   now,
@@ -1339,7 +1078,7 @@ function TelemetryPanel({
       <header className="ck-panel-head">
         <span className="ck-panel-title">{t("cockpit.telemetry")}</span>
         <span className="ck-panel-meta">{t("cockpit.window24h")}</span>
-        <button type="button" className="ck-link ck-link--nav" onClick={onOpenAgents}>
+        <button type="button" className="ck-link" onClick={onOpenAgents}>
           {t("cockpit.agentsLink")}
         </button>
       </header>
@@ -1385,6 +1124,9 @@ function TelemetryPanel({
   );
 }
 
+/* ---------------------------------------------------------------------------
+   Styles — page-scoped, tokens only (no new palette).
+   ------------------------------------------------------------------------- */
 
 const COCKPIT_CSS = `
 /* The deck owns the full column and scrolls internally: at 1440×900 the whole
@@ -2373,9 +2115,8 @@ const COCKPIT_CSS = `
 
   .ck-scroll {
     overflow: visible;
-    /* the shell reserves room for the fixed tab bar, so the deck only needs its
-       own 12px inner margin here */
-    padding: 12px 14px;
+    /* the fixed bottom tab bar would sit on top of the last panel otherwise */
+    padding: 12px 14px calc(96px + env(safe-area-inset-bottom));
     gap: 10px;
   }
 
@@ -2485,19 +2226,6 @@ const COCKPIT_CSS = `
     align-items: center;
   }
 
-  /* The mockup drops the panel-head jump links on phones — the tab bar already
-     carries Calendar and the Agents list is one tap from Cockpit — and they were
-     the only thing pushing the deck past 390px. "+ New" stays: creating a memo
-     has no other route on mobile. */
-  .ck-link--nav {
-    display: none;
-  }
-
-  /* Sparklines are decoration at this width; the numbers carry the state. */
-  .ck-stat .ck-spark {
-    display: none;
-  }
-
   .ck-capture {
     padding: 4px 12px;
   }
@@ -2532,683 +2260,6 @@ const COCKPIT_CSS = `
   .ck-knob,
   .ck-memo-del {
     transition: none;
-  }
-}
-
-/* ==== widget-overhaul additions, ported over the shipped base (timeline spine, stat buttons, modals, memo board, reminders) ==== */
-
-:root {
-  --ck-ink: #0f172a;
-  --ck-ink-2: rgba(15,23,42,.62);
-  --ck-ink-3: rgba(15,23,42,.44);
-  --ck-hair: rgba(15,23,42,.10);
-  --ck-hair-soft: rgba(15,23,42,.07);
-  --ck-panel: rgba(255,255,255,.86);
-  --ck-ice: #0ea5e9;
-  --ck-ice-deep: #0369a1;
-  --ck-ice-wash: rgba(14,165,233,.08);
-  --ck-teal: #14b8a6;
-  --ck-teal-wash: rgba(20,184,166,.12);
-  --ck-amber: #f59e0b;
-  --ck-amber-wash: rgba(245,158,11,.12);
-  --ck-rose: #ef4444;
-  --ck-rose-wash: rgba(239,68,68,.10);
-  --ck-steel: #64748b;
-  --ck-sky-ink: #eaf2ff;
-  --ck-r: 14px;
-  --ck-shadow: rgba(15,23,42,.10) 0 10px 30px -18px;
-}
-.ck-loading,
-.ck-error {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  gap: 12px;
-  color: var(--ck-ink-2);
-}
-
-.ck-stat--ice .ck-stat-bar { background: var(--ck-ice); }
-
-.ck-col--plan .ck-plan {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.ck-plan {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.ck-axis {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 150px;
-  overflow: hidden;
-  margin: 4px 14px 8px 12px;
-}
-
-.ck-tl-now {
-  position: absolute;
-  left: 0;
-  right: 0;
-  z-index: 3;
-  pointer-events: none;
-}
-
-.ck-tl-now-label {
-  position: absolute;
-  right: calc(100% - 42px);
-  top: -7px;
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 8.5px;
-  letter-spacing: .1em;
-  color: #0d9488;
-  white-space: nowrap;
-  background: linear-gradient(90deg, rgba(255,255,255,0), #fff 22%);
-  padding: 0 4px 0 8px;
-}
-
-.ck-tl-now-dot {
-  position: absolute;
-  left: 43px;
-  top: -3.5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ck-teal);
-  box-shadow: 0 0 0 3px var(--ck-teal-wash);
-}
-
-.ck-tl-now-line {
-  position: absolute;
-  left: 50px;
-  right: 0;
-  top: 0;
-  height: 1px;
-  background: linear-gradient(90deg, var(--ck-teal), rgba(20,184,166,.15));
-}
-
-.ck-tl-block {
-  position: absolute;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.ck-tl-time {
-  flex: 0 0 38px;
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9.5px;
-  color: var(--ck-ink-3);
-  text-align: right;
-  padding-top: 6px;
-  letter-spacing: .02em;
-}
-
-.ck-tl-title {
-  font-size: 12.5px;
-  font-weight: 540;
-  letter-spacing: -.008em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-}
-
-.ck-tl-meta {
-  flex-basis: 100%;
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9px;
-  color: var(--ck-ink-3);
-  letter-spacing: .02em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ck-chip.is-deadline {
-  background: #fff;
-  color: var(--ck-steel);
-  border-color: var(--ck-hair);
-}
-
-.ck-stat--btn {
-  appearance: none;
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-  color: inherit;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.ck-stat--btn:hover {
-  border-color: rgba(14,165,233,.4);
-}
-
-.ck-stat--btn:active {
-  transform: translateY(1px);
-}
-
-.ck-stat--btn.has-reminders .ck-stat-bar {
-  animation: ck-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes ck-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .35; }
-}
-
-.ck-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(15,23,42,.28);
-  backdrop-filter: blur(2px);
-  display: grid;
-  place-items: center;
-  padding: 20px;
-}
-
-.ck-modal {
-  background: #fff;
-  border: 1px solid var(--ck-hair);
-  border-radius: var(--ck-r);
-  box-shadow: 0 24px 60px rgba(15,23,42,.24);
-  width: min(560px, 100%);
-  max-height: min(80vh, 640px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.ck-modal-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--ck-hair-soft);
-}
-
-.ck-modal-head h2 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 560;
-  letter-spacing: -.005em;
-}
-
-.ck-modal-tools {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ck-modal-close {
-  width: 30px;
-  height: 30px;
-  border: 0;
-  background: none;
-  cursor: pointer;
-  color: var(--ck-ink-3);
-  font-size: 20px;
-  line-height: 1;
-}
-
-.ck-memo-icon {
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--ck-hair);
-  border-radius: 8px;
-  background: linear-gradient(180deg, #fff, #f8fafc);
-  color: var(--ck-ice-deep);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-
-.ck-mboard-btn {
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  padding: 6px 10px;
-  border: 1px solid var(--ck-hair);
-  border-radius: 8px;
-  background: linear-gradient(180deg, #fff, #f8fafc);
-  color: var(--ck-ink-2);
-  cursor: pointer;
-  min-height: 30px;
-}
-
-.ck-mboard-btn[aria-pressed="true"] {
-  border-color: rgba(14,165,233,.5);
-  color: var(--ck-ice-deep);
-}
-
-.ck-mboard-btn.danger {
-  color: var(--ck-rose);
-}
-
-.ck-mboard-btn:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-}
-
-.ck-selbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--ck-hair-soft);
-  background: #f8fafc;
-}
-
-.ck-selbar-count {
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 10px;
-  color: var(--ck-ink-2);
-}
-
-.ck-modal-body {
-  padding: 12px 14px;
-  overflow: auto;
-}
-
-.ck-modal-body--board {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.ck-mboard-btn {
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  padding: 6px 10px;
-  border: 1px solid var(--ck-hair);
-  border-radius: 8px;
-  background: linear-gradient(180deg, #fff, #f8fafc);
-  color: var(--ck-ink-2);
-  cursor: pointer;
-  min-height: 30px;
-}
-
-.ck-board-empty {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--ck-ink-3);
-  font-size: 12px;
-  pointer-events: none;
-}
-
-.ck-board-hint {
-  margin: 0;
-  padding: 8px 14px;
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9px;
-  letter-spacing: .04em;
-  color: var(--ck-ink-3);
-  border-top: 1px solid var(--ck-hair-soft);
-}
-
-.ck-sticker.dragging {
-  cursor: grabbing;
-  box-shadow: 0 16px 36px rgba(15,23,42,.2);
-  z-index: 5;
-}
-
-.ck-sticker.selecting {
-  cursor: pointer;
-}
-
-.ck-sticker.selected {
-  border-color: var(--ck-ice);
-  box-shadow: 0 0 0 2px rgba(14,165,233,.35), 0 8px 22px rgba(15,23,42,.12);
-}
-
-.ck-sticker-flash {
-  animation: ck-flash 3s ease-out;
-}
-
-@keyframes ck-flash {
-  0%, 60% { box-shadow: 0 0 0 3px rgba(14,165,233,.5), 0 8px 22px rgba(15,23,42,.12); }
-  100% { box-shadow: 0 8px 22px rgba(15,23,42,.12); }
-}
-
-.ck-stick-check {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 1.5px solid var(--ck-hair);
-  background: #fff;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  color: #fff;
-}
-
-.ck-stick-check.on {
-  background: var(--ck-ice);
-  border-color: var(--ck-ice);
-}
-
-.ck-stick-title {
-  margin: 0;
-  font-size: 12.6px;
-  font-weight: 560;
-  letter-spacing: -.005em;
-}
-
-.ck-stick-content {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--ck-ink-2);
-  white-space: pre-wrap;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-}
-
-.ck-stick-date {
-  margin-top: auto;
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9px;
-  color: var(--ck-ink-3);
-}
-
-.ck-stick-edit {
-  flex: 1;
-  width: 100%;
-  min-height: 76px;
-  border: 1px solid var(--ck-hair);
-  border-radius: 8px;
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 11.5px;
-  resize: none;
-}
-
-.ck-stick-done {
-  align-self: flex-end;
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 9px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  padding: 4px 10px;
-  border: 1px solid var(--ck-hair);
-  border-radius: 7px;
-  background: #fff;
-  color: var(--ck-ice-deep);
-  cursor: pointer;
-  min-height: 28px;
-}
-
-.ck-rem-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 2px;
-}
-
-.ck-rem-row {
-  display: grid;
-  grid-template-columns: 12px 1fr auto;
-  gap: 10px;
-  align-items: start;
-  padding: 9px 4px;
-  border-top: 1px solid var(--ck-hair-soft);
-}
-
-.ck-rem-row:first-child {
-  border-top: 0;
-}
-
-.ck-rem-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  margin-top: 4px;
-}
-
-.ck-rem-dot--card {
-  background: var(--ck-ice);
-}
-
-.ck-rem-dot--event {
-  background: var(--ck-teal);
-}
-
-.ck-rem-main {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ck-rem-title {
-  font-size: 12.6px;
-  font-weight: 520;
-  letter-spacing: -.005em;
-}
-
-.ck-rem-notes {
-  font-size: 11px;
-  color: var(--ck-ink-2);
-}
-
-.ck-rem-when {
-  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
-  font-size: 10px;
-  color: var(--ck-ink-2);
-  text-align: right;
-  display: grid;
-  gap: 2px;
-  justify-items: end;
-}
-
-.ck-rem-src {
-  font-size: 8.5px;
-  letter-spacing: .1em;
-  text-transform: uppercase;
-  color: var(--ck-ink-3);
-}
-
-.ck-inline-error {
-  margin: 0;
-  padding: 6px 14px;
-  color: var(--ck-rose);
-  font-size: 11px;
-}
-
-.ck-spark polyline {
-  stroke: var(--ck-ice-deep);
-}
-
-/* Timeline rows carry no card chrome (the repair): a single hairline axis
-   runs down the left with a knob per event, matching the command-deck
-   mockup; live events fill the knob teal. */
-.ck-axis::before {
-  content: "";
-  position: absolute;
-  left: 46px;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  background: var(--ck-hair);
-}
-
-.ck-tl-card {
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  padding: 0 0 2px 12px;
-}
-
-.ck-tl-card::before {
-  content: "";
-  position: absolute;
-  left: -3px;
-  top: 5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 1.5px solid var(--ck-ice);
-  background: #fff;
-  box-sizing: border-box;
-}
-
-.ck-tl-block.is-live .ck-tl-card::before {
-  background: var(--ck-teal);
-  border-color: var(--ck-teal);
-  box-shadow: 0 0 0 3px var(--ck-teal-wash);
-}
-
-.ck-tl-block.is-reminder .ck-tl-card::before {
-  border-style: dashed;
-}
-
-.ck-tl-block.is-done .ck-tl-title {
-  text-decoration: line-through;
-  color: var(--ck-ink-3);
-}
-
-.ck-tl-block.is-live .ck-tl-title {
-  color: var(--ck-teal);
-}
-
-.ck-tl-block.is-live .ck-tl-card,
-.ck-tl-block.is-done .ck-tl-card,
-.ck-tl-block.is-reminder .ck-tl-card {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-/* v2 memo stickers: light-blue gradient sheet with an ice tab, slight tilt */
-.ck-sticker {
-  position: absolute;
-  width: 176px;
-  min-height: 96px;
-  padding: 9px 11px 9px 15px;
-  border-radius: 3px;
-  border: 1px solid rgba(14, 165, 233, 0.18);
-  background: linear-gradient(180deg, rgba(248, 252, 255, 0.98), rgba(235, 245, 252, 0.94));
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
-  cursor: grab;
-  user-select: none;
-  touch-action: none;
-  overflow: hidden;
-}
-
-.ck-sticker::before {
-  content: "";
-  position: absolute;
-  left: -4px;
-  top: 14px;
-  width: 8px;
-  height: 28px;
-  background: var(--ck-ice);
-  opacity: 0.55;
-  border-radius: 1px;
-  clip-path: polygon(0 0, 100% 12%, 70% 100%, 0 100%);
-}
-
-.ck-sticker:nth-child(odd) {
-  transform: rotate(-0.8deg);
-}
-
-.ck-sticker:nth-child(even) {
-  transform: rotate(0.8deg);
-}
-
-.ck-q-pill--in_progress {
-  color: #0f766e;
-  background: rgba(20, 184, 166, 0.08);
-  border-color: rgba(20, 184, 166, 0.35);
-}
-
-.ck-q-pill--inbox {
-  color: var(--ck-ink-2);
-  background: rgba(15, 23, 42, 0.04);
-  border-color: var(--ck-hair);
-}
-
-.ck-q-pill--done {
-  color: #0369a1;
-  background: rgba(14, 165, 233, 0.08);
-  border-color: rgba(14, 165, 233, 0.3);
-}
-
-/* mobile additions for the new-feature regions */
-@media (max-width: 860px) {
-  .ck-axis {
-    height: 240px;
-    min-height: 240px;
-    flex: none;
-  }
-
-  .ck-overlay {
-    padding: 12px;
-  }
-
-  .ck-modal {
-    max-height: 86vh;
-  }
-
-  .ck-mboard {
-    min-height: 300px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    overflow: auto;
-    cursor: default;
-  }
-
-  .ck-sticker {
-    position: static;
-    width: auto;
-    min-height: 44px;
-    transform: none;
-  }
-
-  .ck-sticker:nth-child(odd),
-  .ck-sticker:nth-child(even) {
-    transform: none;
-  }
-
-  .ck-board-empty {
-    position: static;
-    padding: 20px 0;
-  }
-
-  .ck-stick-edit {
-    min-height: 88px;
-    font-size: 14px;
-  }
-
-  .ck-stick-done,
-  .ck-mboard-btn,
-  .ck-modal-close,
-  .ck-memo-icon {
-    min-height: 44px;
-    min-width: 44px;
   }
 }
 `;
