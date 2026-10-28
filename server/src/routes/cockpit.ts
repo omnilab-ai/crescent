@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { and, asc, desc, ne, gte, lte, or, sql, count, eq, isNull, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { activityLog, agents, boards, cards, events, messages, spaces, userPrefs } from "../db/schema.js";
+import { activityLog, agents, boards, cards, events, messages, pageAttachments, pages, spaces, userPrefs } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import type { AppEnv } from "../lib/types.js";
 
@@ -291,6 +291,17 @@ cockpitRoutes.get("/cockpit", async (c) => {
   }
   const newTasksWeek = newTasksSeries.reduce((sum, day) => sum + day.n, 0);
 
+  /* The Library tile reads the workstation's own tables: how many pages exist,
+     how many were touched in the last week, and how many files hang off them.
+     Counted here so the deck stays one request. */
+  const librarySince = new Date(now.getTime() - 7 * DAY_MS);
+  const [libraryPages] = await db.select({ n: count() }).from(pages);
+  const [libraryEdited] = await db
+    .select({ n: count() })
+    .from(pages)
+    .where(gte(pages.updatedAt, librarySince));
+  const [libraryFiles] = await db.select({ n: count() }).from(pageAttachments);
+
   return c.json({
     now: now.toISOString(),
     timezone: timeZone,
@@ -316,6 +327,12 @@ cockpitRoutes.get("/cockpit", async (c) => {
     reminders: reminderCardRows,
     /* "New tasks this week" — a rolling 7-day count plus its per-day series. */
     new_tasks: { week: newTasksWeek, series: newTasksSeries },
+    /* Workstation library totals for the Library tile. */
+    library: {
+      pages: Number(libraryPages?.n ?? 0),
+      edited_this_week: Number(libraryEdited?.n ?? 0),
+      files: Number(libraryFiles?.n ?? 0),
+    },
     telemetry: { window_hours: TELEMETRY_HOURS, agents: telemetry },
   });
 });

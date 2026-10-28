@@ -42,7 +42,6 @@ const REFRESH_MS = 60_000;
 /** A block with no ends_at is drawn as this long — the shortest sensible slot. */
 const DEFAULT_BLOCK_MIN = 30;
 const QUEUE_ROWS = 4;
-const MEMO_ROWS = 5;
 const TELEMETRY_ROWS = 3;
 /** An agent counts as "online" if it called within this window (server agrees). */
 const ONLINE_WINDOW_MS = 15 * 60_000;
@@ -150,10 +149,12 @@ export function CockpitPage() {
   const [data, setData] = useState<CockpitData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [memos, setMemos] = useState<Memo[]>([]);
-  const [memoError, setMemoError] = useState<string | null>(null);
+  /* The board's write errors are surfaced inside the pop-up (next stage); the
+     loader still records them so a failed fetch is not swallowed. */
+  const [, setMemoError] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
-  const [editingMemo, setEditingMemo] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  /** The memo board pop-up — opened only from the memo tile. */
+  const [boardOpen, setBoardOpen] = useState(false);
   const [capture, setCapture] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -312,20 +313,50 @@ export function CockpitPage() {
     return index;
   }, [blocks, now]);
 
+  /* ---------- the four signal tiles ----------
+     Booked today and Focus left are derived from the very rows the flight plan
+     draws, so the tile and the timeline can never disagree; both move with the
+     same one-second tick as the NOW rule. */
+
+  const lastEnd = blocks.length ? blocks[blocks.length - 1].end : null;
+
+  const focus = useMemo(() => {
+    const dayEnd = new Date(now);
+    dayEnd.setHours(24, 0, 0, 0);
+    let cursor = now.getTime();
+    let free = 0;
+    let gaps = 0;
+    for (const block of blocks) {
+      const start = block.start.getTime();
+      const end = block.end.getTime();
+      if (end <= cursor) continue;
+      if (start > cursor) {
+        free += start - cursor;
+        gaps += 1;
+      }
+      cursor = Math.max(cursor, end);
+    }
+    if (cursor < dayEnd.getTime()) {
+      free += dayEnd.getTime() - cursor;
+      gaps += 1;
+    }
+    return { minutes: Math.max(0, Math.round(free / 60_000)), gaps };
+  }, [blocks, now]);
+
+  const memoStats = useMemo(() => {
+    if (memos.length === 0) return { notes: 0, updated: null as string | null };
+    const stamps = memos.map((memo) => Date.parse(memo.updatedAt)).filter((n) => !Number.isNaN(n));
+    return {
+      notes: memos.length,
+      updated: stamps.length ? new Date(Math.max(...stamps)).toISOString() : null,
+    };
+  }, [memos]);
+
+  const library = data?.library;
+
   /* ---------- stats ---------- */
 
   const totals = data?.totals;
-  const crewOnline = totals?.crew_online ?? 0;
-  const crewTotal = totals?.crew_total ?? data?.telemetry?.agents.length ?? 0;
-
-  const crewSeries = useMemo(() => {
-    const agents = data?.telemetry?.agents ?? [];
-    if (agents.length === 0) return [];
-    const len = data?.telemetry?.window_hours ?? 24;
-    return Array.from({ length: len }, (_, hour) =>
-      agents.reduce((sum, agent) => sum + (agent.buckets[hour] ?? 0), 0)
-    );
-  }, [data]);
 
   const cards = useMemo<CockpitKanbanItem[]>(() => data?.kanban_items ?? [], [data]);
   const levels = useMemo<PriorityLevel[]>(() => resolvePriorityLevels(data?.priorities), [data]);
@@ -346,15 +377,6 @@ export function CockpitPage() {
   const ringPct =
     doneToday + dueToday === 0 ? 0 : Math.round((doneToday / (doneToday + dueToday)) * 100);
 
-  /* The soonest card that is still due today — the due-today tile prints its
-     clock time as the sub-line instead of repeating the count. */
-  const nextDue = cards
-    .map((card) => (card.due_date ? new Date(card.due_date) : null))
-    .filter((due): due is Date =>
-      Boolean(due && !Number.isNaN(due.getTime()) && sameDay(due, now) && due >= now)
-    )
-    .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
-
   const agents = useMemo<CockpitTelemetryAgent[]>(
     () =>
       [...(data?.telemetry?.agents ?? [])]
@@ -373,58 +395,6 @@ export function CockpitPage() {
   const illumination = Math.round(moonIllumination(phase) * 100);
   const fullIn = new Date(now.getTime() + ((0.5 - phase + 1) % 1) * SYNODIC_DAYS * DAY_MS);
   const newIn = new Date(now.getTime() + ((1 - phase) % 1) * SYNODIC_DAYS * DAY_MS);
-
-  /* ---------- memos ---------- */
-
-  const visibleMemos = memos.slice(0, MEMO_ROWS);
-  const memoTitle = (memo: Memo) => {
-    const title = (memo.title ?? "").trim();
-    if (title) return title;
-    const first = (memo.content ?? "").split("\n")[0].trim();
-    return first || t("cockpit.untitled");
-  };
-
-  const createMemo = async () => {
-    try {
-      const res = await api<{ item: Memo }>("/api/user/memos", {
-        method: "POST",
-        body: JSON.stringify({ x: 20, y: 20, title: "", content: "" }),
-      });
-      setMemos((list) => [res.item, ...list]);
-      setEditingMemo(res.item.id);
-      setDraft("");
-      setMemoError(null);
-    } catch {
-      setMemoError(t("cockpit.memoCreateError"));
-    }
-  };
-
-  const saveMemo = async (memo: Memo) => {
-    const content = draft;
-    const firstLine = content.split("\n")[0].trim().slice(0, 80);
-    setEditingMemo(null);
-    try {
-      const res = await api<{ item: Memo }>(`/api/user/memos/${memo.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ title: firstLine, content }),
-      });
-      setMemos((list) => list.map((item) => (item.id === memo.id ? res.item : item)));
-      setMemoError(null);
-    } catch {
-      setMemoError(t("cockpit.memoSaveError"));
-    }
-  };
-
-  const deleteMemo = async (memo: Memo) => {
-    setMemos((list) => list.filter((item) => item.id !== memo.id));
-    try {
-      await api(`/api/user/memos/${memo.id}`, { method: "DELETE" });
-      setMemoError(null);
-    } catch {
-      setMemoError(t("cockpit.memoDeleteError"));
-      void loadMemos();
-    }
-  };
 
   /* ---------- capture ---------- */
 
@@ -538,40 +508,88 @@ export function CockpitPage() {
                 </span>
               </>
             ) : (
-              <span className="ck-next-title ck-next-empty">{t("cockpit.planEmpty")}</span>
+              <>
+                <span className="ck-next-title">{t("cockpit.noEvents")}</span>
+                <span className="ck-next-row">
+                  <span className="ck-next-time ck-next-time--empty" aria-hidden="true">
+                    —
+                  </span>
+                  <span className="ck-chip is-idle">{t("cockpit.dayOpenChip")}</span>
+                </span>
+                <span className="ck-focus">{t("cockpit.dayOpenFree")}</span>
+              </>
             )}
           </div>
         </section>
 
-        {/* ---- stat strip ---- */}
+        {/* ---- four signal tiles: three readings the app can compute + the board ---- */}
         <div className="ck-stats">
-          <StatTile
-            label={t("cockpit.statInFlight")}
-            value={totals?.open_cards ?? 0}
-            sub={t("cockpit.statCards")}
-            accent="ice"
-          />
-          <StatTile
-            label={t("cockpit.statDueToday")}
-            value={dueToday}
-            sub={
-              nextDue ? t("cockpit.dueTodayAt", { time: clockTime(nextDue, tz) }) : t("cockpit.statCards")
-            }
-            accent="amber"
-          />
-          <StatTile
-            label={t("cockpit.statUnread")}
-            value={totals?.unread ?? 0}
-            sub={t("cockpit.statMsgs")}
-            accent="steel"
-          />
-          <StatTile
-            label={t("cockpit.statCrew")}
-            value={crewOnline}
-            sub={`${crewOnline}/${crewTotal}`}
-            accent="teal"
-            series={crewSeries}
-          />
+          <div className="ck-stat ck-stat--ice">
+            <span className="ck-stat-bar" aria-hidden="true" />
+            <span className="ck-stat-k">{t("cockpit.tileBooked")}</span>
+            <span className="ck-stat-val">{hmText(locale, bookedMinutes)}</span>
+            <span className="ck-stat-sub">
+              {lastEnd
+                ? t("cockpit.tileLastEnds", {
+                    count: blocks.length,
+                    time: clockTime(lastEnd, tz),
+                  })
+                : t("cockpit.tileNoEvents")}
+            </span>
+          </div>
+
+          <div className="ck-stat ck-stat--teal">
+            <span className="ck-stat-bar" aria-hidden="true" />
+            <span className="ck-stat-k">{t("cockpit.tileFocus")}</span>
+            <span className="ck-stat-val">{hmText(locale, focus.minutes)}</span>
+            <span className="ck-stat-sub">
+              {focus.gaps === 1
+                ? t("cockpit.tileGapOne")
+                : t("cockpit.tileGaps", { count: focus.gaps })}
+            </span>
+          </div>
+
+          <div className="ck-stat ck-stat--violet">
+            <span className="ck-stat-bar" aria-hidden="true" />
+            <span className="ck-stat-k">{t("cockpit.tileLibrary")}</span>
+            <span className="ck-stat-val">
+              {(library?.pages ?? 0).toLocaleString(locale)}
+              <small>{t("cockpit.unitPages")}</small>
+            </span>
+            <span className="ck-stat-sub">
+              {t("cockpit.tileEdited", {
+                edited: library?.edited_this_week ?? 0,
+                files: library?.files ?? 0,
+              })}
+            </span>
+          </div>
+
+          {/* The only tile that is a control: it opens the memo board. */}
+          <button
+            type="button"
+            className="ck-stat ck-stat--memo"
+            aria-haspopup="dialog"
+            aria-expanded={boardOpen}
+            aria-label={t("cockpit.memoBoardTitle")}
+            onClick={() => setBoardOpen(true)}
+          >
+            <span className="ck-stat-k">{t("cockpit.statMemoBoard")}</span>
+            <span className="ck-stat-val">
+              {memoStats.notes.toLocaleString(locale)}
+              <small>{t("cockpit.unitNotes")}</small>
+            </span>
+            <span className="ck-stat-sub">
+              {memoStats.updated
+                ? t("cockpit.memoUpdated", { when: agoLabel(t, memoStats.updated, now) })
+                : t("cockpit.memoNoneYet")}
+            </span>
+            <span className="ck-stickers" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="ck-stat-open">{t("cockpit.openBoard")}</span>
+          </button>
         </div>
 
         {/* ---- two columns ---- */}
@@ -585,24 +603,6 @@ export function CockpitPage() {
               tz={tz}
               locale={locale}
               onOpenCalendar={() => navigate("/calendar")}
-            />
-            <MemosPanel
-              memos={visibleMemos}
-              total={memos.length}
-              editingId={editingMemo}
-              draft={draft}
-              error={memoError}
-              onDraft={setDraft}
-              onNew={() => void createMemo()}
-              onStartEdit={(memo) => {
-                setEditingMemo(memo.id);
-                setDraft(memo.content ?? "");
-              }}
-              onSave={(memo) => void saveMemo(memo)}
-              onCancel={() => setEditingMemo(null)}
-              onDelete={(memo) => void deleteMemo(memo)}
-              locale={locale}
-              memoTitle={memoTitle}
             />
           </div>
 
@@ -662,53 +662,48 @@ function countdownLabel(
 }
 
 /* ---------------------------------------------------------------------------
-   Stat tile
+   Tile readouts
    ------------------------------------------------------------------------- */
 
-function StatTile({
-  label,
-  value,
-  sub,
-  accent,
-  series,
-}: {
-  label: string;
-  value: number;
-  sub?: string;
-  accent: "ice" | "teal" | "amber" | "steel";
-  series?: number[];
-}) {
-  return (
-    <div className={`ck-stat ck-stat--${accent}`}>
-      <span className="ck-stat-k">{label}</span>
-      <span className="ck-stat-row">
-        <span className="ck-stat-v">{value.toLocaleString()}</span>
-        {series && series.length > 1 && <Spark series={series} />}
-      </span>
-      {sub && <span className="ck-stat-sub">{sub}</span>}
-      <span className="ck-stat-bar" aria-hidden="true" />
-    </div>
-  );
+/* "3h 45m" / "0h 00m" — the tile value. Hours and minutes are each formatted as
+   a narrow unit in the user's locale, and the minutes keep two integer digits so
+   a zero tile still reads "0h 00m" instead of collapsing to "0m". */
+function hmText(locale: string, minutes: number): string {
+  const total = Math.max(0, Math.round(minutes));
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  const hourPart = new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: "hour",
+    unitDisplay: "narrow",
+    maximumFractionDigits: 0,
+  }).format(hours);
+  const minutePart = new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: "minute",
+    unitDisplay: "narrow",
+    minimumIntegerDigits: 2,
+    maximumFractionDigits: 0,
+    useGrouping: false,
+  }).format(mins);
+  return `${hourPart} ${minutePart}`;
 }
 
-/** 44×16 hairline sparkline; flat when the window has no calls at all. */
-function Spark({ series }: { series: number[] }) {
-  const max = Math.max(...series, 1);
-  const step = 44 / Math.max(1, series.length - 1);
-  const points = series
-    .map((value, i) => `${(i * step).toFixed(2)},${(16 - (value / max) * 14).toFixed(2)}`)
-    .join(" ");
-  return (
-    <svg className="ck-spark" viewBox="0 0 44 16" aria-hidden="true">
-      <polyline
-        points={points}
-        fill="none"
-        strokeWidth="1.4"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
+/** "updated 2h ago" — the coarse relative stamp the memo tile prints. */
+function agoLabel(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  iso: string,
+  now: Date
+): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return "";
+  const minutes = Math.max(0, Math.round((now.getTime() - then) / 60_000));
+  if (minutes < 1) return t("cockpit.agoNow");
+  if (minutes < 60) return t("cockpit.agoMinutes", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("cockpit.agoHours", { count: hours });
+  const days = Math.floor(hours / 24);
+  return days === 1 ? t("cockpit.agoDay") : t("cockpit.agoDays", { count: days });
 }
 
 /* ---------------------------------------------------------------------------
@@ -736,6 +731,17 @@ function FlightPlan({
   const hours = Math.floor(bookedMinutes / 60);
   const minutes = Math.round(bookedMinutes % 60);
 
+  /* The tail of the day is part of the plan: if the last block ends before
+     midnight, the timeline closes with one unhurried FREE row instead of just
+     stopping. Under 15 minutes it is not worth a row. */
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 0, 0);
+  const lastEnd = blocks.length ? blocks[blocks.length - 1].end : null;
+  const freeMinutes = lastEnd
+    ? Math.round((midnight.getTime() - lastEnd.getTime()) / 60_000)
+    : 0;
+  const showFree = Boolean(lastEnd && lastEnd < midnight && freeMinutes >= 15);
+
   return (
     <section className="ck-panel ck-plan" aria-label={t("cockpit.flightPlan")}>
       <header className="ck-panel-head">
@@ -750,7 +756,15 @@ function FlightPlan({
       </header>
 
       {blocks.length === 0 ? (
-        <p className="ck-empty">{t("cockpit.planEmpty")}</p>
+        <>
+          <div className="ck-plan-empty">
+            <p className="ck-plan-empty-title">{t("cockpit.nothingBooked")}</p>
+            <p className="ck-plan-empty-hint">{t("cockpit.nothingBookedHint")}</p>
+          </div>
+          {/* The day still has a clock: the reference keeps the NOW rule under the
+              empty statement so the panel reads as a timeline, not a hole. */}
+          <NowRule now={now} tz={tz} />
+        </>
       ) : (
         <ol className="ck-timeline">
           {blocks.map((block, index) => {
@@ -782,6 +796,25 @@ function FlightPlan({
               </li>
             );
           })}
+
+          {showFree && lastEnd && (
+            <li className="ck-li--free">
+              <div className="ck-row ck-row--free">
+                <span className="ck-gut ck-gut--free">{t("cockpit.freeLabel")}</span>
+                <span className="ck-spine ck-spine--free" aria-hidden="true" />
+                <span className="ck-row-body">
+                  <span className="ck-row-title">
+                    {t("cockpit.freeUntilLabel", { time: clockTime(midnight, tz) })}
+                  </span>
+                  <span className="ck-row-meta">
+                    {t("cockpit.freeMeta", {
+                      duration: durationText(locale, freeMinutes),
+                    })}
+                  </span>
+                </span>
+              </div>
+            </li>
+          )}
         </ol>
       )}
     </section>
@@ -798,110 +831,6 @@ function NowRule({ now, tz }: { now: Date; tz?: string }) {
       </span>
       <span className="ck-now-line" />
     </div>
-  );
-}
-
-/* ---------------------------------------------------------------------------
-   Memos
-   ------------------------------------------------------------------------- */
-
-function MemosPanel({
-  memos,
-  total,
-  editingId,
-  draft,
-  error,
-  onDraft,
-  onNew,
-  onStartEdit,
-  onSave,
-  onCancel,
-  onDelete,
-  locale,
-  memoTitle,
-}: {
-  memos: Memo[];
-  total: number;
-  editingId: string | null;
-  draft: string;
-  error: string | null;
-  onDraft: (value: string) => void;
-  onNew: () => void;
-  onStartEdit: (memo: Memo) => void;
-  onSave: (memo: Memo) => void;
-  onCancel: () => void;
-  onDelete: (memo: Memo) => void;
-  locale: string;
-  memoTitle: (memo: Memo) => string;
-}) {
-  const { t } = useI18n();
-  return (
-    <section className="ck-panel ck-memos" aria-label={t("cockpit.memos")}>
-      <header className="ck-panel-head">
-        <span className="ck-panel-title">{t("cockpit.memos")}</span>
-        <span className="ck-panel-meta">{total}</span>
-        <button type="button" className="ck-link" onClick={onNew}>
-          {t("cockpit.newMemo")}
-        </button>
-      </header>
-
-      {error && <p className="ck-inline-error">{error}</p>}
-
-      {memos.length === 0 ? (
-        <p className="ck-empty">{t("cockpit.memoEmpty")}</p>
-      ) : (
-        <ul className="ck-memo-list">
-          {memos.map((memo) => (
-            <li key={memo.id}>
-              {editingId === memo.id ? (
-                <div className="ck-memo ck-memo--editing">
-                  <textarea
-                    className="ck-memo-input"
-                    value={draft}
-                    autoFocus
-                    placeholder={t("cockpit.memoPlaceholder")}
-                    onChange={(event) => onDraft(event.target.value)}
-                    onBlur={() => onSave(memo)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        onSave(memo);
-                      } else if (event.key === "Escape") {
-                        event.preventDefault();
-                        onCancel();
-                      }
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="ck-memo">
-                  <button type="button" className="ck-memo-open" onClick={() => onStartEdit(memo)}>
-                    <span className="ck-memo-title">{memoTitle(memo)}</span>
-                    <span className="ck-memo-date">
-                      {new Intl.DateTimeFormat(locale, {
-                        day: "numeric",
-                        month: "short",
-                      }).format(new Date(memo.createdAt))}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-memo-del"
-                    aria-label={t("common.delete")}
-                    onClick={() => onDelete(memo)}
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {total > memos.length && (
-        <p className="ck-panel-foot">{t("cockpit.moreMemos", { count: total - memos.length })}</p>
-      )}
-    </section>
   );
 }
 
@@ -1162,36 +1091,79 @@ const COCKPIT_CSS = `
   flex: none;
   min-height: 142px;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr) 268px;
+  grid-template-columns: 236px minmax(0, 1fr) 268px;
   align-items: center;
-  gap: 18px;
-  padding: 16px 22px;
+  gap: 0;
+  padding: 0 26px;
+  border: 1px solid rgba(6, 18, 38, 0.55);
   border-radius: 18px;
   overflow: hidden;
   color: #e8f2ff;
   background-image:
-    radial-gradient(120% 160% at 12% 0%, rgba(150, 210, 255, 0.3), transparent 58%),
-    linear-gradient(100deg, rgba(6, 16, 30, 0.94) 0%, rgba(8, 22, 40, 0.8) 46%, rgba(9, 26, 46, 0.62) 100%),
+    radial-gradient(90% 140% at 78% 0%, rgba(14, 165, 233, 0.3) 0%, rgba(14, 165, 233, 0) 55%),
+    linear-gradient(180deg, rgba(4, 10, 24, 0.58), rgba(4, 10, 24, 0.78)),
     url(/assets/sky_full.jpg);
   background-size: cover;
   background-position: center 78%;
   box-shadow:
-    0 18px 40px -30px #0b1a2b,
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 22px 44px -34px #06122a;
+}
+
+/* the band darkens at both ends so the outermost words stay legible */
+.ck-sky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(4, 10, 24, 0.42),
+    rgba(4, 10, 24, 0) 34%,
+    rgba(4, 10, 24, 0) 62%,
+    rgba(4, 10, 24, 0.48)
+  );
+}
+
+.ck-sky > * {
+  position: relative;
+  z-index: 1;
 }
 
 .ck-sky-left {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 15px;
   min-width: 0;
 }
 
 /* The disc keeps its own internals (.cmd-moon) — only the frame is resized, so
-   the terminator maths never has to know about layout. */
+   the terminator maths never has to know about layout. The moon asset carries
+   ~8% of empty sky around the disc, so the photo and the terminator are both
+   scaled past the frame to hide it — and the frame's own ring is dropped. */
+.ck-disc {
+  position: relative;
+  flex: none;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow:
+    0 0 34px rgba(180, 214, 255, 0.22),
+    0 0 70px rgba(120, 170, 255, 0.12);
+}
+
 .ck-disc .cmd-moon {
   width: 84px;
   height: 84px;
+  border: 0;
+  box-shadow: none;
+}
+
+.ck-disc .cmd-moon-photo,
+.ck-disc .cmd-moon-term {
+  transform: scale(1.21);
+  transform-origin: 50% 50%;
 }
 
 .ck-moon {
@@ -1202,32 +1174,35 @@ const COCKPIT_CSS = `
 
 .ck-moon-name {
   font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
   color: #f2f8ff;
   white-space: nowrap;
 }
 
 .ck-moon-meta {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9.5px;
-  letter-spacing: 0.08em;
+  font-size: 9px;
+  letter-spacing: 0.13em;
   text-transform: uppercase;
-  color: rgba(214, 232, 255, 0.66);
+  color: rgba(226, 234, 255, 0.74);
   white-space: nowrap;
 }
 
 .ck-sky-mid {
   display: grid;
   justify-items: center;
-  gap: 0;
+  gap: 3px;
   min-width: 0;
 }
 
 .ck-weekday {
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  color: rgba(226, 240, 255, 0.78);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgba(226, 234, 255, 0.78);
   white-space: nowrap;
 }
 
@@ -1264,12 +1239,15 @@ const COCKPIT_CSS = `
   white-space: nowrap;
 }
 
+/* the next-up block is a ruled column, not a floating right-aligned card */
 .ck-sky-right {
   display: grid;
-  gap: 3px;
-  justify-items: end;
-  text-align: right;
+  gap: 4px;
+  justify-items: start;
+  text-align: left;
   min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .ck-next-label {
@@ -1347,30 +1325,36 @@ const COCKPIT_CSS = `
   max-width: 100%;
 }
 
-/* ---------- stat strip ---------- */
+/* ---------- signal tiles ----------
+   Four equal cells: three readings the app computes, and the memo tile which is
+   the only one that is a control — so it is dashed and outlined, not a white
+   card, exactly like the approved render. */
 
 .ck-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 11px;
   flex: none;
 }
 
 .ck-stat {
   position: relative;
   display: grid;
-  gap: 1px;
-  padding: 9px 12px 11px;
+  gap: 4px;
+  min-height: 86px;
+  padding: 9px 12px;
   border: 1px solid var(--frost-hair);
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.9);
+  background: linear-gradient(180deg, #ffffff, #f8fafc);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   overflow: hidden;
+  text-align: left;
 }
 
 .ck-stat-k {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 8.5px;
-  letter-spacing: 0.16em;
+  font-size: 8px;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
   color: var(--frost-ink-3);
   white-space: nowrap;
@@ -1378,59 +1362,136 @@ const COCKPIT_CSS = `
   text-overflow: ellipsis;
 }
 
-.ck-stat-row {
+.ck-stat-val {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ck-stat-v {
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.1;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--frost-ink);
 }
 
-.ck-stat-sub {
-  font-size: 10.5px;
+.ck-stat-val small {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   color: var(--frost-ink-3);
+}
+
+.ck-stat-sub {
+  font-size: 11px;
+  color: var(--frost-ink-2, var(--frost-ink-3));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* the 3px state bar is the tile's accent, drawn on its floor */
+/* the 3px accent runs the full height of the tile's leading edge */
 .ck-stat-bar {
   position: absolute;
   left: 0;
-  right: 0;
+  top: 0;
   bottom: 0;
-  height: 3px;
+  width: 3px;
   background: var(--frost-ice);
-  opacity: 0.5;
 }
 
 .ck-stat--teal .ck-stat-bar {
   background: var(--frost-teal);
 }
 
-.ck-stat--amber .ck-stat-bar {
-  background: var(--frost-amber, #f59e0b);
+.ck-stat--violet .ck-stat-bar {
+  background: #7c6cf0;
 }
 
-.ck-stat--steel .ck-stat-bar {
-  background: rgba(15, 23, 42, 0.28);
+/* ---- the memo tile: ruled paper, dashed ice edge, a stack of note cards ---- */
+
+.ck-stat--memo {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  border: 1px dashed rgba(14, 165, 233, 0.42);
+  background:
+    linear-gradient(rgba(14, 165, 233, 0.055) 1px, transparent 1px) 0 0 / 100% 28px,
+    linear-gradient(180deg, #f6fbff, #eef7fd);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
 }
 
-.ck-spark {
-  width: 44px;
-  height: 16px;
-  flex: none;
-  stroke: var(--frost-teal);
-  opacity: 0.9;
+.ck-stat--memo:hover {
+  transform: translateY(-2px);
+  border-color: rgba(14, 165, 233, 0.72);
+  box-shadow: 0 16px 30px -22px rgba(2, 80, 120, 0.65);
+}
+
+.ck-stat--memo:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 2px;
+}
+
+.ck-stat--memo .ck-stat-k {
+  color: var(--frost-ice-deep);
+}
+
+.ck-stat--memo .ck-stat-sub {
+  padding-right: 74px;
+}
+
+.ck-stickers {
+  position: absolute;
+  right: 12px;
+  top: 11px;
+  display: flex;
+  gap: 3px;
+}
+
+.ck-stickers i {
+  position: relative;
+  display: block;
+  width: 15px;
+  height: 19px;
+  border-radius: 2px;
+  border: 1px solid rgba(14, 165, 233, 0.3);
+  background: linear-gradient(180deg, #ffffff, #eaf4fc);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+
+.ck-stickers i::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 3px;
+  width: 2px;
+  height: 7px;
+  background: var(--frost-ice);
+  opacity: 0.55;
+}
+
+.ck-stickers i:nth-child(1) {
+  transform: rotate(-3deg);
+}
+
+.ck-stickers i:nth-child(2) {
+  transform: rotate(1.5deg);
+}
+
+.ck-stickers i:nth-child(3) {
+  transform: rotate(-1deg);
+}
+
+.ck-stat-open {
+  position: absolute;
+  right: 11px;
+  bottom: 9px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ice-deep);
 }
 
 /* ---------- columns ---------- */
@@ -1559,76 +1620,157 @@ const COCKPIT_CSS = `
   border-bottom: 1px solid rgba(239, 68, 68, 0.16);
 }
 
-/* ---------- flight plan ---------- */
+/* ---------- flight plan ----------
+   A hairline spine with knobs, no cards: the day reads as one continuous line,
+   and the unbooked tail (FREE) grows to absorb the panel's leftover height. */
 
 .ck-timeline {
   list-style: none;
   margin: 0;
-  padding: 8px 14px 12px;
+  padding: 2px 0;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .ck-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 36px;
-  padding: 3px 0;
+  display: grid;
+  grid-template-columns: 62px 18px minmax(0, 1fr);
+  align-items: start;
+  padding: 8px 14px 8px 0;
+  position: relative;
 }
 
 .ck-gut {
   flex: none;
-  width: 44px;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--frost-ink-3);
   text-align: right;
+  padding-top: 2px;
 }
 
 /* the spine is a single hairline drawn per row; the knob sits on it */
 .ck-spine {
   position: relative;
-  flex: none;
-  width: 12px;
   align-self: stretch;
+  min-height: 34px;
   display: grid;
-  place-items: center;
+  justify-items: center;
 }
 
 .ck-spine::before {
   content: "";
   position: absolute;
-  top: -3px;
-  bottom: -3px;
+  top: 0;
+  bottom: -12px;
   width: 1px;
   background: var(--frost-hair);
 }
 
+/* the spine stops on the plan's last row */
+.ck-timeline > li:last-child .ck-row:not(.ck-row--free) .ck-spine::before {
+  display: none;
+}
+
+/* the free row is the one row that grows, so the plan fills its column */
+.ck-li--free {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+
+.ck-li--free > .ck-row {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
 .ck-knob {
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
+  margin-top: 3px;
   border-radius: 999px;
   border: 1.5px solid var(--frost-ice);
   background: #ffffff;
+  position: relative;
   z-index: 1;
+}
+
+/* the unbooked tail: dashed spine, hollow gap dot, and it takes the slack */
+.ck-row--free {
+  flex: 1 1 auto;
+  align-items: stretch;
+}
+
+.ck-gut--free {
+  font-size: 8.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.ck-spine--free::before {
+  background: transparent;
+  background-image: repeating-linear-gradient(
+    180deg,
+    rgba(15, 23, 42, 0.18) 0 4px,
+    transparent 4px 9px
+  );
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.ck-row--free .ck-knob {
+  display: none;
 }
 
 .ck-row-body {
   display: grid;
   min-width: 0;
-  flex: 1 1 auto;
   gap: 0;
+  padding-left: 10px;
 }
 
 .ck-row-title {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 540;
+  letter-spacing: -0.008em;
   color: var(--frost-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ck-row--free .ck-row-title {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--frost-ink-3);
+}
+
+/* empty day: a centred statement, never a ghost row */
+.ck-plan-empty {
+  flex: 1 1 auto;
+  display: grid;
+  place-content: center;
+  gap: 5px;
+  padding: 26px 14px;
+  text-align: center;
+}
+
+.ck-plan-empty-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--frost-ink-2, var(--frost-ink));
+}
+
+.ck-plan-empty-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--frost-ink-3);
 }
 
 .ck-row-meta {
@@ -1690,19 +1832,20 @@ const COCKPIT_CSS = `
    mockup) rather than floating at the right edge of the panel. */
 .ck-now-label {
   flex: none;
-  width: 44px;
+  width: 62px;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 8.5px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: #0f766e;
   text-align: right;
+  padding-right: 2px;
   white-space: nowrap;
 }
 
 .ck-now-spine {
   flex: none;
-  width: 12px;
+  width: 18px;
   display: grid;
   place-items: center;
 }
@@ -1710,6 +1853,7 @@ const COCKPIT_CSS = `
 .ck-now-line {
   flex: 1 1 auto;
   height: 1px;
+  margin-left: 10px;
   background: linear-gradient(90deg, rgba(20, 184, 166, 0.55), rgba(20, 184, 166, 0.06));
 }
 
@@ -1719,105 +1863,6 @@ const COCKPIT_CSS = `
   border-radius: 999px;
   background: var(--frost-teal);
   box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.14);
-}
-
-/* ---------- memos ---------- */
-
-.ck-memo-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 0;
-}
-
-.ck-memo {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px 0 14px;
-}
-
-.ck-memo-open {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 30px;
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.ck-memo-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--frost-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ck-memo-date {
-  flex: none;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--frost-ink-3);
-}
-
-.ck-memo-del {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--frost-ink-3);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 120ms ease, background-color 120ms ease;
-}
-
-.ck-memo:hover .ck-memo-del,
-.ck-memo-del:focus-visible {
-  opacity: 1;
-}
-
-.ck-memo-del:hover {
-  background: rgba(239, 68, 68, 0.1);
-  color: #b91c1c;
-}
-
-.ck-memo--editing {
-  padding: 6px 14px;
-}
-
-.ck-memo-input {
-  width: 100%;
-  min-height: 52px;
-  resize: vertical;
-  padding: 7px 9px;
-  border: 1px solid var(--frost-hair);
-  border-radius: 8px;
-  background: #ffffff;
-  font: inherit;
-  font-size: 11.5px;
-  color: var(--frost-ink);
-  outline: none;
-}
-
-.ck-memo-input:focus {
-  border-color: var(--frost-ice);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
 }
 
 /* ---------- queue ---------- */
@@ -2186,8 +2231,8 @@ const COCKPIT_CSS = `
     gap: 10px;
   }
 
-  /* the two rhythm columns dissolve so the four panels can be re-ordered
-     without nesting them twice: flight plan → queue → telemetry → memos */
+  /* the two rhythm columns dissolve so the three panels can be re-ordered
+     without nesting them twice: flight plan → queue → telemetry */
   .ck-col {
     display: contents;
   }
@@ -2204,19 +2249,8 @@ const COCKPIT_CSS = `
     order: 3;
   }
 
-  .ck-memos {
-    order: 9;
-  }
-
-  .ck-memo-open,
   .ck-q {
     min-height: 44px;
-  }
-
-  .ck-memo-del {
-    width: 44px;
-    height: 44px;
-    opacity: 1;
   }
 
   .ck-link,

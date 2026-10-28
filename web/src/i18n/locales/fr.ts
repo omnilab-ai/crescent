@@ -18,7 +18,7 @@ const fr: LocaleMessages = {
       cockpit: "Cockpit",
       board: "Tableau",
       calendar: "Agenda",
-      chronology: "Chrono",
+      chronology: "Agenda",
       workspace: "Station",
       vault: "Coffre",
       agents: "Agents",

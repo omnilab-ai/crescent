@@ -285,6 +285,35 @@ export interface CockpitMessages {
   blocksBooked: string;
   openCalendar: string;
   planEmpty: string;
+  /** The four signal tiles. */
+  tileBooked: string;
+  tileFocus: string;
+  tileLibrary: string;
+  tileLastEnds: string;
+  tileNoEvents: string;
+  tileGapOne: string;
+  tileGaps: string;
+  tileEdited: string;
+  unitPages: string;
+  unitNotes: string;
+  openBoard: string;
+  memoUpdated: string;
+  memoNoneYet: string;
+  /** Coarse relative stamps ("2h ago"). */
+  agoNow: string;
+  agoMinutes: string;
+  agoHours: string;
+  agoDay: string;
+  agoDays: string;
+  /** Empty day, in the hero and in the timeline. */
+  dayOpenChip: string;
+  dayOpenFree: string;
+  nothingBooked: string;
+  nothingBookedHint: string;
+  /** The FREE tail row under the last block. */
+  freeLabel: string;
+  freeUntilLabel: string;
+  freeMeta: string;
   hardDeadline: string;
   nowLabel: string;
   /** Memos list. */
@@ -356,7 +385,7 @@ export const EN: Messages = {
     short: {
       cockpit: "Cockpit",
       board: "Board",
-      chronology: "Chrono",
+      chronology: "Calendar",
       calendar: "Calendar",
       workspace: "Station",
       vault: "Vault",
@@ -522,6 +551,31 @@ export const EN: Messages = {
     blocksBooked: "{{count}} blocks · {{hours}}h {{minutes}}m booked",
     openCalendar: "Open calendar",
     planEmpty: "Nothing on the flight plan today.",
+    tileBooked: "Booked today",
+    tileFocus: "Focus left",
+    tileLibrary: "Library",
+    tileLastEnds: "{{count}} blocks · last ends {{time}}",
+    tileNoEvents: "No events today",
+    tileGapOne: "1 gap unbooked before midnight",
+    tileGaps: "{{count}} gaps unbooked before midnight",
+    tileEdited: "{{edited}} edited this week · {{files}} files",
+    unitPages: "pages",
+    unitNotes: "notes",
+    openBoard: "Open board ↗",
+    memoUpdated: "updated {{when}}",
+    memoNoneYet: "none yet",
+    agoNow: "just now",
+    agoMinutes: "{{count}}m ago",
+    agoHours: "{{count}}h ago",
+    agoDay: "1 day ago",
+    agoDays: "{{count}} days ago",
+    dayOpenChip: "day open",
+    dayOpenFree: "Day open · no blocks booked",
+    nothingBooked: "Nothing booked today",
+    nothingBookedHint: "Add an event from the calendar, or leave the day open.",
+    freeLabel: "Free",
+    freeUntilLabel: "Open until {{time}}",
+    freeMeta: "{{duration}} unbooked before midnight",
     hardDeadline: "Hard deadline",
     nowLabel: "NOW {{time}}",
     memos: "Memos",

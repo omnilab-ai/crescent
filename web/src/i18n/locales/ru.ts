@@ -18,7 +18,7 @@ const ru: LocaleMessages = {
       cockpit: "Кокпит",
       board: "Доска",
       calendar: "Кален.",
-      chronology: "Лента",
+      chronology: "Кален.",
       workspace: "Station",
       vault: "Сейф",
       agents: "Агенты",

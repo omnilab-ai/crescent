@@ -18,7 +18,7 @@ const th: LocaleMessages = {
       cockpit: "ค็อกพิท",
       board: "บอร์ด",
       calendar: "ปฏิทิน",
-      chronology: "ลำดับ",
+      chronology: "ปฏิทิน",
       workspace: "Station",
       vault: "ตู้เซฟ",
       agents: "เอเจนต์",

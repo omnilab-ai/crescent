@@ -18,7 +18,7 @@ const zhHant: LocaleMessages = {
       cockpit: "駕駛艙",
       board: "任務板",
       calendar: "日曆",
-      chronology: "時間軸",
+      chronology: "日曆",
       workspace: "Station",
       vault: "保險庫",
       agents: "代理",

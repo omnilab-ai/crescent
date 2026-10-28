@@ -18,7 +18,7 @@ const id: LocaleMessages = {
       cockpit: "Kokpit",
       board: "Papan",
       calendar: "Kalender",
-      chronology: "Linimasa",
+      chronology: "Kalender",
       workspace: "Station",
       vault: "Brankas",
       agents: "Agen",

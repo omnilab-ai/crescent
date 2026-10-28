@@ -261,6 +261,13 @@ export type CockpitData = {
     week: number;
     series: { date: string; n: number }[];
   };
+  /** Workstation totals behind the Library tile: pages, pages touched in the
+   *  last 7 days, and attached files. */
+  library?: {
+    pages: number;
+    edited_this_week: number;
+    files: number;
+  };
 };
 
 export type ActivityActor = {

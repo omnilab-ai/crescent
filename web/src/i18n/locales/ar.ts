@@ -18,7 +18,7 @@ const ar: LocaleMessages = {
       cockpit: "قمرة",
       board: "اللوحة",
       calendar: "التقويم",
-      chronology: "التسلسل",
+      chronology: "التقويم",
       workspace: "Station",
       vault: "الخزنة",
       agents: "الوكلاء",

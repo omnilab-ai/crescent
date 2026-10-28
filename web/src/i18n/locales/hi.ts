@@ -18,7 +18,7 @@ const hi: LocaleMessages = {
       cockpit: "कॉकपिट",
       board: "बोर्ड",
       calendar: "कैलेंडर",
-      chronology: "कालक्रम",
+      chronology: "कैलेंडर",
       workspace: "Station",
       vault: "तिजोरी",
       agents: "एजेंट",

@@ -18,7 +18,7 @@ const ko: LocaleMessages = {
       cockpit: "콕핏",
       board: "보드",
       calendar: "캘린더",
-      chronology: "연대기",
+      chronology: "캘린더",
       workspace: "Station",
       vault: "금고",
       agents: "에이전트",

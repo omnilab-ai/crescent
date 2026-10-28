@@ -18,7 +18,7 @@ const zhHans: LocaleMessages = {
       cockpit: "驾驶舱",
       board: "任务板",
       calendar: "日历",
-      chronology: "时间轴",
+      chronology: "日历",
       workspace: "Station",
       vault: "保险库",
       agents: "代理",

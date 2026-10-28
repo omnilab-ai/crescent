@@ -18,7 +18,7 @@ const ja: LocaleMessages = {
       cockpit: "操縦席",
       board: "ボード",
       calendar: "カレンダー",
-      chronology: "年表",
+      chronology: "カレンダー",
       workspace: "Station",
       vault: "保管庫",
       agents: "AI",

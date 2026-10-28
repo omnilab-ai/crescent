@@ -18,7 +18,7 @@ const vi: LocaleMessages = {
       cockpit: "Buồng",
       board: "Bảng",
       calendar: "Lịch",
-      chronology: "Trình tự",
+      chronology: "Lịch",
       workspace: "Station",
       vault: "Két",
       agents: "Agent",
