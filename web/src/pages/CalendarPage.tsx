@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
 } from "react";
 import { api } from "../api/client";
 import { EventColorLabels, EventColorPalette, type PaletteEntry } from "../components/EventColorPalette";
@@ -23,6 +22,15 @@ import {
   type CalEditorLabels,
   type CalRailModel,
 } from "./calendar/views";
+import {
+  CalWeekGrid,
+  WEEK_CSS,
+  weekStats,
+  type CalMiniDay,
+  type CalWeekDay,
+  type CalWeekFilter,
+  type CalWeekItem,
+} from "./calendar/week";
 import {
   dateKey,
   expandEventsByDay,
@@ -124,9 +132,6 @@ const REPEAT_RULES: { value: RepeatRule; label: string }[] = [
 ];
 /* Frost Console palette for the colour picker lives in
    components/EventColorPalette.tsx (EVENT_SWATCHES). */
-const MAX_CHIPS = 3;
-const TICK_HOURS = ["08:00", "11:00", "14:00", "17:00", "20:00"];
-
 function firstOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
 }
@@ -206,34 +211,6 @@ function normalizeHex(color: string | null | undefined): string | null {
   }
   if (/^#[0-9a-fA-F]{8}$/.test(c)) return c.slice(0, 7);
   return null;
-}
-
-/**
- * Chip variables: the event colour drives a 3px left rail, a 2.5% wash and a
- * hairline of the same hue. Reminders fall back to teal, plain events to
- * steel — ice-cyan stays reserved for interactive and active states.
- */
-function chipStyle(event: RecurringEventLike): CSSProperties {
-  const hex = normalizeHex(event.color);
-  if (hex) {
-    return {
-      "--chip-rail": hex,
-      "--chip-wash": `${hex}18`,
-      "--chip-line": `${hex}3d`,
-    } as CSSProperties;
-  }
-  if (event.kind === "reminder") {
-    return {
-      "--chip-rail": "#0f766e",
-      "--chip-wash": "rgba(20, 184, 166, 0.10)",
-      "--chip-line": "rgba(20, 184, 166, 0.28)",
-    } as CSSProperties;
-  }
-  return {
-    "--chip-rail": "#64748b",
-    "--chip-wash": "rgba(100, 116, 139, 0.10)",
-    "--chip-line": "rgba(100, 116, 139, 0.26)",
-  } as CSSProperties;
 }
 
 /** A solid rail colour for the day-panel bar. */
@@ -470,115 +447,7 @@ const PAGE_CSS = `
 }
 .fc-month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
 
-/* ---------- week view (agenda-2 backdrop) ---------- */
-.fc-week-head {
-  display: grid; grid-template-columns: 44px repeat(7, minmax(0, 1fr)); gap: 7px;
-  margin-bottom: 7px;
-}
-.fc-week-head .fc-gh {
-  font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
-  letter-spacing: 0.18em; text-transform: uppercase; color: var(--fc-ink-3);
-  text-align: center;
-}
-.fc-week-body { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 7px; }
-.fc-axis {
-  display: flex; flex-direction: column; justify-content: space-between;
-  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.06em;
-  color: var(--fc-ink-3); text-align: right; padding: 9px 0 12px;
-}
-.fc-axis span { position: relative; }
-.fc-axis span::after {
-  content: ""; position: absolute; right: -5px; top: 50%; width: 4px; height: 1px;
-  background: var(--fc-hair-strong);
-}
-.fc-week-cols { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 7px; }
-.fc-week-cols .fc-day { min-height: 250px; }
-
-/* ---------- day cell ---------- */
-.fc-day {
-  position: relative; min-width: 0; min-height: 96px;
-  container-type: inline-size; container-name: daycell;
-  display: flex; flex-direction: column; gap: 5px;
-  padding: 7px 7px 8px; border-radius: 10px;
-  background: var(--fc-grad);
-  border: 1px solid var(--fc-hair);
-  cursor: pointer; text-align: left;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
-}
-.fc-day:hover { border-color: rgba(14, 165, 233, 0.45); box-shadow: 0 10px 22px -20px rgba(14, 27, 40, 0.6); }
-.fc-day:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 2px; }
-/* a day that belongs to the neighbouring month reads as quieter */
-.fc-day.is-out { background: rgba(247, 250, 253, 0.55); border-color: rgba(215, 225, 236, 0.7); }
-.fc-day.is-out .fc-day-num { color: var(--fc-ink-3); font-weight: 500; }
-/* today: ice-cyan inset ring plus a filled numeral, so "today" and
-   "selected" never read as the same state */
-.fc-day.is-today { border-color: var(--fc-cyan); box-shadow: inset 0 0 0 1px var(--fc-cyan); }
-.fc-day.is-today .fc-day-num {
-  background: var(--fc-cyan-grad); color: #ffffff;
-  border-radius: 5px; padding: 1px 5px;
-}
-/* selected: cyan wash, the day the right-hand panel is showing */
-.fc-day.is-selected {
-  border-color: rgba(14, 165, 233, 0.55);
-  background: linear-gradient(180deg, rgba(14, 165, 233, 0.08) 0%, var(--fc-b) 100%);
-}
-.fc-day.is-selected.is-today { box-shadow: inset 0 0 0 1px var(--fc-cyan); }
-.fc-day.is-selected:not(.is-today) .fc-day-num { color: #0b7fb5; }
-
-.fc-day-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.fc-day-num {
-  font-family: var(--frost-mono); font-size: 11px; font-weight: 600;
-  line-height: 1.2; font-variant-numeric: tabular-nums; color: var(--fc-ink-2);
-}
-.fc-day-count {
-  font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.06em;
-  color: var(--fc-ink-3); flex: none;
-}
-
-/* chips: colour rides a 3px left rail plus a faint wash, never the text */
-.fc-day-chips { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.fc-chip {
-  display: flex; align-items: baseline; gap: 4px;
-  width: 100%; min-width: 0; overflow: hidden;
-  padding: 2px 5px 2px 4px; border-radius: 6px;
-  border: 1px solid var(--chip-line, rgba(14, 165, 233, 0.25));
-  border-left: 3px solid var(--chip-rail, var(--fc-cyan));
-  background: var(--chip-wash, rgba(14, 165, 233, 0.10));
-  font: inherit; text-align: left; cursor: pointer;
-  transition: box-shadow 0.14s ease, border-color 0.14s ease;
-}
-.fc-chip:hover { box-shadow: 0 6px 14px -12px rgba(14, 27, 40, 0.7); }
-.fc-chip:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
-.fc-chip-time {
-  flex: none; font-family: var(--frost-mono); font-size: 9.5px;
-  color: var(--fc-ink-3); letter-spacing: 0.01em; white-space: nowrap;
-}
-.fc-chip-title {
-  flex: 1; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--fc-ink);
-  /* no ellipsis: the title runs to the full width and fades out at the edge */
-  white-space: nowrap; overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-}
-/* a narrow month cell keeps the title and drops the mono time, so the chip
-   never collapses to a single truncated glyph */
-@container daycell (max-width: 148px) {
-  .fc-chip { gap: 0; }
-  .fc-chip-time { display: none; }
-  /* a task row sheds its pill, its mono time and its second marker here: the
-     icon stays beside the title and the cell hands all its width to the words */
-  .fc-remind-chip { gap: 3px; }
-  .fc-remind-dot, .fc-remind-chip-time, .fc-remind-kind { display: none; }
-}
-.fc-more {
-  align-self: flex-start;
-  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.08em;
-  color: var(--fc-ink-3); background: transparent; border: none;
-  padding: 1px 4px; border-radius: 5px; cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.fc-more:hover { background: rgba(14, 165, 233, 0.08); color: #0b7fb5; }
-.fc-more:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+/* the week grid lives in calendar/week.tsx (WEEK_CSS) on the .cw- classes */
 
 /* ---------- agenda (list) view ---------- */
 .fc-agenda-day {
@@ -1131,42 +1000,6 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   .fc-panel-bd { padding: 9px; }
   .fc-dow, .fc-month-grid { gap: 4px; }
   .fc-dow span { font-size: 8px; letter-spacing: 0.12em; }
-  .fc-day { min-height: 64px; padding: 5px 5px 6px; gap: 4px; border-radius: 8px; }
-  .fc-week-cols .fc-day { min-height: 160px; }
-  .fc-week-head, .fc-week-body { gap: 4px; grid-template-columns: 30px repeat(7, minmax(0, 1fr)); }
-  .fc-week-body { grid-template-columns: 30px minmax(0, 1fr); }
-  .fc-axis { font-size: 7.5px; padding: 5px 0 8px; }
-  .fc-week-head .fc-gh { font-size: 7.5px; letter-spacing: 0.06em; }
-  .fc-day-num { font-size: 9.5px; }
-  .fc-day-chips { flex-direction: row; flex-wrap: wrap; gap: 3px; }
-  /* the dot stays a 7px colour cue — a transparent 44x44 overlay carries the
-     touch target, so the tap area grows and the dot never does. overflow must
-     open up or the overlay would be clipped by the chip box. */
-  .fc-chip {
-    position: relative; overflow: visible;
-    width: 7px; height: 7px; min-width: 7px; padding: 0;
-    border: none; border-radius: 50%;
-    background: var(--chip-rail, var(--fc-cyan));
-  }
-  .fc-chip::after {
-    content: ""; position: absolute; left: 50%; top: 50%;
-    width: 44px; height: 44px; transform: translate(-50%, -50%);
-    border-radius: 10px;
-  }
-  /* the chip under the finger/ring wins the overlap with its neighbours */
-  .fc-chip:hover::after, .fc-chip:focus-visible::after { z-index: 4; }
-  .fc-chip-time, .fc-chip-title { display: none; }
-  .fc-remind-chip { padding: 0; border: none; background: transparent; width: auto; }
-  /* the dot is the phone's only task marker once the title is gone: it comes
-     back here even though the narrow-cell container query hides it */
-  .fc-remind-dot { display: block; width: 7px; height: 7px; font-size: 0; }
-  .fc-remind-chip-time, .fc-remind-chip-title, .fc-remind-kind, .fc-chip-task { display: none; }
-  .fc-more {
-    align-self: center; font-size: 8px; font-weight: 600; padding: 0 2px;
-    color: var(--fc-ink-2); letter-spacing: 0;
-  }
-  .fc-more-word { display: none; }
-  .fc-day-count { display: none; }
   .fc-dp-num { font-size: 38px; }
   .fc-dp-dial { padding: 12px 12px 10px; }
   .fc-dp-date { font-size: 10px; }
@@ -1303,150 +1136,6 @@ function remindAssignee(remind: TaskRemind, selfName: string): string {
   if (!id) return "";
   if (id === "user") return selfName;
   return remind.assigneeNames?.[id] ?? id;
-}
-
-/* ------------------------------------------------------------------ */
-/* day cell — the whole cell is the select target                      */
-/* ------------------------------------------------------------------ */
-
-interface DayCellProps {
-  dayKey: string;
-  dayNumber: number;
-  out: boolean;
-  today: boolean;
-  selected: boolean;
-  occurrences: ExpandedOccurrence[];
-  reminds: TaskRemind[];
-  /** what the raw "user" assignee id reads as (display only) */
-  selfName: string;
-  onSelect: (key: string) => void;
-  onOpenEvent: (event: CalendarEvent, key: string) => void;
-}
-
-function DayCell({
-  dayKey,
-  dayNumber,
-  out,
-  today,
-  selected,
-  occurrences,
-  reminds,
-  selfName,
-  onSelect,
-  onOpenEvent,
-}: DayCellProps) {
-  const shown = occurrences.slice(0, MAX_CHIPS);
-  const more = occurrences.length - shown.length;
-  const shownReminds = reminds.slice(0, MAX_CHIPS);
-  const moreReminds = reminds.length - shownReminds.length;
-  const label = `${dayHeading(dayKey)}, ${occurrences.length} ${occurrences.length === 1 ? "item" : "items"}${reminds.length ? `, ${reminds.length} task reminder${reminds.length === 1 ? "" : "s"}` : ""}`;
-
-  const pick = () => onSelect(dayKey);
-
-  return (
-    <div
-      className={`fc-day${today ? " is-today" : ""}${selected ? " is-selected" : ""}${out ? " is-out" : ""}`}
-      role="button"
-      tabIndex={0}
-      aria-label={`${label} — show day agenda`}
-      aria-pressed={selected}
-      aria-current={today ? "date" : undefined}
-      onClick={pick}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
-          e.preventDefault();
-          pick();
-        }
-      }}
-    >
-      <div className="fc-day-head">
-        <span className="fc-day-num">{String(dayNumber).padStart(2, "0")}</span>
-        {occurrences.length > 0 && (
-          <span className="fc-day-count">{occurrences.length}</span>
-        )}
-      </div>
-
-      <div className="fc-day-chips">
-        {shown.map((occ, idx) => {
-          const ev = occ.event as CalendarEvent;
-          return (
-            <button
-              key={`${ev.id}-${occ.dateKey}-${idx}`}
-              type="button"
-              className="fc-chip"
-              style={chipStyle(ev)}
-              title={ev.allDay ? `${ev.title} — all day` : `${ev.title} — ${timeLabel(ev.startsAt)}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenEvent(ev, dayKey);
-              }}
-              onKeyDown={(e) => e.stopPropagation()}
-            >
-              <span className="fc-chip-time">
-                {ev.allDay ? "ALL DAY" : timeLabel(ev.startsAt)}
-              </span>
-              <span className="fc-chip-title">{ev.title}</span>
-            </button>
-          );
-        })}
-        {more > 0 && (
-          <button
-            type="button"
-            className="fc-more"
-            onClick={(e) => {
-              e.stopPropagation();
-              pick();
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-            aria-label={`${more} more items on ${dayKey}`}
-          >
-            +{more}
-            <span className="fc-more-word"> more</span>
-          </button>
-        )}
-        {shownReminds.map((remind) => (
-          <div
-            key={`remind-${remind.id}`}
-            className="fc-remind-chip"
-            title={`Task reminder · ${remind.title}${
-              remindAssignee(remind, selfName) ? ` · ${remindAssignee(remind, selfName)}` : ""
-            } — ${timeLabel(remind.remindAt)}`}
-          >
-            <span className="fc-remind-dot" aria-hidden="true">&#967;</span>
-            <span className="fc-remind-chip-time">{timeLabel(remind.remindAt)}</span>
-            <svg className="fc-chip-task" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-              <rect x="1.1" y="1.1" width="9.8" height="9.8" rx="2.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
-              <path
-                d="M3.5 6.2l1.7 1.7 3.3-3.6"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span className="fc-remind-chip-title">{remind.title}</span>
-            <span className="fc-remind-kind">TASK</span>
-          </div>
-        ))}
-        {moreReminds > 0 && (
-          <button
-            type="button"
-            className="fc-more"
-            onClick={(e) => {
-              e.stopPropagation();
-              pick();
-            }}
-            onKeyDown={(e) => e.stopPropagation()}
-            aria-label={`${moreReminds} more task reminders on ${dayKey}`}
-          >
-            +{moreReminds}
-            <span className="fc-more-word"> more tasks</span>
-          </button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -2092,10 +1781,14 @@ export function CalendarPage() {
   const categoryOf = (hex: string) =>
     palette.find((entry) => normalizeHex(entry.color) === normalizeHex(hex))?.label ?? "";
 
-  /** One day of the board: calendar occurrences plus task reminders, sorted. */
-  const itemsForDay = (key: string): CalDayItem[] => {
+  /**
+   * One day of the board: calendar occurrences plus task reminders, sorted.
+   * `source` lets the week grid pass its own occurrence list (a week reaches
+   * into the neighbouring month, which `byDay` does not cover).
+   */
+  const itemsForDay = (key: string, source?: ExpandedOccurrence[]): CalDayItem[] => {
     const items: CalDayItem[] = [];
-    for (const occ of byDay.get(key) ?? []) {
+    for (const occ of source ?? byDay.get(key) ?? []) {
       const ev = occ.event as CalendarEvent;
       const color = railColor(ev);
       const category = categoryOf(color);
@@ -2164,6 +1857,152 @@ export function CalendarPage() {
       items: itemsForDay(cell.key),
     };
   });
+
+  /* ---------- week grid model (03-calendar-week-grid) ---------- */
+
+  /**
+   * Working layers the left column can switch off. The key is the normalised
+   * hex of the palette entry, so an event keeps its layer across renames.
+   */
+  const [hiddenLayers, setHiddenLayers] = useState<string[]>([]);
+  const layerKeyOf = (hex: string) => normalizeHex(hex) || "custom";
+
+  /** Click-through coordinates the week item type deliberately does not carry. */
+  const weekRowIndex = new Map<string, { eventId?: string | number; dayKey: string }>();
+
+  /** Monday-first, because the board's columns and the week grid share a week. */
+  const weekGridDows = [1, 2, 3, 4, 5, 6, 0].map((d) => WEEKDAYS[d]);
+
+  const weekRawDays = (() => {
+    const base = parseDateKey(selectedDay) ?? new Date();
+    const monday = new Date(
+      base.getFullYear(),
+      base.getMonth(),
+      base.getDate() - ((base.getDay() + 6) % 7),
+    );
+    return Array.from({ length: 7 }, (_, i) => {
+      const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+      const key = dateKey(date);
+      return {
+        date,
+        key,
+        /* the week grid reads occurrences, not byDay: neighbours are not in byDay */
+        items: itemsForDay(key, weekOccurrences.get(key) ?? []),
+      };
+    });
+  })();
+
+  const weekFilters: CalWeekFilter[] = palette.map((entry) => {
+    const key = layerKeyOf(entry.color);
+    return {
+      id: key,
+      label: entry.label,
+      color: entry.color,
+      count: weekRawDays.reduce(
+        (n, day) =>
+          n + day.items.filter((item) => item.kind === "event" && layerKeyOf(item.color) === key).length,
+        0,
+      ),
+      on: !hiddenLayers.includes(key),
+    };
+  });
+
+  const weekGridDays: CalWeekDay[] = weekRawDays.map((day) => ({
+    key: day.key,
+    dateNumber: day.date.getDate(),
+    monthShort: MONTH_NAMES[day.date.getMonth()].slice(0, 3).toUpperCase(),
+    out: day.date.getMonth() !== month,
+    weekend: day.date.getDay() === 0 || day.date.getDay() === 6,
+    today: day.key === todayKey,
+    selected: day.key === selectedDay,
+    items: day.items
+      /* the hour grid is a working surface: it lays out real calendar blocks and
+         computes load from them. Task reminders are kanban nudges with no
+         duration — they live in the month board's day cell, and drawing them
+         here would both skew the hour range into the small hours and load
+         "booked" with time nobody is booked for. */
+      .filter((item) => item.kind === "event")
+      .filter((item) => !hiddenLayers.includes(layerKeyOf(item.color)))
+      .map((item) => {
+        weekRowIndex.set(item.id, { eventId: item.eventId, dayKey: item.dayKey });
+        const row: CalWeekItem = {
+          id: item.id,
+          title: item.title,
+          color: item.color,
+          category: item.category,
+          allDay: item.allDay,
+          time: item.time,
+          end: item.end,
+          startMin: item.startMin,
+          endMin: item.endMin,
+          tooltip: item.tooltip,
+        };
+        return row;
+      }),
+  }));
+
+  const weekFigures = weekStats(weekGridDays, weekGridDows);
+
+  /**
+   * The new copy the redesign adds. The rest of the page keeps its translated
+   * keys; these lines belong to the week workspace and are carried here the way
+   * the editor's own labels are.
+   */
+  const weekLabels = {
+    layers: "Layers",
+    load: "This week",
+    booked: "Booked",
+    freeBlocks: "Free blocks",
+    busiest: "Busiest day",
+    freeWindows: "Free windows",
+    emptyFree: "No window of 45m or more left this week",
+    emptyWeek: "Nothing scheduled this week",
+    allDay: t("cal.month.allDay"),
+    now: t("cal.day.now"),
+    findSlot: "Find a slot…",
+  };
+
+  const weekRangeTitle = `${weekGridDays[0].dateNumber} ${weekGridDays[0].monthShort} – ${
+    weekGridDays[6].dateNumber
+  } ${weekGridDays[6].monthShort} ${weekRawDays[6].date.getFullYear()}`;
+
+  const weekSubLine = `Week ${weekNumber(weekRawDays[0].date)} · ${weekFigures.count} ${
+    weekFigures.count === 1 ? "event" : "events"
+  } · ${spanLabel(weekFigures.bookedMin)} booked`;
+
+  const weekLoadRows = [
+    { label: weekLabels.booked, value: spanLabel(weekFigures.bookedMin) },
+    { label: weekLabels.freeBlocks, value: String(weekFigures.freeBlocks) },
+    { label: weekLabels.busiest, value: weekFigures.busiestDow || "—" },
+  ];
+
+  const weekMiniDays: CalMiniDay[] = cells.map((cell) => ({
+    key: cell.key,
+    dateNumber: cell.day,
+    out: cell.out,
+    today: cell.key === todayKey,
+    selected: cell.key === selectedDay,
+    hasItems:
+      (byDay.get(cell.key)?.length ?? 0) + (remindsByDay.get(cell.key)?.length ?? 0) > 0,
+  }));
+
+  const toggleLayer = (id: string) =>
+    setHiddenLayers((current) =>
+      current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
+    );
+
+  /** "Find a slot…" jumps to the first free window and opens a new event there. */
+  const findSlot = () => {
+    const first = weekFigures.freeWindows[0];
+    if (!first) {
+      openDraftForDay(selectedDay);
+      return;
+    }
+    const cut = first.key.lastIndexOf("-");
+    const dayKey = cut > 0 ? first.key.slice(0, cut) : selectedDay;
+    selectDay(dayKey);
+    openDraftForDay(dayKey);
+  };
 
   const railItems = itemsForDay(selectedDay);
   const railBooked = railItems.reduce(
@@ -2346,11 +2185,13 @@ export function CalendarPage() {
       <style>{PAGE_CSS}</style>
       {/* the month board + shared editor carry their own scoped sheet */}
       <style>{CAL_CSS}</style>
+      {/* the week workspace adds its own, on the same scoped tokens */}
+      <style>{WEEK_CSS}</style>
 
       <header className="fc-head">
         <div className="fc-head-main">
           <div className="fc-titleblock">
-            <span className="fc-caps">Mission calendar</span>
+            <span className="fc-caps">Calendar</span>
             <h1 className="fc-title">{monthLabel}</h1>
           </div>
           <div className="fc-stepper">
@@ -2482,6 +2323,52 @@ export function CalendarPage() {
             }}
           />
         </div>
+      ) : view === "week" ? (
+        /* week grid — its own three-column workspace, so it owns the body */
+        <div className="fc-body cv-wrap">
+          <CalWeekGrid
+            rangeTitle={weekRangeTitle}
+            subLine={weekSubLine}
+            dows={weekGridDows}
+            days={weekGridDays}
+            miniMonthLabel={`${MONTH_NAMES[month]} ${year}`}
+            miniWeekdays={["M", "T", "W", "T", "F", "S", "S"]}
+            miniDays={weekMiniDays}
+            layersLabel={weekLabels.layers}
+            filters={weekFilters}
+            onToggleFilter={toggleLayer}
+            onMiniPrev={() => shiftMonth(-1)}
+            onMiniNext={() => shiftMonth(1)}
+            onMiniPick={selectDay}
+            loadLabel={weekLabels.load}
+            loadRows={weekLoadRows}
+            loadPct={weekFigures.loadPct}
+            loadHint={`${weekFigures.loadPct}% of working hours`}
+            freeWindowsLabel={weekLabels.freeWindows}
+            freeWindows={weekFigures.freeWindows}
+            emptyFreeLabel={weekLabels.emptyFree}
+            emptyWeekLabel={weekLabels.emptyWeek}
+            allDayLabel={weekLabels.allDay}
+            nowLabel={weekLabels.now}
+            findSlotLabel={weekLabels.findSlot}
+            onPrevWeek={() => shiftWeek(-1)}
+            onNextWeek={() => shiftWeek(1)}
+            onFindSlot={findSlot}
+            onSelectDay={selectDay}
+            onOpenItem={(item) => {
+              const row = weekRowIndex.get(item.id);
+              const eventId = row?.eventId;
+              /* a task reminder has no event row — select its day instead */
+              if (eventId === undefined) {
+                if (row) selectDay(row.dayKey);
+                return;
+              }
+              const event = events.find((ev) => ev.id === eventId);
+              if (event) openEventFromCell(event, row?.dayKey ?? selectedDay);
+              else if (row) selectDay(row.dayKey);
+            }}
+          />
+        </div>
       ) : (
         <div className="fc-body">
           <div className="fc-layout">
@@ -2547,41 +2434,6 @@ export function CalendarPage() {
                       );
                     })
                   )
-                ) : view === "week" ? (
-                  <div className="fc-week">
-                    <div className="fc-week-head" aria-hidden="true">
-                      <span className="fc-gh" />
-                      {weekDays.map((d) => (
-                        <span key={`gh-${d.key}`} className="fc-gh">
-                          {WEEKDAYS[d.date.getDay()]}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="fc-week-body">
-                      <div className="fc-axis" aria-hidden="true">
-                        {TICK_HOURS.map((t) => (
-                          <span key={t}>{t}</span>
-                        ))}
-                      </div>
-                      <div className="fc-week-cols">
-                        {weekDays.map((d) => (
-                          <DayCell
-                            key={d.key}
-                            dayKey={d.key}
-                            dayNumber={d.date.getDate()}
-                            out={d.date.getMonth() !== month}
-                            today={d.key === todayKey}
-                            selected={d.key === selectedDay}
-                            occurrences={weekOccurrences.get(d.key) ?? []}
-                            reminds={remindsByDay.get(d.key) ?? []}
-                            selfName={selfName}
-                            onSelect={selectDay}
-                            onOpenEvent={openEventFromCell}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  </div>
                 ) : null}
               </div>
             </section>
@@ -2751,7 +2603,10 @@ export function CalendarPage() {
       {draft && (
         <CalEditor
           open
-          presentation="dialog"
+          /* one editor, two presentations: the week workspace slides it in from
+             the right, the month grid keeps the centred dial. Phones collapse
+             both to the same full-screen sheet in the shared stylesheet. */
+          presentation={view === "week" ? "drawer" : "dialog"}
           mode={draftCtx?.event ? "edit" : "create"}
           draft={draft}
           palette={palette}
