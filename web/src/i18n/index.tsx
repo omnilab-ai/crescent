@@ -258,6 +258,28 @@ export interface CockpitMessages {
   statCrew: string;
   statCards: string;
   statMsgs: string;
+  /** Rebuilt strip: memo board, active agents, reminders today, new tasks. */
+  statMemoBoard: string;
+  statMemoHint: string;
+  statActiveAgents: string;
+  statActiveHint: string;
+  statReminders: string;
+  statRemindersEmpty: string;
+  statNewTasks: string;
+  statNewTasksHint: string;
+  remindersTitle: string;
+  remindersCardSource: string;
+  remindersEventSource: string;
+  remindersEmpty: string;
+  memoBoardTitle: string;
+  memoSelect: string;
+  memoExitSelect: string;
+  memoSelected: string;
+  memoDelete: string;
+  memoPinHint: string;
+  memoPinHintMobile: string;
+  memoBoardEmpty: string;
+  memoBoardEmptyMobile: string;
   /** Flight plan. */
   flightPlan: string;
   blocksBooked: string;
@@ -289,6 +311,7 @@ export interface CockpitMessages {
     inbox: string;
     backlog: string;
     doing: string;
+    in_progress: string;
     review: string;
     done: string;
   };
@@ -473,6 +496,28 @@ export const EN: Messages = {
     statCrew: "Crew online",
     statCards: "cards",
     statMsgs: "msgs",
+    /* Command Deck stat strip (rebuilt): memo board + agents + reminders + week */
+    statMemoBoard: "Memo board",
+    statMemoHint: "Tap to open board",
+    statActiveAgents: "Active agents",
+    statActiveHint: "active {{window}}",
+    statReminders: "Reminders today",
+    statRemindersEmpty: "No reminders today.",
+    statNewTasks: "New tasks this week",
+    statNewTasksHint: "{{count}} this week",
+    remindersTitle: "Reminders today",
+    remindersCardSource: "Card",
+    remindersEventSource: "Event",
+    remindersEmpty: "No reminders today.",
+    memoBoardTitle: "Memo board",
+    memoSelect: "Select",
+    memoExitSelect: "Exit select",
+    memoSelected: "{{count}} selected",
+    memoDelete: "Delete",
+    memoPinHint: "Drag to place · click to edit · first line is the title",
+    memoPinHintMobile: "Tap + to add · × deletes a memo",
+    memoBoardEmpty: "Click anywhere to pin a note there.",
+    memoBoardEmptyMobile: "Tap + above to add your first memo.",
     flightPlan: "Today’s flight plan",
     blocksBooked: "{{count}} blocks · {{hours}}h {{minutes}}m booked",
     openCalendar: "Open calendar",
@@ -499,6 +544,7 @@ export const EN: Messages = {
       inbox: "Inbox",
       backlog: "Backlog",
       doing: "In progress",
+      in_progress: "In progress",
       review: "In review",
       done: "Done",
     },

@@ -215,6 +215,15 @@ export type CockpitTelemetryAgent = {
   buckets: number[];
 };
 
+/** One "reminder today" — an open card carrying a remind_at inside the day.
+ *  The client merges the calendar's reminder-kind events into the same list. */
+export type CockpitReminder = {
+  id: string;
+  title: string;
+  description?: string | null;
+  remind_at: string | null;
+};
+
 export type CockpitData = {
   now: string;
   /** The owner's IANA zone — the day the stat strip counts and the zone the
@@ -243,6 +252,14 @@ export type CockpitData = {
   telemetry?: {
     window_hours: number;
     agents: CockpitTelemetryAgent[];
+  };
+  /** Open cards carrying a remind_at in the owner's day (the client merges the
+   *  calendar's reminder-kind events on top to make the full "today" list). */
+  reminders?: CockpitReminder[];
+  /** "New tasks this week": a rolling 7-day count and its per-day series. */
+  new_tasks?: {
+    week: number;
+    series: { date: string; n: number }[];
   };
 };
 
