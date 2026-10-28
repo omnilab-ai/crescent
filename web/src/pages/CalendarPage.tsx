@@ -8,7 +8,6 @@ import {
 import { api } from "../api/client";
 import { EventColorLabels, EventColorPalette, type PaletteEntry } from "../components/EventColorPalette";
 import { useSearchParams } from "react-router-dom";
-import { useAuth } from "../hooks/useAuth";
 import { useI18n } from "../i18n";
 import {
   CAL_CSS,
@@ -30,7 +29,15 @@ import {
   type CalWeekDay,
   type CalWeekFilter,
   type CalWeekItem,
+  type CalWeekUpNext,
 } from "./calendar/week";
+import {
+  AGENDA_CSS,
+  CalAgenda,
+  type CalAgendaDay,
+  type CalAgendaGroup,
+  type CalAgendaRow,
+} from "./calendar/agenda";
 import {
   dateKey,
   expandEventsByDay,
@@ -48,7 +55,6 @@ import {
   instantInZone,
   safeZone,
   supportedZones,
-  timeLabel,
   timePart,
   timePartInZone,
   zoneOffsetLabel,
@@ -117,18 +123,18 @@ interface DraftContext {
 
 type CalView = "month" | "week" | "list";
 
+/** The switcher prints the catalogue's own labels: Month · Week · Agenda. */
+const VIEW_LABELS: Record<CalView, string> = {
+  month: "cal.view.month",
+  week: "cal.view.week",
+  /* the mode key stays "list" (it is in the URL); what it is called is Agenda */
+  list: "cal.view.agenda",
+};
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
-];
-const REPEAT_RULES: { value: RepeatRule; label: string }[] = [
-  { value: "none", label: "Does not repeat" },
-  { value: "daily", label: "Daily" },
-  { value: "weekly", label: "Weekly" },
-  { value: "monthly", label: "Monthly (same date)" },
-  { value: "monthly-weekday", label: "Monthly (same weekday)" },
-  { value: "yearly", label: "Yearly" },
 ];
 /* Frost Console palette for the colour picker lives in
    components/EventColorPalette.tsx (EVENT_SWATCHES). */
@@ -293,12 +299,6 @@ function weekNumber(d: Date): number {
   const fDayNum = (firstThursday.getUTCDay() + 6) % 7;
   firstThursday.setUTCDate(firstThursday.getUTCDate() - fDayNum + 3);
   return 1 + Math.round((t.getTime() - firstThursday.getTime()) / (7 * 86_400_000));
-}
-
-function dayOfYear(d: Date): number {
-  const start = new Date(d.getFullYear(), 0, 1);
-  const here = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  return Math.round((here.getTime() - start.getTime()) / 86_400_000) + 1;
 }
 
 /* self-contained layout CSS — index.css and shell.css are not touched */
@@ -1102,12 +1102,6 @@ function draftForDay(day: string): EventDraft {
   };
 }
 
-function dayHeading(key: string): string {
-  if (key === dateKey(new Date())) return "Today";
-  const d = parseDateKey(key);
-  return d ? d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" }) : key;
-}
-
 /* ------------------------------------------------------------------
    Task reminders (kanban cards with remind_at) merged read-only into the
    calendar: a cyan dot + mono title + a tiny TASK chip. These are NOT
@@ -1126,17 +1120,6 @@ type TaskRemind = {
   assigneeNames?: Record<string, string>;
   column?: string;
 };
-
-/**
- * Primary assignee of a task reminder: the multi-assignee list wins, the
- * legacy single `assignedTo` stays as the fallback.
- */
-function remindAssignee(remind: TaskRemind, selfName: string): string {
-  const id = remind.assignees?.find((value) => Boolean(value)) ?? remind.assignedTo ?? "";
-  if (!id) return "";
-  if (id === "user") return selfName;
-  return remind.assigneeNames?.[id] ?? id;
-}
 
 /* ------------------------------------------------------------------ */
 /* event dial — centre pop-up                                          */
@@ -1190,12 +1173,7 @@ function newPaletteId(): string {
 /* ------------------------------------------------------------------ */
 
 export function CalendarPage() {
-  const { user } = useAuth();
   const { t } = useI18n();
-  /* What the "user" assignee id reads as: the signed-in person's own name, or
-     "Me" while the profile has no name yet. Display only — every comparison
-     keeps comparing the raw id "user". */
-  const selfName = user?.displayName?.trim() || "Me";
   /* ---------- deep links: /calendar?date=YYYY-MM-DD&event=<uuid> ---------- */
   const [searchParams, setSearchParams] = useSearchParams();
   /* Read once, for the very first render: the events fetch is keyed on the
@@ -1511,98 +1489,15 @@ export function CalendarPage() {
     return map;
   }, [events, weekDays]);
 
-  const agendaGroups = useMemo(
-    () =>
-      [...byDay.entries()]
-        .filter(([, list]) => list.length > 0)
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-    [byDay],
-  );
-
-  const monthEventCount = useMemo(() => {
-    let n = 0;
-    byDay.forEach((list) => {
-      n += list.length;
-    });
-    return n;
-  }, [byDay]);
-
-  const weekEventCount = useMemo(() => {
-    let n = 0;
-    weekOccurrences.forEach((list) => {
-      n += list.length;
-    });
-    return n;
-  }, [weekOccurrences]);
-
-  /**
-   * The day panel follows the selected day even when that day sits in the
-   * neighbouring month (a quiet cell in the month grid / week strip).
-   */
-  const selectedOccurrences = useMemo(() => {
-    if (!selectedDay) return [];
-    const d = parseDateKey(selectedDay);
-    if (!d) return [];
-    if (d.getFullYear() === year && d.getMonth() === month) {
-      return byDay.get(selectedDay) ?? [];
-    }
-    if (view === "week") return weekOccurrences.get(selectedDay) ?? [];
-    return expandEventsByDay(events, d.getFullYear(), d.getMonth()).get(selectedDay) ?? [];
-  }, [selectedDay, view, byDay, weekOccurrences, events, year, month]);
-
-  /** Task reminders of the selected day — kanban cards, not calendar events. */
-  const selectedReminds = useMemo(
-    () => remindsByDay.get(selectedDay) ?? [],
-    [remindsByDay, selectedDay],
-  );
-
-  const selectedDate = useMemo(() => parseDateKey(selectedDay), [selectedDay]);
-
-  const allDayOccurrences = useMemo(
-    () =>
-      selectedOccurrences
-        .filter((occ) => Boolean((occ.event as CalendarEvent).allDay))
-        .sort((a, b) => String(a.event.title).localeCompare(String(b.event.title))),
-    [selectedOccurrences],
-  );
-
-  const timedOccurrences = useMemo(
-    () =>
-      selectedOccurrences
-        .filter((occ) => !(occ.event as CalendarEvent).allDay)
-        .sort((a, b) => (a.event.startsAt < b.event.startsAt ? -1 : 1)),
-    [selectedOccurrences],
-  );
-
-  /**
-   * The day panel timeline: timed events and task reminders share one
-   * chronological list so a 10:00 task never lands under a 15:30 meeting.
-   */
-  const timedEntries = useMemo(() => {
-    type Entry =
-      | { kind: "event"; at: number; occ: ExpandedOccurrence }
-      | { kind: "task"; at: number; remind: TaskRemind };
-    const items: Entry[] = [
-      ...timedOccurrences.map((occ) => ({
-        kind: "event" as const,
-        at: new Date((occ.event as CalendarEvent).startsAt).getTime(),
-        occ,
-      })),
-      ...selectedReminds.map((remind) => ({
-        kind: "task" as const,
-        at: new Date(remind.remindAt).getTime(),
-        remind,
-      })),
-    ];
-    return items.sort((a, b) => a.at - b.at);
-  }, [timedOccurrences, selectedReminds]);
-
   const readout = useMemo(() => {
     if (view === "week" && weekDays.length === 7) {
       return `${weekDays[0].key} → ${weekDays[6].key}`;
     }
     return `${year}-${String(month + 1).padStart(2, "0")}`;
   }, [view, weekDays, year, month]);
+
+  /** The selected day as a Date — the month rail prints its weekday and week number. */
+  const selectedDate = useMemo(() => parseDateKey(selectedDay), [selectedDay]);
 
   /* ---------- navigation ---------- */
 
@@ -1637,6 +1532,18 @@ export function CalendarPage() {
     }
   };
 
+  /**
+   * The agenda pages by its own window (a fortnight), so its arrows move the
+   * anchor day by that much instead of turning a page of the month grid.
+   */
+  const shiftRange = (deltaDays: number) => {
+    const base = parseDateKey(selectedDay) ?? new Date();
+    const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays);
+    setSelectedDay(dateKey(next));
+    setViewDate(firstOfMonth(next));
+    setDayParam(dateKey(next));
+  };
+
   const goToday = () => {
     const now = new Date();
     setViewDate(firstOfMonth(now));
@@ -1657,6 +1564,14 @@ export function CalendarPage() {
     setFormError(null);
     setDraftCtx({ event, day });
     setDraft(draftFromEvent(event));
+  };
+
+  /** The agenda rail's "+ Reminder": the same dial, already on the reminder type. */
+  const openDraftForReminder = (day: string) => {
+    setFormError(null);
+    setLinkNotice(null);
+    setDraftCtx({ event: null, day });
+    setDraft({ ...draftForDay(day), kind: "reminder" });
   };
 
   /** A chip or an agenda row: show that day, then open the editor. */
@@ -1956,6 +1871,8 @@ export function CalendarPage() {
     busiest: "Busiest day",
     freeWindows: "Free windows",
     emptyFree: "No window of 45m or more left this week",
+    upNext: "Up next",
+    emptyUpNext: "Nothing else scheduled",
     emptyWeek: "Nothing scheduled this week",
     allDay: t("cal.month.allDay"),
     now: t("cal.day.now"),
@@ -1985,6 +1902,115 @@ export function CalendarPage() {
     hasItems:
       (byDay.get(cell.key)?.length ?? 0) + (remindsByDay.get(cell.key)?.length ?? 0) > 0,
   }));
+
+  /* ---------- agenda model (04-calendar-agenda) ---------- */
+
+  /**
+   * The agenda is a fortnight: the strip starts on the Monday of the selected
+   * day's week (the same Monday the week grid and the month board start on) and
+   * runs 14 days, so a click inside the strip never reflows the strip under the
+   * pointer. The body then prints the selected day onward.
+   */
+  const AGENDA_SPAN = 14;
+  const agendaWindowStart = (() => {
+    const base = parseDateKey(selectedDay) ?? new Date();
+    return new Date(
+      base.getFullYear(),
+      base.getMonth(),
+      base.getDate() - ((base.getDay() + 6) % 7),
+    );
+  })();
+
+  /** Occurrences for the whole fortnight — it may reach into two months. */
+  const agendaOccurrences = (() => {
+    const map = new Map<string, ExpandedOccurrence[]>();
+    const days = Array.from({ length: AGENDA_SPAN }, (_, i) => new Date(
+      agendaWindowStart.getFullYear(),
+      agendaWindowStart.getMonth(),
+      agendaWindowStart.getDate() + i,
+    ));
+    const months = new Set(days.map((d) => `${d.getFullYear()}-${d.getMonth()}`));
+    for (const tag of months) {
+      const [y, m] = tag.split("-").map(Number);
+      expandEventsByDay(events, y, m).forEach((list, key) => {
+        map.set(key, [...(map.get(key) ?? []), ...list]);
+      });
+    }
+    return map;
+  })();
+
+  const agendaDays: CalAgendaDay[] = Array.from({ length: AGENDA_SPAN }, (_, i) => {
+    const date = new Date(
+      agendaWindowStart.getFullYear(),
+      agendaWindowStart.getMonth(),
+      agendaWindowStart.getDate() + i,
+    );
+    const key = dateKey(date);
+    const items = itemsForDay(key, agendaOccurrences.get(key) ?? []);
+    return {
+      key,
+      dateNumber: date.getDate(),
+      dow: WEEKDAYS[date.getDay()].slice(0, 3).toUpperCase(),
+      monthShort: MONTH_NAMES[date.getMonth()].slice(0, 3).toUpperCase(),
+      today: key === todayKey,
+      selected: key === selectedDay,
+      dots: items.slice(0, 3).map((item) => item.color),
+      count: items.length,
+    };
+  });
+
+  /** "WED 28 OCT · 2 events" — one group per day that has something on it. */
+  const agendaGroups: CalAgendaGroup[] = agendaDays
+    .filter((day) => day.key >= selectedDay && day.count > 0)
+    .map((day) => {
+      const items = itemsForDay(day.key, agendaOccurrences.get(day.key) ?? []);
+      const rows: CalAgendaRow[] = items.map((item) => {
+        const reminder = item.kind === "task";
+        const spanMin =
+          !item.allDay && item.startMin !== null && item.endMin !== null
+            ? Math.max(0, item.endMin - item.startMin)
+            : 0;
+        const range = item.allDay
+          ? ""
+          : [item.end ? `${item.time} – ${item.end}` : item.time, spanMin ? spanLabel(spanMin) : ""]
+              .filter(Boolean)
+              .join(" · ");
+        return {
+          id: item.id,
+          time: item.allDay ? "ALL" : item.time,
+          title: item.title,
+          color: item.color,
+          meta: item.allDay
+            ? t("cal.month.allDay")
+            : range || (reminder ? t("cal.day.taskReminder") : ""),
+          category: item.category,
+          reminder,
+          item,
+        };
+      });
+      return {
+        key: day.key,
+        weekday: day.dow,
+        dateLabel: `${day.dateNumber} ${day.monthShort}`,
+        today: day.today,
+        countLabel: `${day.count} ${day.count === 1 ? "event" : "events"}`,
+        rows,
+      };
+    });
+
+  const agendaReadout = `${agendaDays[0].key} → ${agendaDays[AGENDA_SPAN - 1].key}`;
+
+  const agendaLabels = {
+    quickAdd: "Quick add",
+    newEvent: "New event",
+    newReminder: "Reminder",
+    importCard: "Import from board card",
+    importHint: "Board-card import isn’t wired up yet — use a task reminder instead.",
+    emptyTitle: t("cal.month.emptyDay"),
+    emptyBody: "No events in these 14 days.",
+    prev: "Previous 14 days",
+    next: "Next 14 days",
+  };
 
   const toggleLayer = (id: string) =>
     setHiddenLayers((current) =>
@@ -2046,7 +2072,11 @@ export function CalendarPage() {
     monthTotal === 1 ? t("cal.month.eventsThisMonthOne") : t("cal.month.eventsThisMonth", { count: monthTotal })
   } · ${t("cal.month.booked", { label: spanLabel(monthBooked) })}`;
 
-  const comingUp = useMemo(() => {
+  /**
+   * The next three events after now, read once and printed twice: "Coming up"
+   * in the month rail and "Up next" in the week rail.
+   */
+  const nextEvents = useMemo(() => {
     const now = Date.now();
     return events
       .filter((ev) => {
@@ -2061,12 +2091,30 @@ export function CalendarPage() {
           id: String(ev.id),
           title: ev.title,
           color: railColor(ev),
-          when: `${WEEKDAYS[date.getDay()]} ${
-            ev.allDay ? t("cal.month.allDay") : timePart(ev.startsAt)
-          }`,
+          dow: WEEKDAYS[date.getDay()],
+          time: ev.allDay ? t("cal.month.allDay") : timePart(ev.startsAt),
         };
       });
   }, [events, t]);
+
+  const comingUp = useMemo(
+    () =>
+      nextEvents.map((row) => ({
+        id: row.id,
+        title: row.title,
+        color: row.color,
+        when: `${row.dow} ${row.time}`,
+      })),
+    [nextEvents],
+  );
+
+  const weekUpNext: CalWeekUpNext[] = nextEvents.map((row) => ({
+    id: row.id,
+    title: row.title,
+    color: row.color,
+    dow: row.dow.slice(0, 3).toUpperCase(),
+    time: row.time,
+  }));
 
   const editorLabels: CalEditorLabels = {
     newTitle: t("cal.editor.newTitle"),
@@ -2164,21 +2212,7 @@ export function CalendarPage() {
       : "";
 
 
-  const panelTitle =
-    view === "week" ? "Week grid" : view === "list" ? "Month agenda" : "Month grid";
-  const panelHint =
-    view === "week"
-      ? `${readout} · ${weekEventCount} EVENTS`
-      : `${readout} · ${days} DAYS · ${monthEventCount} EVENTS`;
-
   const monthLabel = `${MONTH_NAMES[month]} ${year}`;
-  const dayEntryCount = selectedOccurrences.length + selectedReminds.length;
-  const dateLine = selectedDate
-    ? `${WEEKDAYS[selectedDate.getDay()].toUpperCase()} · ${MONTH_NAMES[selectedDate.getMonth()].slice(0, 3).toUpperCase()} ${selectedDate.getDate()} ${selectedDate.getFullYear()}`
-    : selectedDay;
-  const subLine = selectedDate
-    ? `Week ${weekNumber(selectedDate)} · Day ${dayOfYear(selectedDate)} · ${selectedOccurrences.length} ${selectedOccurrences.length === 1 ? "event" : "events"}${selectedReminds.length ? ` · ${selectedReminds.length} task${selectedReminds.length === 1 ? "" : "s"}` : ""}`
-    : "—";
 
   return (
     <div className="fc-page">
@@ -2187,6 +2221,8 @@ export function CalendarPage() {
       <style>{CAL_CSS}</style>
       {/* the week workspace adds its own, on the same scoped tokens */}
       <style>{WEEK_CSS}</style>
+      {/* the agenda reuses those tokens with its own .ca- block */}
+      <style>{AGENDA_CSS}</style>
 
       <header className="fc-head">
         <div className="fc-head-main">
@@ -2198,21 +2234,29 @@ export function CalendarPage() {
             <button
               type="button"
               className="fc-step-btn"
-              onClick={() => (view === "week" ? shiftWeek(-1) : shiftMonth(-1))}
-              aria-label={view === "week" ? "Previous week" : "Previous month"}
+              onClick={() =>
+                view === "week" ? shiftWeek(-1) : view === "list" ? shiftRange(-14) : shiftMonth(-1)
+              }
+              aria-label={
+                view === "week" ? "Previous week" : view === "list" ? "Previous 14 days" : "Previous month"
+              }
             >
               <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden="true" focusable="false">
                 <path d="M6.5 1L1.5 6l5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
               </svg>
             </button>
             <span className="fc-readout" aria-live="polite">
-              {readout}
+              {view === "list" ? agendaReadout : readout}
             </span>
             <button
               type="button"
               className="fc-step-btn"
-              onClick={() => (view === "week" ? shiftWeek(1) : shiftMonth(1))}
-              aria-label={view === "week" ? "Next week" : "Next month"}
+              onClick={() =>
+                view === "week" ? shiftWeek(1) : view === "list" ? shiftRange(14) : shiftMonth(1)
+              }
+              aria-label={
+                view === "week" ? "Next week" : view === "list" ? "Next 14 days" : "Next month"
+              }
             >
               <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden="true" focusable="false">
                 <path d="M1.5 1l5 5-5 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
@@ -2244,7 +2288,7 @@ export function CalendarPage() {
                   }
                 }}
               >
-                {option}
+                {t(VIEW_LABELS[option])}
               </button>
             ))}
           </div>
@@ -2347,6 +2391,15 @@ export function CalendarPage() {
             freeWindowsLabel={weekLabels.freeWindows}
             freeWindows={weekFigures.freeWindows}
             emptyFreeLabel={weekLabels.emptyFree}
+            upNextLabel={weekLabels.upNext}
+            upNext={weekUpNext}
+            emptyUpNextLabel={weekLabels.emptyUpNext}
+            onOpenUpNext={(id) => {
+              const event = events.find((ev) => String(ev.id) === id);
+              if (!event) return;
+              /* the rail row can sit in another week — open it on its own day */
+              openEventFromCell(event, isoToDateKey(event.startsAt) ?? selectedDay);
+            }}
             emptyWeekLabel={weekLabels.emptyWeek}
             allDayLabel={weekLabels.allDay}
             nowLabel={weekLabels.now}
@@ -2370,233 +2423,28 @@ export function CalendarPage() {
           />
         </div>
       ) : (
-        <div className="fc-body">
-          <div className="fc-layout">
-            <section className="fc-panel" aria-label={panelTitle}>
-              <div className="fc-panel-head">
-                <span className="fc-panel-title">{panelTitle}</span>
-                <span className="fc-panel-hint">{panelHint}</span>
-              </div>
-              <div className="fc-panel-bd">
-                {view === "list" ? (
-                  agendaGroups.length === 0 ? (
-                    <p className="muted">No events this month.</p>
-                  ) : (
-                    agendaGroups.map(([key, occs]) => {
-                      const d = parseDateKey(key);
-                      return (
-                        <div key={key}>
-                          <button
-                            type="button"
-                            className="fc-agenda-day"
-                            onClick={() => selectDay(key)}
-                          >
-                            <span>
-                              {d
-                                ? d.toLocaleDateString(undefined, {
-                                    weekday: "long",
-                                    day: "numeric",
-                                    month: "long",
-                                  })
-                                : key}
-                            </span>
-                            {key === todayKey && (
-                              <span className="today-flag">· today</span>
-                            )}
-                          </button>
-                          {occs.map((occ, idx) => {
-                            const ev = occ.event as CalendarEvent;
-                            return (
-                              <button
-                                key={`${ev.id}-${key}-${idx}`}
-                                type="button"
-                                className="fc-agenda-row"
-                                onClick={() => openEventFromCell(ev, key)}
-                              >
-                                <span
-                                  className="fc-agenda-bar"
-                                  style={{ background: railColor(ev) }}
-                                  aria-hidden="true"
-                                />
-                                <span className="fc-agenda-title">{ev.title}</span>
-                                <span
-                                  className={`fc-kind-badge${ev.kind === "reminder" ? " is-reminder" : ""}`}
-                                >
-                                  {ev.kind === "reminder" ? "Reminder" : "Event"}
-                                </span>
-                                <span className="fc-agenda-time">
-                                  {ev.allDay ? "All day" : timeLabel(ev.startsAt)}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      );
-                    })
-                  )
-                ) : null}
-              </div>
-            </section>
-
-            <aside className="fc-panel fc-daypanel" aria-label={`Day agenda for ${selectedDay}`}>
-              <div className="fc-dp-head">
-                <span className="fc-caps">Day agenda</span>
-                <span className="fc-dp-head-meta">
-                  {selectedDay === todayKey ? "Today" : "Selected"}
-                </span>
-              </div>
-
-              <div className="fc-dp-dial">
-                <span className="fc-dp-num">
-                  {selectedDate ? String(selectedDate.getDate()).padStart(2, "0") : "--"}
-                </span>
-                <div className="fc-dp-side">
-                  <div className="fc-dp-date">{dateLine}</div>
-                  <div className="fc-dp-sub">{subLine}</div>
-                </div>
-              </div>
-
-              <div className="fc-dp-strip" role="group" aria-label="Days of the selected week">
-                {weekDays.map((d) => {
-                  const on = d.key === selectedDay;
-                  return (
-                    <button
-                      key={`ds-${d.key}`}
-                      type="button"
-                      className={`fc-ds${on ? " on" : ""}${d.date.getMonth() !== month ? " pas" : ""}`}
-                      aria-pressed={on}
-                      aria-label={`Show ${dayHeading(d.key)}`}
-                      onClick={() => selectDay(d.key)}
-                    >
-                      <span className="fc-ds-n">{d.date.getDate()}</span>
-                      <span className="fc-ds-w">{WEEKDAYS[d.date.getDay()]}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="fc-dp-list">
-                {allDayOccurrences.map((occ, idx) => {
-                  const ev = occ.event as CalendarEvent;
-                  const sub =
-                    ev.repeat && ev.repeat !== "none"
-                      ? (REPEAT_RULES.find((r) => r.value === ev.repeat)?.label ?? ev.repeat)
-                      : ev.notes
-                        ? ev.notes
-                        : "All day";
-                  return (
-                    <div className="fc-dp-row" key={`allday-${ev.id}-${occ.dateKey}-${idx}`}>
-                      <span className="fc-dp-gutter is-allday">All-day</span>
-                      <button
-                        type="button"
-                        className="fc-dp-ev is-allday"
-                        onClick={() => openEventFromCell(ev, occ.dateKey)}
-                        aria-label={`Edit ${ev.title}`}
-                      >
-                        <span className="fc-dp-bar" style={{ background: railColor(ev) }} aria-hidden="true" />
-                        <span className="fc-dp-body">
-                          <span className="fc-dp-name">{ev.title}</span>
-                          <span className="fc-dp-evsub">{sub}</span>
-                        </span>
-                      </button>
-                    </div>
-                  );
-                })}
-
-                {timedEntries.map((entry, idx) => {
-                  if (entry.kind === "task") {
-                    const remind = entry.remind;
-                    const assignee = remindAssignee(remind, selfName);
-                    return (
-                      <div className="fc-dp-row" key={`remind-${remind.id}`}>
-                        <span className="fc-dp-gutter">{timeLabel(remind.remindAt)}</span>
-                        <div
-                          className="fc-dp-ev is-task"
-                          title={`Task reminder · ${remind.title}${
-                            assignee ? ` · ${assignee}` : ""
-                          }`}
-                        >
-                          <span className="fc-dp-bar" style={{ background: "#0ea5e9" }} aria-hidden="true" />
-                          <span className="fc-dp-body">
-                            <span className="fc-dp-name">{remind.title}</span>
-                            <span className="fc-dp-evsub">
-                              Mission Board{remind.column ? ` · ${remind.column}` : ""}
-                              {assignee ? ` · ${assignee}` : ""} · read-only
-                            </span>
-                          </span>
-                          <span className="fc-dp-chip is-task">TASK</span>
-                        </div>
-                      </div>
-                    );
-                  }
-                  const occ = entry.occ;
-                  const ev = occ.event as CalendarEvent;
-                  const timeRange = ev.endsAt
-                    ? `${timeLabel(ev.startsAt)} – ${timeLabel(ev.endsAt)}`
-                    : timeLabel(ev.startsAt);
-                  const meta = [
-                    timeRange,
-                    ev.repeat && ev.repeat !== "none"
-                      ? REPEAT_RULES.find((r) => r.value === ev.repeat)?.label ?? ev.repeat
-                      : "",
-                    ev.notes ?? "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return (
-                    <div className="fc-dp-row" key={`${ev.id}-${occ.dateKey}-${idx}`}>
-                      <span className="fc-dp-gutter">{timeLabel(ev.startsAt)}</span>
-                      <button
-                        type="button"
-                        className="fc-dp-ev"
-                        onClick={() => openEventFromCell(ev, occ.dateKey)}
-                        aria-label={`Edit ${ev.title}`}
-                      >
-                        <span className="fc-dp-bar" style={{ background: railColor(ev) }} aria-hidden="true" />
-                        <span className="fc-dp-body">
-                          <span className="fc-dp-name">{ev.title}</span>
-                          <span className="fc-dp-evsub">{meta}</span>
-                        </span>
-                        <span className={`fc-dp-chip${ev.kind === "reminder" ? " is-rem" : ""}`}>
-                          {ev.kind === "reminder" ? "REM" : "EVENT"}
-                        </span>
-                      </button>
-                    </div>
-                  );
-                })}
-
-                {dayEntryCount === 0 && (
-                  <div className="fc-dp-row">
-                    <span className="fc-dp-gutter is-quiet">—</span>
-                    <div className="fc-dp-empty">
-                      <span>Open block — nothing scheduled</span>
-                      <span className="fc-arrow" aria-hidden="true">
-                        <svg width="20" height="10" viewBox="0 0 20 10" focusable="false">
-                          <path d="M1 5h16M13 1l4 4-4 4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-                        </svg>
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="fc-dp-foot">
-                <span className="fc-dp-foot-meta">
-                  {dayEntryCount} {dayEntryCount === 1 ? "entry" : "entries"}
-                </span>
-                <button
-                  type="button"
-                  className="fc-btn-add"
-                  onClick={() => openDraftForDay(selectedDay)}
-                >
-                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
-                    <path d="M5 1v8M1 5h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" />
-                  </svg>
-                  New event
-                </button>
-              </div>
-            </aside>
-          </div>
+        /* agenda — a fortnight of days, grouped, with its own quick-add rail */
+        <div className="fc-body cv-wrap">
+          <CalAgenda
+            days={agendaDays}
+            groups={agendaGroups}
+            labels={agendaLabels}
+            onPickDay={selectDay}
+            onPrev={() => shiftRange(-AGENDA_SPAN)}
+            onNext={() => shiftRange(AGENDA_SPAN)}
+            onNewEvent={() => openDraftForDay(selectedDay)}
+            onNewReminder={() => openDraftForReminder(selectedDay)}
+            onOpenItem={(item) => {
+              /* a task reminder has no event row — select its day instead */
+              if (item.eventId === undefined) {
+                selectDay(item.dayKey);
+                return;
+              }
+              const event = events.find((ev) => ev.id === item.eventId);
+              if (event) openEventFromCell(event, item.dayKey);
+              else selectDay(item.dayKey);
+            }}
+          />
         </div>
       )}
 

@@ -71,6 +71,17 @@ export interface CalWeekFreeWindow {
   span: string;
 }
 
+/** One row of the rail's "Up next": the next events after now. */
+export interface CalWeekUpNext {
+  id: string;
+  title: string;
+  color: string;
+  /** "WED" — the weekday the row lands on */
+  dow: string;
+  /** "09:00", or the all-day word */
+  time: string;
+}
+
 export interface CalWeekStats {
   count: number;
   bookedMin: number;
@@ -101,6 +112,11 @@ export interface CalWeekGridProps {
   freeWindowsLabel: string;
   freeWindows: CalWeekFreeWindow[];
   emptyFreeLabel: string;
+  /** "Up next" — the next three events after now, under the free windows */
+  upNextLabel: string;
+  upNext: CalWeekUpNext[];
+  emptyUpNextLabel: string;
+  onOpenUpNext: (id: string) => void;
   emptyWeekLabel: string;
   allDayLabel: string;
   nowLabel: string;
@@ -359,6 +375,13 @@ export const WEEK_CSS = `
 
 /* ---- centre: week grid ---- */
 .cw-main{min-width:0}
+/* A day column must not fall below 96px: the real shell leaves ~81px at 1440
+   and every title came out as two characters. Past 46 + 7×96 = 718px the grid
+   scrolls inside its own panel instead — the page never scrolls sideways. */
+.cw-scroll{flex:1;min-height:0;display:flex;overflow-x:auto;overflow-y:hidden}
+.cw-scroll::-webkit-scrollbar{height:6px}
+.cw-scroll::-webkit-scrollbar-thumb{background:rgba(15,23,42,.16);border-radius:3px}
+.cw-inner{flex:1;min-width:718px;min-height:0;display:flex;flex-direction:column}
 .cw-mhead{display:flex;align-items:center;gap:12px;padding:12px 15px;
   border-bottom:1px solid var(--cv-hair-soft);flex:none}
 .cw-mtitle{font-family:var(--cv-display);font-size:17px;font-weight:500;letter-spacing:-.01em}
@@ -448,6 +471,17 @@ export const WEEK_CSS = `
 .cw-tdot{width:7px;height:7px;border-radius:2px;background:var(--cv-teal);flex:none;
   align-self:center}
 .cw-emptyfree{font-size:11.5px;color:var(--cv-ink3);padding:4px 0}
+/* "Up next" — the same block rhythm as the free windows, weekday first */
+.cw-up{padding:2px 0 0}
+.cw-uprow{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:baseline;
+  padding:5px 0;border:0;background:none;font-family:inherit;color:var(--cv-ink2);cursor:pointer;
+  text-align:left;width:100%;font-size:11.5px}
+.cw-uprow:hover{color:var(--cv-ink)}
+.cw-uprow .d{font-family:var(--cv-mono);font-size:8px;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--cv-ink3)}
+.cw-uprow .tt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.cw-uprow .t{font-family:var(--cv-mono);font-size:9px;color:var(--cv-ink);flex:none}
+.cw-updot{width:7px;height:7px;border-radius:2px;flex:none;align-self:center}
 .cw-btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--cv-hair);background:#fff;
   color:var(--cv-ink);font-family:inherit;font-size:12px;font-weight:520;cursor:pointer}
 .cw-btn:hover{background:#f7fafd}
@@ -456,7 +490,8 @@ export const WEEK_CSS = `
 @media (max-width:900px){
   .cw-root{display:flex;flex-direction:column;gap:10px;flex:none}
   .cw-left,.cw-side{display:none}
-  .cw-main{overflow-x:auto;overflow-y:hidden;flex:none}
+  .cw-main{flex:none}
+  .cw-inner{min-width:686px}
   .cw-wk-head,.cw-adrow,.cw-track{grid-template-columns:28px repeat(7,94px);min-width:686px}
   .cw-wk-body{height:520px;flex:none;min-width:686px}
   .cw-mhead{padding:10px 12px}
@@ -500,6 +535,10 @@ export function CalWeekGrid(props: CalWeekGridProps) {
     freeWindowsLabel,
     freeWindows,
     emptyFreeLabel,
+    upNextLabel,
+    upNext,
+    emptyUpNextLabel,
+    onOpenUpNext,
     emptyWeekLabel,
     nowLabel,
     findSlotLabel,
@@ -618,6 +657,10 @@ export function CalWeekGrid(props: CalWeekGridProps) {
           </div>
         </div>
 
+        {/* the grid floor: 718px is 46px of gutter + seven 96px days, and the
+            panel scrolls itself past that instead of crushing every column */}
+        <div className="cw-scroll">
+          <div className="cw-inner">
         <div className="cw-wk-head">
           <div aria-hidden="true" />
           {days.map((day, index) => {
@@ -743,6 +786,8 @@ export function CalWeekGrid(props: CalWeekGridProps) {
 
           {empty ? <div className="cw-empty">{emptyWeekLabel}</div> : null}
         </div>
+          </div>
+        </div>
       </section>
 
       <div className="cw-side">
@@ -772,6 +817,28 @@ export function CalWeekGrid(props: CalWeekGridProps) {
               ))
             ) : (
               <div className="cw-emptyfree">{emptyFreeLabel}</div>
+            )}
+          </div>
+          {/* parity with the month rail's "Coming up": the next three events
+              after now, weekday + time + title */}
+          <div className="cw-pad">
+            <span className="cw-lbl">{upNextLabel}</span>
+            {upNext.length ? (
+              upNext.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="cw-uprow"
+                  onClick={() => onOpenUpNext(row.id)}
+                >
+                  <span className="cw-updot" style={{ background: row.color }} aria-hidden="true" />
+                  <span className="d">{row.dow}</span>
+                  <span className="tt">{row.title}</span>
+                  <span className="t">{row.time}</span>
+                </button>
+              ))
+            ) : (
+              <div className="cw-emptyfree">{emptyUpNextLabel}</div>
             )}
           </div>
         </section>

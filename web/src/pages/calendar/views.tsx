@@ -225,7 +225,7 @@ export function spanLabel(minutes: number): string {
 
 export const CAL_CSS = `
 /* ---- scoped tokens (mockup values, not the app's #1f2328 ink) ---- */
-.cw-root,.cv-root,.ce-scrim,.ce-dlg{
+.cw-root,.cv-root,.ca-root,.ce-scrim,.ce-dlg{
   --cv-ink:#0f172a; --cv-ink2:rgba(15,23,42,.62); --cv-ink3:rgba(15,23,42,.42);
   --cv-hair:rgba(15,23,42,.10); --cv-hair-soft:rgba(15,23,42,.065);
   --cv-panel:#fff; --cv-panel3:#eef3f9;
