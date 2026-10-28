@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { and, asc, eq, gte, inArray, lte, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, max, sql } from "drizzle-orm";
 import { pgTable, primaryKey, timestamp, uuid } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
   agents,
   boards,
+  boardStatuses,
   cards,
   cardFieldValues,
   cardLinks,
@@ -16,7 +17,6 @@ import {
   userPrefs,
 } from "../db/schema.js";
 import {
-  CARD_COLUMNS,
   REPEAT_RULES,
   type ActivityAction,
   type BoardView,
@@ -32,6 +32,55 @@ import type { AppEnv, JsonError } from "../lib/types.js";
 
 const createBoardSchema = z.object({
   name: z.string().trim().min(1).max(120),
+});
+
+/** The three states every new board starts with. Keys are stable: inbox is the
+ *  new-card landing state and done drives recurrence and completion counts. */
+const DEFAULT_STATUSES = [
+  {
+    columnKey: "inbox",
+    label: "Inbox",
+    description:
+      "New tasks and tasks requiring user review. Nothing started yet, or the ball is with the user.",
+    archiveAfterDays: null,
+    ring: 0.12,
+    position: 1,
+  },
+  {
+    columnKey: "in_progress",
+    label: "In progress",
+    description:
+      "Tasks in flight, or awaiting an update with no actionable items right now.",
+    archiveAfterDays: null,
+    ring: 0.62,
+    position: 2,
+  },
+  {
+    columnKey: "done",
+    label: "Done",
+    description: "Task completed with no further actions needed.",
+    archiveAfterDays: 7,
+    ring: 1,
+    position: 3,
+  },
+] as const;
+
+const createStatusSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  description: z.string().max(2000).nullable().optional(),
+  ring: z.number().min(0).max(1).optional(),
+  archiveAfterDays: z.number().int().min(0).max(3650).nullable().optional(),
+});
+
+const updateStatusSchema = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  ring: z.number().min(0).max(1).optional(),
+  archiveAfterDays: z.number().int().min(0).max(3650).nullable().optional(),
+});
+
+const reorderStatusesSchema = z.object({
+  order: z.array(z.string().trim().min(1).max(80)).min(1),
 });
 
 /** cards.priority is a LEVEL INDEX into the account's prefs.priorities
@@ -56,7 +105,7 @@ const offsetMinutesSchema = z.number().int().min(0).max(MAX_OFFSET_MINUTES).null
 const createCardSchema = z.object({
   title: z.string().trim().min(1).max(300),
   description: z.string().max(10000).nullable().optional(),
-  column: z.enum(CARD_COLUMNS).default("inbox"),
+  column: z.string().trim().min(1).max(80).optional(),
   priority: z.number().int().min(0).max(MAX_PRIORITY_INDEX).default(0),
   assigneeAgentId: z.string().uuid().nullable().optional(),
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
@@ -84,7 +133,7 @@ const createCardSchema = z.object({
 const updateCardSchema = z.object({
   title: z.string().trim().min(1).max(300).optional(),
   description: z.string().max(10000).nullable().optional(),
-  column: z.enum(CARD_COLUMNS).optional(),
+  column: z.string().trim().min(1).max(80).optional(),
   priority: z.number().int().min(0).max(MAX_PRIORITY_INDEX).optional(),
   assigneeAgentId: z.string().uuid().nullable().optional(),
   dueDate: z.string().datetime({ offset: true }).nullable().optional(),
@@ -105,7 +154,7 @@ const updateCardSchema = z.object({
 });
 
 const moveCardSchema = z.object({
-  column: z.enum(CARD_COLUMNS),
+  column: z.string().trim().min(1).max(80),
   position: z.number().finite().optional(),
 });
 
@@ -155,15 +204,117 @@ const updateViewSchema = z.object({
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Column a card reaches when it is finished (and what unblocks its dependents). */
-const DONE_COLUMN: CardColumn = "done";
-/** Column a brand-new card (and a spawned recurrence) starts in. */
-const INITIAL_COLUMN: CardColumn = "inbox";
 /** Hard caps for card tags. */
 const MAX_TAGS = 30;
 const MAX_TAG_LENGTH = 40;
 
 type CardRow = typeof cards.$inferSelect;
+type BoardStatusRow = typeof boardStatuses.$inferSelect;
+
+/** The DB column is typed against the legacy union, but keys are user-defined
+ *  now. Every write validates the key against board_statuses first. */
+function asCardColumn(key: string): CardColumn {
+  return key as CardColumn;
+}
+
+function publicStatus(row: BoardStatusRow) {
+  return {
+    key: row.columnKey,
+    label: row.label,
+    description: row.description,
+    archiveAfterDays: row.archiveAfterDays,
+    ring: row.ring,
+    position: row.position,
+  };
+}
+
+function defaultStatusRows(boardId: string) {
+  return DEFAULT_STATUSES.map((status) => ({
+    boardId,
+    columnKey: status.columnKey,
+    label: status.label,
+    description: status.description,
+    archiveAfterDays: status.archiveAfterDays,
+    ring: status.ring,
+    position: status.position,
+  }));
+}
+
+/**
+ * Status rows for many boards in ONE query (boards are few), seeding any board
+ * that has none. Seeding is idempotent: the (board_id, column_key) unique index
+ * makes a raced insert a no-op.
+ */
+async function loadStatusesForBoards(
+  boardIds: string[]
+): Promise<Map<string, BoardStatusRow[]>> {
+  const ids = [...new Set(boardIds)];
+  const grouped = new Map<string, BoardStatusRow[]>();
+  if (!ids.length) return grouped;
+  const read = () =>
+    db
+      .select()
+      .from(boardStatuses)
+      .where(inArray(boardStatuses.boardId, ids))
+      .orderBy(asc(boardStatuses.position), asc(boardStatuses.createdAt));
+  let rows = await read();
+  const present = new Set(rows.map((row) => row.boardId));
+  const missing = ids.filter((id) => !present.has(id));
+  if (missing.length) {
+    await db
+      .insert(boardStatuses)
+      .values(missing.flatMap((boardId) => defaultStatusRows(boardId)))
+      .onConflictDoNothing();
+    rows = await read();
+  }
+  for (const row of rows) {
+    const list = grouped.get(row.boardId) ?? [];
+    list.push(row);
+    grouped.set(row.boardId, list);
+  }
+  return grouped;
+}
+
+async function ensureStatuses(boardId: string): Promise<BoardStatusRow[]> {
+  const grouped = await loadStatusesForBoards([boardId]);
+  return grouped.get(boardId) ?? [];
+}
+
+/** New cards land in inbox when it exists, otherwise the first state. */
+function entryStatusKey(rows: BoardStatusRow[]): string {
+  if (rows.some((row) => row.columnKey === "inbox")) return "inbox";
+  return rows[0]?.columnKey ?? "inbox";
+}
+
+/** Completion is done when it exists, otherwise the last state by position. */
+function completionStatusKey(rows: BoardStatusRow[]): string {
+  if (rows.some((row) => row.columnKey === "done")) return "done";
+  return rows[rows.length - 1]?.columnKey ?? "done";
+}
+
+function validStatusKeys(rows: BoardStatusRow[]): string {
+  return rows.map((row) => row.columnKey).join(", ");
+}
+
+function slugifyStatus(label: string): string {
+  const base = label
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return base || "state";
+}
+
+function uniqueStatusKey(label: string, taken: Set<string>): string {
+  const base = slugifyStatus(label);
+  if (!taken.has(base)) return base;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${base}-${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
 
 /**
  * One row per card per user: the moment that user last opened that card.
@@ -453,7 +604,8 @@ async function loadAssigneeNamesForCards(cardRows: CardRow[]): Promise<Map<strin
 
 /**
  * Which of these cards are blocked: true when at least one of their blockers
- * is itself not in the done column. One inArray query per batch — never N+1.
+ * is itself not in the board's completion state. One inArray query per batch
+ * for the cards, one batched status read for their boards, never N+1.
  */
 async function loadBlockedCardIds(
   cardRows: Pick<CardRow, "id" | "blockedBy">[]
@@ -467,11 +619,18 @@ async function loadBlockedCardIds(
   const blocked = new Set<string>();
   if (!blockerIds.size) return blocked;
   const rows = await db
-    .select({ id: cards.id, column: cards.column })
+    .select({ id: cards.id, boardId: cards.boardId, column: cards.column })
     .from(cards)
-    .where(inArray(cards.id, [...blockerIds]));
+    .where(and(inArray(cards.id, [...blockerIds]), isNull(cards.archivedAt)));
+  const statusesByBoard = await loadStatusesForBoards(rows.map((row) => row.boardId));
+  const completionByBoard = new Map<string, string>();
+  for (const [boardId, statuses] of statusesByBoard) {
+    completionByBoard.set(boardId, completionStatusKey(statuses));
+  }
   const openBlockers = new Set(
-    rows.filter((row) => row.column !== DONE_COLUMN).map((row) => row.id)
+    rows
+      .filter((row) => row.column !== completionByBoard.get(row.boardId))
+      .map((row) => row.id)
   );
   for (const card of cardRows) {
     if ((card.blockedBy ?? []).some((id) => openBlockers.has(id))) blocked.add(card.id);
@@ -694,7 +853,10 @@ function advanceRecurrence(
  * advance-the-previous-due-date behaviour is preserved exactly, so one-off
  * tasks and legacy rows are untouched.
  */
-async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
+async function spawnNextOccurrence(
+  source: CardRow,
+  initialColumn: string
+): Promise<CardRow | null> {
   if (source.repeat === "none") return null;
   // The spawn anchor: the new card's createdAt is written as now() in the
   // insert below, so offsets are measured from this same instant.
@@ -730,14 +892,14 @@ async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
     const dueDelta = nextDue.getTime() - previousDue.getTime();
     nextRemindAt = new Date(source.remindAt.getTime() + dueDelta);
   }
-  const position = await nextPosition(source.boardId, INITIAL_COLUMN);
+  const position = await nextPosition(source.boardId, initialColumn);
   const [spawned] = await db
     .insert(cards)
     .values({
       boardId: source.boardId,
       title: source.title,
       description: source.description,
-      column: INITIAL_COLUMN,
+      column: asCardColumn(initialColumn),
       priority: source.priority,
       assigneeAgentId:
         source.assigneeAgentId && effectiveAssignees(source).includes(source.assigneeAgentId)
@@ -767,11 +929,17 @@ async function spawnNextOccurrence(source: CardRow): Promise<CardRow | null> {
   return spawned;
 }
 
-async function nextPosition(boardId: string, column: CardColumn): Promise<number> {
+async function nextPosition(boardId: string, column: string): Promise<number> {
   const [row] = await db
     .select({ top: max(cards.position) })
     .from(cards)
-    .where(and(eq(cards.boardId, boardId), eq(cards.column, column)));
+    .where(
+      and(
+        eq(cards.boardId, boardId),
+        eq(cards.column, asCardColumn(column)),
+        isNull(cards.archivedAt)
+      )
+    );
   return (row?.top ?? 0) + 1;
 }
 
@@ -950,7 +1118,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       logUser(c, "create", `board "${created.name}"`);
       boardRows = [created];
     }
-    const cardRows = await db.select({ boardId: cards.boardId }).from(cards);
+    const statusesByBoard = await loadStatusesForBoards(boardRows.map((b) => b.id));
+    const cardRows = await db
+      .select({ boardId: cards.boardId })
+      .from(cards)
+      .where(isNull(cards.archivedAt));
     const counts = new Map<string, number>();
     for (const row of cardRows) {
       counts.set(row.boardId, (counts.get(row.boardId) ?? 0) + 1);
@@ -962,6 +1134,9 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         spaceId: b.spaceId,
         createdAt: b.createdAt,
         cardCount: counts.get(b.id) ?? 0,
+        statuses: (statusesByBoard.get(b.id) ?? [])
+          .map(publicStatus)
+          .sort((a, cst) => a.position - cst.position),
       })),
     });
   });
@@ -980,8 +1155,13 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .insert(boards)
       .values({ name: parsed.data.name, spaceId: await personalSpaceId(c.get("user")?.id) })
       .returning();
+    await db
+      .insert(boardStatuses)
+      .values(defaultStatusRows(board.id))
+      .onConflictDoNothing();
     logUser(c, "create", `board "${board.name}"`);
-    return c.json({ board: { ...board, cardCount: 0 } }, 201);
+    const statuses = await ensureStatuses(board.id);
+    return c.json({ board: { ...board, cardCount: 0, statuses: statuses.map(publicStatus) } }, 201);
   });
 
   r.get("/boards/:boardId", guard("read"), async (c) => {
@@ -1049,7 +1229,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
           userId ? eq(cardReads.userId, userId) : sql`false`
         )
       )
-      .where(eq(cards.boardId, boardId))
+      .where(and(eq(cards.boardId, boardId), isNull(cards.archivedAt)))
       .orderBy(cards.position);
     const visible = cardRows
       .map((row) => ({ ...row, unread: isUnread(row.card, row.lastOpenedAt, userId) }))
@@ -1081,6 +1261,196 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       fields: fieldRows,
       views: viewRows,
     });
+  });
+
+
+
+
+  // --- Board statuses (user-managed) ----------------------------------------
+  r.get("/boards/:boardId/statuses", guard("read"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const statuses = await ensureStatuses(boardId);
+    return c.json({ statuses: statuses.map(publicStatus) });
+  });
+
+  r.post("/boards/:boardId/statuses", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const parsed = createStatusSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_body", message: "Invalid status payload.", issues: parsed.error.issues }, 400);
+    }
+    const statuses = await ensureStatuses(boardId);
+    const taken = new Set(statuses.map((row) => row.columnKey));
+    const key = uniqueStatusKey(parsed.data.label, taken);
+    const position = (statuses[statuses.length - 1]?.position ?? 0) + 1;
+    const [row] = await db
+      .insert(boardStatuses)
+      .values({
+        boardId,
+        columnKey: key,
+        label: parsed.data.label,
+        description: parsed.data.description ?? null,
+        ring: parsed.data.ring ?? 0.2,
+        archiveAfterDays: parsed.data.archiveAfterDays ?? null,
+        position,
+      })
+      .returning();
+    logUser(c, "create", `status "${row.label}" (${row.columnKey})`);
+    return c.json({ status: publicStatus(row) }, 201);
+  });
+
+  r.patch("/boards/:boardId/statuses/:key", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const key = c.req.param("key");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const parsed = updateStatusSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_body", message: "Invalid status payload.", issues: parsed.error.issues }, 400);
+    }
+    const patch: Partial<typeof boardStatuses.$inferInsert> = { updatedAt: new Date() };
+    if (parsed.data.label !== undefined) patch.label = parsed.data.label;
+    if (parsed.data.description !== undefined) patch.description = parsed.data.description;
+    if (parsed.data.ring !== undefined) patch.ring = parsed.data.ring;
+    if (parsed.data.archiveAfterDays !== undefined) patch.archiveAfterDays = parsed.data.archiveAfterDays;
+    if (Object.keys(patch).length === 1) {
+      const [existing] = await db
+        .select()
+        .from(boardStatuses)
+        .where(and(eq(boardStatuses.boardId, boardId), eq(boardStatuses.columnKey, key)));
+      if (!existing) return c.json({ error: "not_found", message: "No status with that key." }, 404);
+      return c.json({ status: publicStatus(existing) });
+    }
+    const [row] = await db
+      .update(boardStatuses)
+      .set(patch)
+      .where(and(eq(boardStatuses.boardId, boardId), eq(boardStatuses.columnKey, key)))
+      .returning();
+    if (!row) return c.json({ error: "not_found", message: "No status with that key." }, 404);
+    logUser(c, "update", `status "${row.label}" (${row.columnKey})`);
+    return c.json({ status: publicStatus(row) });
+  });
+
+  r.patch("/boards/:boardId/statuses/reorder", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const parsed = reorderStatusesSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_body", message: "Invalid reorder payload.", issues: parsed.error.issues }, 400);
+    }
+    const statuses = await ensureStatuses(boardId);
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    const order = parsed.data.order;
+    if (order.length !== statuses.length) {
+      return c.json({ error: "invalid_body", message: "order must include every status key." }, 400);
+    }
+    for (const key of order) {
+      if (!allowed.has(key)) {
+        return c.json({ error: "invalid_body", message: `Unknown status key ${key}.` }, 400);
+      }
+    }
+    for (let i = 0; i < order.length; i += 1) {
+      await db
+        .update(boardStatuses)
+        .set({ position: i + 1, updatedAt: new Date() })
+        .where(and(eq(boardStatuses.boardId, boardId), eq(boardStatuses.columnKey, order[i])));
+    }
+    logUser(c, "update", "reordered statuses");
+    const refreshed = await ensureStatuses(boardId);
+    return c.json({ statuses: refreshed.map(publicStatus) });
+  });
+
+  r.delete("/boards/:boardId/statuses/:key", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const key = c.req.param("key");
+    const moveTo = c.req.query("moveTo");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const statuses = await ensureStatuses(boardId);
+    if (statuses.length <= 1) {
+      return c.json({ error: "last_status", message: "At least one state must remain." }, 400);
+    }
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    if (!allowed.has(key)) return c.json({ error: "not_found", message: "No status with that key." }, 404);
+    if (moveTo && !allowed.has(moveTo)) {
+      return c.json({ error: "invalid_body", message: "moveTo must be a valid status key on this board." }, 400);
+    }
+    const [countRow] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(cards)
+      .where(
+        and(
+          eq(cards.boardId, boardId),
+          eq(cards.column, asCardColumn(key)),
+          isNull(cards.archivedAt)
+        )
+      );
+    const count = Number(countRow?.count ?? 0);
+    if (count > 0 && !moveTo) {
+      return c.json({ error: "cards_in_status", message: `Move ${count} card(s) first.`, count }, 409);
+    }
+    if (count > 0 && moveTo) {
+      await db
+        .update(cards)
+        .set({ column: asCardColumn(moveTo), columnEnteredAt: new Date(), updatedAt: new Date() })
+        .where(
+          and(
+            eq(cards.boardId, boardId),
+            eq(cards.column, asCardColumn(key)),
+            isNull(cards.archivedAt)
+          )
+        );
+    }
+    const [removed] = await db
+      .delete(boardStatuses)
+      .where(and(eq(boardStatuses.boardId, boardId), eq(boardStatuses.columnKey, key)))
+      .returning();
+    if (!removed) return c.json({ error: "not_found", message: "No status with that key." }, 404);
+    logUser(c, "delete", `status "${removed.label}" (${removed.columnKey})`);
+    return c.json({ deleted: true, key, moved: count });
+  });
+
+  r.get("/boards/:boardId/archived", guard("read"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const cardRows = await db
+      .select({ card: cards })
+      .from(cards)
+      .where(and(eq(cards.boardId, boardId), isNotNull(cards.archivedAt)))
+      .orderBy(desc(cards.archivedAt));
+    const visibleCards = cardRows.map((row) => row.card);
+    const names = await loadAssigneeNamesForCards(visibleCards);
+    const blockedIds = await loadBlockedCardIds(visibleCards);
+    const customFields = await loadCustomFields(visibleCards.map((cd) => cd.id));
+    const linksByCard = await loadCardLinksForCards(visibleCards.map((cd) => cd.id));
+    return c.json({
+      cards: visibleCards.map((card) => ({
+        ...publicCard(card, names, customFields.get(card.id) ?? {}, blockedIds.has(card.id), false),
+        links: linksByCard.get(card.id) ?? [],
+      })),
+    });
+  });
+
+  r.post("/cards/:cardId/restore", guard("write"), async (c) => {
+    const cardId = c.req.param("cardId");
+    const [existing] = await db.select().from(cards).where(eq(cards.id, cardId));
+    if (!existing) return c.json({ error: "not_found", message: "No card with that id." }, 404);
+    const statuses = await ensureStatuses(existing.boardId);
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    const targetColumn = allowed.has(existing.column) ? existing.column : entryStatusKey(statuses);
+    const [card] = await db
+      .update(cards)
+      .set({ archivedAt: null, column: asCardColumn(targetColumn), columnEnteredAt: new Date(), updatedAt: new Date() })
+      .where(eq(cards.id, cardId))
+      .returning();
+    logUser(c, "update", `restored card "${card.title}"`);
+    return c.json({ card: { id: card.id, boardId: card.boardId } });
   });
 
 
@@ -1324,7 +1694,17 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       return c.json({ error: blockersCheck.error, message: blockersCheck.message }, 400);
     }
 
-    const position = body.position ?? (await nextPosition(boardId, body.column));
+    const statuses = await ensureStatuses(boardId);
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    const entry = entryStatusKey(statuses);
+    const columnKey = body.column ?? entry;
+    if (!allowed.has(columnKey)) {
+      return c.json(
+        { error: "invalid_column", message: `Unknown state. Valid keys: ${validStatusKeys(statuses)}` },
+        400
+      );
+    }
+    const position = body.position ?? (await nextPosition(boardId, columnKey));
     const customFieldIds = Object.keys(body.customFields ?? {});
     const knownFieldIds = await resolveFieldIds(boardId, customFieldIds);
     if (knownFieldIds.length !== customFieldIds.length) {
@@ -1342,7 +1722,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         boardId,
         title: body.title,
         description: body.description ?? null,
-        column: body.column,
+        column: asCardColumn(columnKey),
         priority: body.priority,
         assigneeAgentId: body.assigneeAgentId ?? null,
         dueDate: body.dueDate ? new Date(body.dueDate) : null,
@@ -1434,10 +1814,24 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       blockedBy = check.ids;
     }
 
+    const statuses = await ensureStatuses(existing.boardId);
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    if (body.column !== undefined && !allowed.has(body.column)) {
+      return c.json(
+        { error: "invalid_column", message: `Unknown state. Valid keys: ${validStatusKeys(statuses)}` },
+        400
+      );
+    }
+
     const patch: Partial<typeof cards.$inferInsert> = { updatedAt: new Date() };
     if (body.title !== undefined) patch.title = body.title;
     if (body.description !== undefined) patch.description = body.description;
-    if (body.column !== undefined) patch.column = body.column;
+    if (body.column !== undefined) {
+      if (body.column !== existing.column) {
+        patch.column = asCardColumn(body.column);
+        patch.columnEnteredAt = new Date();
+      }
+    }
     if (body.priority !== undefined) patch.priority = body.priority;
     if (body.assigneeAgentId !== undefined) patch.assigneeAgentId = body.assigneeAgentId;
     if (body.dueDate !== undefined) patch.dueDate = body.dueDate ? new Date(body.dueDate) : null;
@@ -1459,8 +1853,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
 
     // A recurring card marked done spawns its next occurrence. Only a real
     // transition counts, so replaying the same PATCH never double-spawns.
+    const completionKey = completionStatusKey(statuses);
     const movedToDone =
-      body.column !== undefined && body.column === DONE_COLUMN && existing.column !== DONE_COLUMN;
+      body.column !== undefined &&
+      body.column === completionKey &&
+      existing.column !== completionKey;
 
     // Validate the field ids before touching the card, so a bad key does not
     // leave a half-applied update behind.
@@ -1479,7 +1876,8 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const [card] = await db.update(cards).set(patch).where(eq(cards.id, cardId)).returning();
 
     // Spawn from the freshly updated card so same-request edits carry over.
-    const spawned = movedToDone ? await spawnNextOccurrence(card) : null;
+    const initialColumn = entryStatusKey(statuses);
+    const spawned = movedToDone ? await spawnNextOccurrence(card, initialColumn) : null;
 
     const customFields = await writeCustomFields(
       card.id,
@@ -1526,18 +1924,35 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       );
     }
     const { column, position } = parsed.data;
+    const statuses = await ensureStatuses(existing.boardId);
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    if (!allowed.has(column)) {
+      return c.json(
+        { error: "invalid_column", message: `Unknown state. Valid keys: ${validStatusKeys(statuses)}` },
+        400
+      );
+    }
+    const completionKey = completionStatusKey(statuses);
+    const initialColumn = entryStatusKey(statuses);
     const newPosition = position ?? (await nextPosition(existing.boardId, column));
-
+    const setValues: Partial<typeof cards.$inferInsert> = {
+      column: asCardColumn(column),
+      position: newPosition,
+      updatedAt: new Date(),
+    };
+    if (column !== existing.column) {
+      setValues.columnEnteredAt = new Date();
+    }
     const [card] = await db
       .update(cards)
-      .set({ column, position: newPosition, updatedAt: new Date() })
+      .set(setValues)
       .where(eq(cards.id, cardId))
       .returning();
 
     // Drag-and-drop into done is the same completion signal as a PATCH.
     const spawned =
-      column === DONE_COLUMN && existing.column !== DONE_COLUMN
-        ? await spawnNextOccurrence(card)
+      column === completionKey && existing.column !== completionKey
+        ? await spawnNextOccurrence(card, initialColumn)
         : null;
 
     const customFields = await loadCardCustomFields(card.id);

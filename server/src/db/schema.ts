@@ -349,6 +349,21 @@ export const cards = pgTable(
     dueOffsetMinutes: integer("due_offset_minutes"),
     remindOffsetMinutes: integer("remind_offset_minutes"),
     position: doublePrecision("position").default(0).notNull(),
+    /**
+     * When the card last entered its current state — the anchor for a state's
+     * archive timer. Set on create and on every column change (so a timer
+     * resets when a card re-enters the state). Additive column, backfilled
+     * from updated_at at migration time.
+     */
+    columnEnteredAt: timestamp("column_entered_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    /**
+     * Set when the state's archive timer fires (card leaves the board into the
+     * archived view). NULL = live. A separate sweep hard-deletes rows archived
+     * 30+ days ago — archive first, purge later, nothing vanishes on the spot.
+     */
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -765,6 +780,12 @@ export const boardStatuses = pgTable(
     description: text("description"),
     /** Days a card may live in this state before auto-archive; NULL = never. */
     archiveAfterDays: integer("archive_after_days"),
+    /**
+     * Mission-brief gauge fill for a card in this state, 0..1 (the ring in the
+     * CardPeek brief). User-editable per state; every state carries its own
+     * value — no state is treated specially by the system.
+     */
+    ring: doublePrecision("ring").default(0).notNull(),
     position: doublePrecision("position").default(0).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),

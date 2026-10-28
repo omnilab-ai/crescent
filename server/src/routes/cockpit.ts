@@ -16,6 +16,7 @@ import type { AppEnv } from "../lib/types.js";
 
 const TELEMETRY_HOURS = 24;
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 /** "+08:00" for the user's zone at `now` (falls back to UTC). */
 function zoneOffsetSuffix(now: Date, timeZone: string): string {
@@ -102,6 +103,39 @@ cockpitRoutes.get("/cockpit", async (c) => {
     .select({ value: count() })
     .from(cards)
     .where(and(eq(cards.column, "done"), gte(cards.updatedAt, day.start)));
+
+  // ---- reminders today: open cards carrying a remind_at inside the day ----
+  // The "reminders today" tile merges these with the calendar's reminder-kind
+  // events (the client already expands those into its flight-plan blocks, so
+  // it folds them in itself). Only open cards count — a done card's reminder
+  // has already been answered.
+  const reminderCardRows = await db
+    .select({
+      id: cards.id,
+      title: cards.title,
+      description: cards.description,
+      remind_at: cards.remindAt,
+    })
+    .from(cards)
+    .where(and(openCards, gte(cards.remindAt, day.start), lte(cards.remindAt, day.end)))
+    .orderBy(asc(cards.remindAt))
+    .limit(60);
+
+  // ---- new tasks this week: a rolling 7-day count + a per-day series -------
+  // Counted over ALL columns (a task finished the day it was made is still a
+  // task made this week), unlike the queue's open-cards view. The series feeds
+  // the tile's line chart; `week` is its sum.
+  const weekAgo = new Date(now.getTime() - 6 * DAY_MS);
+  weekAgo.setHours(0, 0, 0, 0);
+  const newTaskRows = await db
+    .select({
+      day: sql<string>`to_char(date_trunc('day', ${cards.createdAt}), 'YYYY-MM-DD')`.as("day"),
+      n: count(),
+    })
+    .from(cards)
+    .where(gte(cards.createdAt, weekAgo))
+    .groupBy(sql`date_trunc('day', ${cards.createdAt})`)
+    .orderBy(sql`date_trunc('day', ${cards.createdAt})`);
 
   const kanbanRows = await db
     .select({
@@ -246,6 +280,17 @@ cockpitRoutes.get("/cockpit", async (c) => {
     .orderBy(asc(boards.createdAt))
     .limit(1);
 
+  // A rolling 7-day series aligned to calendar days (today last) so the tile's
+  // line chart reads left→right without gaps. Sparse days come back as 0.
+  const seriesByDay = new Map(newTaskRows.map((row) => [row.day, Number(row.n) || 0]));
+  const newTasksSeries: { date: string; n: number }[] = [];
+  for (let back = 6; back >= 0; back -= 1) {
+    const d = new Date(now.getTime() - back * DAY_MS);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    newTasksSeries.push({ date: key, n: seriesByDay.get(key) ?? 0 });
+  }
+  const newTasksWeek = newTasksSeries.reduce((sum, day) => sum + day.n, 0);
+
   return c.json({
     now: now.toISOString(),
     timezone: timeZone,
@@ -266,6 +311,11 @@ cockpitRoutes.get("/cockpit", async (c) => {
         .length,
       crew_total: crew.length,
     },
+    /* "Reminders today" — open cards carrying a remind_at in the owner's day.
+       The client folds the calendar's reminder-kind events in on top of these. */
+    reminders: reminderCardRows,
+    /* "New tasks this week" — a rolling 7-day count plus its per-day series. */
+    new_tasks: { week: newTasksWeek, series: newTasksSeries },
     telemetry: { window_hours: TELEMETRY_HOURS, agents: telemetry },
   });
 });
