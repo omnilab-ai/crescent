@@ -1,476 +1,269 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ConfirmDialog } from "../components/ConfirmDialog";
 import { AttachmentPreview } from "../components/AttachmentPreview";
-import type {
-  PageAttachment,
-  PageBlock,
-  PageNode,
-  ShortcutBlock,
-  TableBlock,
-} from "../types";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { api } from "../api/client";
+import { useAuth } from "../hooks/useAuth";
+import { displayNameOf } from "../lib/user";
+import type { PageAttachment, PageBlock, PageNode } from "../types";
+import { BlockView, BLOCK_CSS, LooseFiles, isUuid, normalizeContent, pageIdOf, pillKind } from "./workstation/blocks";
+import { PageInfo, INFO_CSS } from "./workstation/info";
+import { BlockPalette, PALETTE_CSS } from "./workstation/palette";
+import { StudioTree as StudioTreePanel, TREE_CSS } from "./workstation/tree";
+import {
+  emptyBlock,
+  emptyTree,
+  metaLine,
+  relativeDay,
+  sanitizeTree,
+  sectionOf,
+  setParent,
+  setSection,
+  setTags,
+  togglePin,
+  isPinned,
+  type PaletteItem,
+  type StudioSection,
+  type StudioTree,
+} from "./workstation/model";
 
 /* ==========================================================================
-   WORKSTATION — a read-first document shelf.
+   WORKSTATION — "Studio"
 
-   Design contract (2026-10-26):
-     · flat page list — no subpages, no nestable tree, no parentId anywhere
-     · no `database` block and no `columns` ("Slice") block; kanban boards have
-       their own surface and the slice row was the most confusing control in
-       the old editor
-     · documents open in READ mode; editing is a deliberate second click
-     · files preview inline (AttachmentPreview) instead of forcing a download
-     · one search field covers page titles, block text and attachment names
-     · mentions of another page / task / event survive as `shortcut` blocks
-       with a PAGE / TASK / EVENT pill
+   238px page tree | the editor | 272px page info, 13px gutters, white panels at
+   88% over the frost wash. The shell owns the frame (.fc-page / .fc-head); the
+   grid below is the module itself.
 
-   The shell owns the frame (`.fc-page`, `.fc-head`, `.fc-body`); everything
-   below is namespaced `wk-*` so no rule can leak into another page.
+   Data rules (unchanged from the previous module, on purpose):
+     · flat page rows from /api/user/pages — nesting is view state, never a row
+     · pin / collection / nest / tags live in user_prefs.prefs.wkStudio
+     · blocks are the flat family in types.ts; unknown shapes are dropped
+     · files join their block by block_id, and page-level files still render
+     · phone: tree and info rail are hidden, the add row sticks above the tabs
    ========================================================================== */
 
 const CSS = `
-.wk { display: flex; flex-direction: column; min-height: 0; }
-.wk-head { align-items: center; gap: 14px; }
-.wk-head-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.wk-head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.wk-save { font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--frost-ice-deep); opacity: 0; transition: opacity 160ms ease; }
-.wk-save.on { opacity: 1; }
+${TREE_CSS}
+${PALETTE_CSS}
+${INFO_CSS}
+${BLOCK_CSS}
 
-.wk-body { display: grid; grid-template-columns: 268px minmax(0, 1fr); gap: 0; min-height: 0; flex: 1; border-top: 1px solid var(--frost-hair); }
-/* grid children default to min-width:auto, which lets a wide row push the whole
-   grid past the viewport on phones */
-.wk-body > * { min-width: 0; }
+.fc-page.wk-studio { box-sizing: border-box; height: calc(100dvh - 56px); min-height: 0; padding: 20px 22px; gap: 14px; }
+.wk-studio .fc-head { align-items: flex-end; }
+.wk-studio .fc-head-main { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.wk-caps { display: block; font-family: var(--frost-mono); font-size: 9px; font-weight: 500; letter-spacing: 0.22em; text-transform: uppercase; color: var(--frost-ink-3); margin-bottom: 3px; }
+.wk-studio .fc-title { font-size: 19px; font-weight: 640; letter-spacing: -0.02em; line-height: 1.2; color: var(--frost-ink); }
+.wk-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.wk-btn { height: 30px; padding: 0 11px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--frost-hair); border-radius: 8px; background: #fff; color: var(--frost-ink-2); font-size: 11.8px; font-weight: 500; cursor: pointer; }
+.wk-btn:hover { border-color: var(--frost-ice-deep); color: var(--frost-ink); background: var(--frost-ice-wash); }
+.wk-btn.primary { border-color: transparent; color: #fff; background: linear-gradient(180deg, #0ea5e9, #0284c7); box-shadow: var(--frost-glow); }
+.wk-btn.primary:hover { filter: brightness(1.05); color: #fff; }
+.wk-btn:disabled { opacity: 0.5; cursor: default; }
 
-.wk-rail { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--frost-hair); padding: 12px 10px 14px; gap: 10px; }
-.wk-search { position: relative; display: flex; align-items: center; }
-.wk-search input {
-  width: 100%; padding: 8px 10px 8px 26px; border-radius: 8px;
-  border: 1px solid var(--frost-hair); background: var(--frost-panel-flat);
-  color: var(--frost-ink); font-size: 12px; outline: none;
-}
-.wk-search input:focus { border-color: var(--frost-ice-deep); }
-.wk-search svg { position: absolute; left: 8px; width: 12px; height: 12px; opacity: 0.5; }
-.wk-tabs { display: flex; gap: 4px; }
-.wk-tab {
-  flex: 1; padding: 5px 0; font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.16em;
-  text-transform: uppercase; background: transparent; border: 1px solid transparent; border-radius: 6px;
-  color: var(--frost-steel); cursor: pointer;
-}
-.wk-tab.on { color: var(--frost-ink); border-color: var(--frost-hair); background: var(--frost-panel-flat); }
-.wk-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 1px; padding-right: 2px; }
-.wk-list::-webkit-scrollbar { width: 4px; }
-.wk-list::-webkit-scrollbar-thumb { background: var(--frost-hair-strong); border-radius: 999px; }
-.wk-row {
-  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
-  padding: 7px 8px; border-radius: 7px; border: 1px solid transparent; background: transparent;
-  color: var(--frost-ink); cursor: pointer; font-size: 12.5px; line-height: 1.3;
-}
-.wk-row:hover { background: var(--frost-panel-flat); border-color: var(--frost-hair-soft); }
-.wk-row.on { background: var(--frost-ice-wash); border-color: var(--frost-hair); }
-.wk-row-ico { width: 16px; flex: none; text-align: center; opacity: 0.9; }
-.wk-row-main { flex: 1; min-width: 0; }
-.wk-row-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wk-row-sub { display: block; font-size: 10px; color: var(--frost-steel); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wk-row-x {
-  flex: none; width: 20px; height: 20px; border-radius: 5px; border: 1px solid transparent;
-  background: transparent; color: var(--frost-steel); cursor: pointer; font-size: 12px; line-height: 1;
-  opacity: 0; transition: opacity 120ms ease;
-}
-.wk-rowwrap { display: flex; align-items: center; gap: 2px; width: 100%; }
-/* a row inside a wrapper sizes itself from flex, not 100%, or the delete button
-   pushes the row past the rail and spawns a horizontal scrollbar */
-.wk-rowwrap .wk-row { width: auto; min-width: 0; }
-.wk-rowwrap:hover .wk-row-x, .wk-rowwrap:focus-within .wk-row-x { opacity: 1; }
-.wk-row-x:hover { color: var(--frost-rose); border-color: var(--frost-rose); }
-.wk-empty { padding: 14px 8px; font-size: 11.5px; color: var(--frost-steel); line-height: 1.5; }
-.wk-rail-foot { display: flex; gap: 6px; border-top: 1px solid var(--frost-hair); padding-top: 10px; }
-.wk-rail-foot .btn { flex: 1; justify-content: center; font-size: 11px; padding: 7px 10px; }
+.wk-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 238px minmax(0, 1fr) 272px; grid-template-rows: minmax(0, 1fr); gap: 13px; }
+.wk-grid > * { min-width: 0; }
+.wk-panel { min-height: 0; display: flex; flex-direction: column; background: rgba(255, 255, 255, 0.88); border: 1px solid var(--frost-hair); border-radius: 14px; overflow: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03); }
 
-.wk-paper-wrap { min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 26px 30px 60px; display: flex; justify-content: center; }
-.wk-paper-wrap::-webkit-scrollbar { width: 6px; }
-.wk-paper-wrap::-webkit-scrollbar-thumb { background: var(--frost-hair-strong); border-radius: 999px; }
-.wk-paper { width: min(760px, 100%); }
-.wk-title-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 4px; }
-.wk-title-ico { font-size: 26px; line-height: 1.1; padding-top: 3px; }
-.wk-title {
-  flex: 1; font-size: 30px; font-weight: 650; letter-spacing: -0.02em; color: var(--frost-ink);
-  background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; margin: 0;
-  font-family: inherit;
-}
-/* Read mode renders a real heading: inputs are forced to 16px on phones (iOS
-   zoom guard) and a document title must not collapse to body size. */
-h1.wk-title { line-height: 1.25; min-width: 0; overflow-wrap: anywhere; }
-input.wk-title:hover { border-color: var(--frost-hair-soft); }
-input.wk-title:focus { outline: none; border-color: var(--frost-ice-deep); background: var(--frost-panel-flat); }
-.wk-meta {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
-  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase;
-  color: var(--frost-steel); margin: 6px 0 18px 4px;
-}
-.wk-meta-sep { opacity: 0.4; }
+/* ---------- editor ---------- */
+.wk-ed-bar { position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--frost-hair-soft); min-height: 40px; }
+.wk-ed-saved { display: inline-flex; align-items: center; gap: 5px; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #0b6d60; }
+.wk-ed-saved.saving { color: var(--frost-ink-3); }
+.wk-ed-saved.error { color: #b91c1c; }
+.wk-ed-tools { margin-left: auto; display: flex; align-items: center; gap: 3px; }
+.wk-ed-tool { width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--frost-ink-3); cursor: pointer; }
+.wk-ed-tool:hover { background: rgba(15, 23, 42, 0.06); color: var(--frost-ink); }
+.wk-ed-tool svg { width: 14px; height: 14px; }
+.wk-ed-menu { position: absolute; top: calc(100% - 2px); right: 8px; z-index: 40; }
+.wk-ed-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 30px 44px; }
+.wk-ed-scroll::-webkit-scrollbar { width: 6px; }
+.wk-ed-scroll::-webkit-scrollbar-thumb { background: var(--frost-hair-strong); border-radius: 999px; }
+.wk-ed { width: min(680px, 100%); margin: 0 auto; }
+.wk-crumb { display: flex; align-items: center; gap: 6px; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.13em; text-transform: uppercase; color: var(--frost-ink-3); min-height: 14px; }
+.wk-crumb button { border: 0; background: transparent; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: var(--frost-ink-3); cursor: pointer; }
+.wk-crumb button:hover { color: var(--frost-ice-deep); }
+.wk-crumb .sep { opacity: 0.6; }
+.wk-crumb .cur { color: var(--frost-ink-2); }
+.wk-h1 { margin: 9px 0 5px; font-size: 26px; font-weight: 500; letter-spacing: -0.022em; line-height: 1.22; color: var(--frost-ink); overflow-wrap: anywhere; }
+.wk-h1-input { display: block; width: 100%; margin: 9px 0 5px; padding: 0; border: 0; outline: none; background: transparent; font-family: inherit; font-size: 26px; font-weight: 500; letter-spacing: -0.022em; line-height: 1.22; color: var(--frost-ink); }
+.wk-sub { margin: 0 0 18px; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.06em; color: var(--frost-ink-3); }
+.wk-blocks { position: relative; }
+.wk-brow { position: relative; }
+.wk-brow .wk-gutter { position: absolute; left: -28px; top: 4px; display: flex; align-items: center; gap: 1px; opacity: 0; transition: opacity 120ms ease; }
+.wk-brow:hover .wk-gutter, .wk-brow:focus-within .wk-gutter { opacity: 1; }
+.wk-gbtn { width: 15px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--frost-ink-3); font-size: 11px; line-height: 1; cursor: pointer; }
+.wk-gbtn:hover { background: rgba(15, 23, 42, 0.07); color: var(--frost-ink); }
+.wk-gbtn.handle { cursor: grab; letter-spacing: 0; }
+.wk-brow.dragging { opacity: 0.4; }
+.wk-brow.dropbefore::before { content: ""; position: absolute; left: 0; right: 0; top: -3px; height: 2px; border-radius: 2px; background: var(--frost-ice-deep); }
+.wk-addrow { display: flex; align-items: center; gap: 8px; width: 100%; margin: 16px 0 0; padding: 10px 12px; border: 1px dashed var(--frost-hair); border-radius: 9px; background: transparent; color: var(--frost-ink-3); font-size: 12.2px; text-align: left; cursor: pointer; }
+.wk-addrow:hover { border-color: var(--frost-ice-deep); color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
+.wk-addrow .hint { margin-left: auto; font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.75; }
+.wk-ed-empty { display: grid; gap: 10px; justify-items: start; padding: 26px 0 8px; }
+.wk-ed-empty b { font-size: 13px; font-weight: 540; color: var(--frost-ink-2); }
+.wk-ed-empty span { font-size: 12px; color: var(--frost-ink-3); }
+.wk-ed-none { display: grid; gap: 6px; place-items: center; text-align: center; padding: 60px 20px; color: var(--frost-ink-3); }
+.wk-ed-none b { font-size: 13.4px; font-weight: 540; color: var(--frost-ink-2); }
+.wk-ed-none span { font-size: 12px; }
+.wk-mobile-add { display: none; }
 
-.wk-blocks { display: flex; flex-direction: column; gap: 2px; }
-.wk-p { margin: 0; font-size: 14px; line-height: 1.65; color: var(--frost-ink); white-space: pre-wrap; }
-.wk-h { margin: 18px 0 2px; font-weight: 650; letter-spacing: -0.01em; color: var(--frost-ink); }
-.wk-h.l1 { font-size: 21px; }
-.wk-h.l2 { font-size: 17px; }
-.wk-h.l3 { font-size: 14.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--frost-steel); }
-.wk-ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.wk-li { display: flex; gap: 8px; font-size: 14px; line-height: 1.6; align-items: flex-start; }
-.wk-li-dot { color: var(--frost-ice-deep); flex: none; padding-top: 1px; }
-.wk-todo { display: flex; gap: 9px; align-items: flex-start; font-size: 14px; line-height: 1.6; }
-.wk-todo input { margin-top: 3px; accent-color: var(--frost-ice-deep); cursor: pointer; }
-.wk-todo.done span { color: var(--frost-steel); text-decoration: line-through; }
-.wk-hr { border: 0; border-top: 1px solid var(--frost-hair); margin: 14px 0; width: 100%; }
-.wk-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
-.wk-table td, .wk-table th { border: 1px solid var(--frost-hair); padding: 6px 9px; text-align: left; vertical-align: top; }
-.wk-table th { background: var(--frost-panel-flat); font-weight: 600; font-size: 11px; letter-spacing: 0.04em; }
+/* ---------- link picker ---------- */
+.wk-pick-scrim { position: fixed; inset: 0; z-index: 70; background: rgba(15, 23, 42, 0.24); backdrop-filter: blur(2px); }
+.wk-pick { position: fixed; left: 50%; top: 20%; transform: translateX(-50%); z-index: 71; width: min(460px, calc(100vw - 32px)); max-height: 64vh; display: flex; flex-direction: column; border: 1px solid var(--frost-hair); border-radius: 13px; background: #fff; box-shadow: 0 30px 60px -40px rgba(15, 23, 42, 0.5); overflow: hidden; }
+.wk-pick-head { display: flex; gap: 6px; padding: 9px 10px; border-bottom: 1px solid var(--frost-hair-soft); }
+.wk-pick-tab { height: 26px; padding: 0 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--frost-ink-3); cursor: pointer; }
+.wk-pick-tab.on { border-color: var(--frost-hair); background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.wk-pick-x { margin-left: auto; border: 0; background: transparent; color: var(--frost-ink-3); font-size: 15px; cursor: pointer; }
+.wk-pick-body { overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px; }
+.wk-pick-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 9px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 12.4px; color: var(--frost-ink-2); cursor: pointer; }
+.wk-pick-row:hover { background: var(--frost-ice-wash); color: var(--frost-ink); }
+.wk-pick-row .k { font-family: var(--frost-mono); font-size: 7.5px; letter-spacing: 0.08em; color: var(--frost-ice-deep); flex: none; }
+.wk-pick-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-pick-none { padding: 16px; text-align: center; font-size: 11.6px; color: var(--frost-ink-3); }
 
-.wk-pill {
-  display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
-  padding: 7px 12px; border-radius: 8px; border: 1px solid var(--frost-hair);
-  background: var(--frost-panel-flat); color: var(--frost-ink); cursor: pointer;
-  font-size: 12.5px; text-decoration: none; transition: border-color 140ms ease, background 140ms ease;
+/* ---------- phone ---------- */
+@media (max-width: 900px) {
+  .fc-page.wk-studio { height: auto; min-height: 100%; padding: 12px 0 0; gap: 10px; }
+  .fc-page.wk-studio .fc-head { padding: 0 14px; }
+  .wk-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; }
+  .wk-panel-tree, .wk-panel-info { display: none; }
+  .wk-panel-editor { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  .wk-ed-bar { padding: 6px 14px; border-bottom: 1px solid var(--frost-hair); background: rgba(255, 255, 255, 0.9); }
+  .wk-ed-tool { width: 32px; height: 32px; }
+  .wk-ed-scroll { padding: 12px 16px 104px; }
+  .wk-ed { width: 100%; }
+  .wk-h1, .wk-h1-input { font-size: 22px; }
+  .wk-brow .wk-gutter { display: none; }
+  /* the phone gets one add affordance only: the sticky bar above the tab bar */
+  .wk-addrow { display: none; }
+  .wk-ed-tool-add { display: none; }
+  .wk-mobile-add {
+    display: flex; align-items: center; gap: 8px;
+    position: fixed; left: 10px; right: 10px; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 30;
+    padding: 10px 12px; border: 1px solid var(--frost-hair); border-radius: 11px;
+    background: rgba(255, 255, 255, 0.97); box-shadow: 0 12px 26px -18px rgba(15, 23, 42, 0.5);
+    color: var(--frost-ink-2); font-size: 12.4px; cursor: pointer;
+  }
+  .wk-mobile-add .plus { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: var(--frost-ice-wash); color: var(--frost-ice-deep); font-size: 12px; }
+  .wk-pick { top: auto; bottom: 0; left: 0; right: 0; width: auto; transform: none; border-radius: 14px 14px 0 0; max-height: 72vh; padding-bottom: env(safe-area-inset-bottom); }
 }
-.wk-pill:hover { border-color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
-.wk-pill-tag { font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.16em; color: var(--frost-ice-deep); flex: none; }
-.wk-pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.wk-files { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; min-width: 0; }
-.wk-file {
-  display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px;
-  border: 1px solid var(--frost-hair); background: var(--frost-panel-flat); font-size: 12.5px;
-}
-.wk-file-main { flex: 1; min-width: 0; }
-.wk-file-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--frost-ink); cursor: pointer; text-align: left; border: 0; background: transparent; padding: 0; font: inherit; }
-.wk-file-name:hover { color: var(--frost-ice-deep); }
-.wk-file-meta { display: block; font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--frost-steel); }
-.wk-file-btn {
-  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase;
-  padding: 4px 8px; border-radius: 5px; border: 1px solid var(--frost-hair); background: transparent;
-  color: var(--frost-steel); cursor: pointer;
-}
-.wk-file-btn:hover { color: var(--frost-ink); border-color: var(--frost-ice-deep); }
-.wk-file-btn.danger:hover { color: var(--frost-rose); border-color: var(--frost-rose); }
-
-.wk-edit-row { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0; border-radius: 6px; position: relative; }
-.wk-edit-row.is-dragging { opacity: 0.45; }
-/* slash menu: type "/" at the start of a text block to open it */
-.wk-slash {
-  position: absolute; top: calc(100% + 2px); left: 26px; z-index: 40;
-  min-width: 224px; max-height: 260px; overflow-y: auto; padding: 4px;
-  background: #fff; border: 1px solid var(--frost-hair); border-radius: 8px;
-  box-shadow: 0 10px 30px rgba(14, 165, 233, 0.10), 0 2px 8px rgba(14, 27, 40, 0.08);
-  display: flex; flex-direction: column; gap: 1px;
-}
-.wk-slash button {
-  text-align: left; padding: 7px 9px; border: 0; background: none; border-radius: 6px;
-  cursor: pointer; font: inherit; font-size: 12.5px; color: var(--frost-ink);
-}
-.wk-slash button:hover { background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
-.wk-slash-empty { padding: 7px 9px; color: var(--frost-steel); font-size: 12.5px; }
-.wk-handle { cursor: grab; user-select: none; }
-.wk-edit-row:hover { background: var(--frost-panel-flat); }
-.wk-gutter { display: flex; flex-direction: column; gap: 2px; flex: none; opacity: 0; transition: opacity 120ms ease; padding-top: 3px; }
-.wk-edit-row:hover .wk-gutter, .wk-edit-row:focus-within .wk-gutter { opacity: 1; }
-.wk-gbtn {
-  width: 18px; height: 16px; border: 0; background: transparent; color: var(--frost-steel);
-  font-size: 10px; line-height: 1; cursor: pointer; border-radius: 4px;
-}
-.wk-gbtn:hover { background: var(--frost-hair-soft); color: var(--frost-ink); }
-.wk-gbtn.danger:hover { color: var(--frost-rose); }
-.wk-input, .wk-textarea {
-  flex: 1; min-width: 0; width: 100%; background: transparent; border: 1px solid transparent; border-radius: 6px;
-  color: var(--frost-ink); font-family: inherit; font-size: 14px; line-height: 1.6; padding: 3px 6px; resize: none; overflow: hidden;
-}
-.wk-input:hover, .wk-textarea:hover { border-color: var(--frost-hair-soft); }
-.wk-input:focus, .wk-textarea:focus { outline: none; border-color: var(--frost-ice-deep); background: var(--frost-panel-flat); }
-.wk-textarea.h1 { font-size: 21px; font-weight: 650; }
-.wk-textarea.h2 { font-size: 17px; font-weight: 650; }
-.wk-textarea.h3 { font-size: 14.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.08em; }
-.wk-type {
-  flex: none; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.1em; text-transform: uppercase;
-  background: transparent; border: 1px solid var(--frost-hair-soft); border-radius: 5px; color: var(--frost-steel);
-  padding: 3px 4px; cursor: pointer; margin-top: 3px;
-}
-.wk-addbar { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--frost-hair); flex-wrap: wrap; }
-.wk-addbar select {
-  font-family: var(--frost-mono); font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase;
-  background: var(--frost-panel-flat); border: 1px solid var(--frost-hair); border-radius: 6px;
-  color: var(--frost-steel); padding: 5px 7px;
-}
-.wk-add { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--frost-hair); background: transparent; color: var(--frost-ink); font-size: 12px; cursor: pointer; }
-.wk-add:hover { border-color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
-
-.wk-hit { display: block; width: 100%; text-align: left; padding: 8px; border-radius: 7px; border: 1px solid transparent; background: transparent; cursor: pointer; color: var(--frost-ink); }
-.wk-hit:hover { background: var(--frost-panel-flat); border-color: var(--frost-hair-soft); }
-.wk-hit-title { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
-.wk-hit-snip { display: block; margin-top: 2px; font-size: 11px; color: var(--frost-steel); line-height: 1.45; }
-.wk-hit-tag { font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.14em; color: var(--frost-ice-deep); text-transform: uppercase; }
-
-.wk-modal-scrim { position: fixed; inset: 0; background: rgba(6, 10, 16, 0.62); backdrop-filter: blur(3px); display: flex; align-items: center; justify-content: center; z-index: 80; }
-.wk-modal { width: min(520px, 92vw); max-height: 76vh; display: flex; flex-direction: column; border-radius: 12px; border: 1px solid var(--frost-hair-strong); background: var(--frost-panel); box-shadow: var(--frost-shadow-lift); overflow: hidden; }
-.wk-modal-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--frost-hair); }
-.wk-modal-title { font-family: var(--frost-mono); font-size: 9.5px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--frost-steel); }
-.wk-modal-x { margin-left: auto; background: transparent; border: 0; color: var(--frost-steel); font-size: 15px; cursor: pointer; }
-.wk-modal-body { padding: 8px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.wk-modal-empty { padding: 18px; text-align: center; font-size: 12px; color: var(--frost-steel); }
-
-@media (max-width: 820px) {
-  .wk-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 34vh) minmax(0, 1fr); }
-  .wk-rail { border-right: 0; border-bottom: 1px solid var(--frost-hair); }
-  .wk-paper-wrap { padding: 18px 14px 60px; }
-  .wk-title { font-size: 24px; }
-  h1.wk-title { font-size: 25px; }
-  .wk-file-btn, .wk-gbtn { min-height: 30px; }
-  .wk-gutter { opacity: 1; }
-  /* the block-type select is fixed-width; give the block content the full line
-     and let the select drop beneath it, so text is never squeezed or clipped */
-  .wk-edit-row { flex-wrap: wrap; row-gap: 4px; }
-  .wk-edit-row > *:not(.wk-gutter):not(.wk-type) { flex: 1 1 100%; }
-  .wk-type { margin-left: auto; }
-  .wk-gbtn { width: 24px; }
-  .wk-file { flex-wrap: wrap; row-gap: 6px; }
+@media (max-width: 760px) {
+  .wk-mobile-add { bottom: calc(68px + env(safe-area-inset-bottom)); }
 }
 `;
 
-/* ------------------------------------------------------------------ model */
+const SEARCH_DELAY = 220;
 
-type BlockType = PageBlock["type"];
-
-const TYPE_LABEL: Record<BlockType, string> = {
-  paragraph: "Text",
-  heading: "Heading",
-  todo: "Checklist",
-  bullet: "Bullet",
-  divider: "Divider",
-  table: "Table",
-  shortcut: "Mention",
-  attachment: "File",
-};
-
-/** Every insertable row. Deliberately no database / no columns. */
-const INSERT_TYPES: BlockType[] = [
-  "paragraph",
-  "heading",
-  "todo",
-  "bullet",
-  "divider",
-  "table",
-  "shortcut",
-  "attachment",
-];
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Index of the block row currently being HTML5-dragged across the page, shared
- *  between rows because dataTransfer.getData() is not readable during dragover. */
-let dragFrom = -1;
-
-function uid(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `b-${Math.random().toString(36).slice(2)}-${Date.now()}`;
-}
-
-function buildBlock(type: BlockType): PageBlock {
-  switch (type) {
-    case "divider":
-      return { type: "divider" };
-    case "todo":
-      return { type: "todo", text: "", checked: false };
-    case "bullet":
-      return { type: "bullet", text: "" };
-    case "heading":
-      return { type: "heading", text: "", level: 2 };
-    case "table":
-      return { type: "table", rows: [["", "", ""], ["", "", ""]] };
-    case "shortcut":
-      return { type: "shortcut", label: "", href: "" };
-    case "attachment":
-      return { type: "attachment", id: uid() };
-    default:
-      return { type: "paragraph", text: "" };
-  }
-}
-
-/**
- * Coerce stored content into the flat family. Rows from the retired editor —
- * `columns` lanes and `database` links — are dropped on purpose (a database
- * link held no content; a lane row can only be represented by picking one
- * lane). Unknown shapes are dropped too, so a corrupt page can never crash
- * the reader.
- */
-function normalizeContent(raw: unknown): PageBlock[] {
-  if (!Array.isArray(raw)) return [];
-  const out: PageBlock[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object") continue;
-    const b = entry as Record<string, unknown>;
-    const type = b.type;
-    if (type === "paragraph" || type === "heading") {
-      const level = b.level === 1 || b.level === 2 || b.level === 3 ? b.level : undefined;
-      out.push({
-        type,
-        text: typeof b.text === "string" ? b.text : "",
-        ...(type === "heading" ? { level: level ?? 2 } : {}),
-      });
-    } else if (type === "todo") {
-      out.push({ type: "todo", text: typeof b.text === "string" ? b.text : "", checked: b.checked === true });
-    } else if (type === "bullet") {
-      out.push({ type: "bullet", text: typeof b.text === "string" ? b.text : "" });
-    } else if (type === "divider") {
-      out.push({ type: "divider" });
-    } else if (type === "table") {
-      const rows = Array.isArray(b.rows)
-        ? (b.rows as unknown[]).map((r) =>
-            Array.isArray(r) ? r.map((c) => (typeof c === "string" ? c : "")) : [],
-          )
-        : [];
-      if (rows.length) out.push({ type: "table", rows });
-    } else if (type === "shortcut") {
-      out.push({
-        type: "shortcut",
-        label: typeof b.label === "string" ? b.label : "",
-        href: typeof b.href === "string" ? b.href : "",
-        ...(b.ticked === true ? { ticked: true } : {}),
-      });
-    } else if (type === "attachment") {
-      if (typeof b.id === "string" && b.id.trim()) out.push({ type: "attachment", id: b.id.trim() });
-    }
-    /* columns / database / anything else: dropped */
-  }
-  return out;
-}
-
-function pageText(page: PageNode): string {
-  const parts: string[] = [];
-  for (const b of normalizeContent(page.content)) {
-    if (b.type === "table") parts.push(b.rows.flat().join(" "));
-    else if (b.type === "shortcut") parts.push(b.label);
-    else if ("text" in b) parts.push(b.text);
-  }
-  return parts.join(" ").replace(/\s+/g, " ").trim();
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-type PillKind = "page" | "task" | "event" | "link";
-
-function pillKind(href: string): PillKind {
-  if (href.startsWith("page:") || href.startsWith("/docs?page=")) return "page";
-  if (href.startsWith("task:") || href.startsWith("/kanban?card=")) return "task";
-  if (href.startsWith("event:") || href.startsWith("/chronology?event=")) return "event";
-  return "link";
-}
-
-function pageIdOf(href: string): string | null {
-  if (href.startsWith("page:")) return href.slice(5);
-  if (href.startsWith("/docs?page=")) return href.slice("/docs?page=".length);
-  return null;
-}
-
-function relativeDay(iso: string): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "";
-  const diff = Math.round((then - Date.now()) / 86_400_000);
-  if (diff === 0) return "Today";
-  if (diff === -1) return "Yesterday";
-  if (diff > 0 && diff < 7) return `In ${diff} days`;
-  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-}
-
-type SearchHit = {
-  pageId: string;
-  title: string;
-  icon: string | null;
-  snippet: string;
-  match: "title" | "content" | "file";
-};
-
-type MentionTab = "page" | "task" | "event";
-type TaskOption = { id: string; boardId: string; title: string };
-type EventOption = { id: string; title: string; startsAt: string };
-
-/* ------------------------------------------------------------------- page */
+type PickTab = "page" | "task" | "event";
+type PickOption = { href: string; label: string; kind: PickTab };
 
 export function WorkspacePage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const owner = useMemo(() => (user ? displayNameOf(user) : "you"), [user]);
 
   const [pages, setPages] = useState<PageNode[]>([]);
   const [files, setFiles] = useState<PageAttachment[]>([]);
+  const [tree, setTree] = useState<StudioTree>(() => emptyTree());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [mode, setMode] = useState<"read" | "edit">("read");
-  const [view, setView] = useState<"pages" | "files">("pages");
-
   const [title, setTitle] = useState("");
   const [blocks, setBlocks] = useState<PageBlock[]>([]);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
-  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [titleEditing, setTitleEditing] = useState(false);
 
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SearchHit[]>([]);
-
+  const [results, setResults] = useState<string[] | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pick, setPick] = useState<{ index: number; tab: PickTab } | null>(null);
   const [preview, setPreview] = useState<PageAttachment | null>(null);
   const [previewOpener, setPreviewOpener] = useState<HTMLElement | null>(null);
-
   const [deleteTarget, setDeleteTarget] = useState<PageNode | null>(null);
-  const [mention, setMention] = useState<{ index: number; tab: MentionTab } | null>(null);
-  const [tasks, setTasks] = useState<TaskOption[]>([]);
-  const [events, setEvents] = useState<EventOption[]>([]);
+  const [pageMenuOpen, setPageMenuOpen] = useState(false);
+  const pageMenuRef = useRef<HTMLDivElement | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState<number | null>(null);
 
-  const titleRef = useRef<HTMLInputElement | null>(null);
   const saveTimer = useRef<number | null>(null);
-  const pendingRef = useRef<{ id: string; content: PageBlock[] | null; title: string | null } | null>(null);
-  const loadedIdRef = useRef<string | null>(null);
+  const pending = useRef<{ id: string; content: PageBlock[]; title: string | null } | null>(null);
+  const loadedId = useRef<string | null>(null);
+  const treeTimer = useRef<number | null>(null);
+  const treeLoaded = useRef(false);
 
-  const selected = useMemo(() => pages.find((p) => p.id === selectedId) ?? null, [pages, selectedId]);
-  const selectedFiles = useMemo(() => files.filter((f) => f.pageId === selectedId), [files, selectedId]);
+  // page-actions menu: close on outside click or Escape
+  useEffect(() => {
+    if (!pageMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target;
+      if (pageMenuRef.current && t instanceof Node && pageMenuRef.current.contains(t)) return;
+      if (t instanceof Element && t.closest('[aria-haspopup="menu"]')) return;
+      setPageMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPageMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [pageMenuOpen]);
 
-  /* ---------- loaders ---------- */
-
-  const loadFiles = async (list: PageNode[]): Promise<PageAttachment[]> => {
-    const group = await Promise.all(
-      list.map(async (p) => {
-        try {
-          const res = await fetch(`/api/user/pages/${p.id}/attachments`, { credentials: "include" });
-          if (!res.ok) return [] as PageAttachment[];
-          const body = (await res.json()) as { attachments?: PageAttachment[] };
-          return (Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({
-            ...a,
-            pageTitle: p.title,
-          }));
-        } catch {
-          return [] as PageAttachment[];
-        }
-      }),
+  const selected = useMemo(
+    () => pages.find((p) => p.id === selectedId) ?? null,
+    [pages, selectedId],
+  );
+  const pageFiles = useMemo(
+    () => (selected ? files.filter((f) => f.pageId === selected.id) : []),
+    [files, selected],
+  );
+  const looseFiles = useMemo(() => {
+    const ids = new Set(
+      blocks.filter((b) => b.type === "attachment").map((b) => (b.type === "attachment" ? b.id : "")),
     );
-    return group.flat();
-  };
+    return pageFiles.filter((f) => !f.blockId || !ids.has(f.blockId));
+  }, [pageFiles, blocks]);
+
+  /* ------------------------------------------------------------ load */
 
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const res = await fetch("/api/user/pages", { credentials: "include" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.json()) as { pages?: PageNode[] };
+        const [pagesBody, prefsBody] = await Promise.all([
+          api<{ pages?: PageNode[] }>("/api/user/pages"),
+          api<{ prefs?: { wkStudio?: unknown } }>("/api/user/prefs").catch(
+            () => ({ prefs: undefined }) as { prefs?: { wkStudio?: unknown } },
+          ),
+        ]);
         if (!alive) return;
-        const list = Array.isArray(body.pages) ? body.pages : [];
+        const list = Array.isArray(pagesBody.pages) ? pagesBody.pages : [];
         setPages(list);
-        const wanted = searchParams.get("page");
-        setSelectedId((wanted && list.some((p) => p.id === wanted) ? wanted : null) ?? list[0]?.id ?? null);
-        void loadFiles(list).then((all) => {
-          if (alive) setFiles(all);
-        });
+        setTree(sanitizeTree((prefsBody.prefs ?? {}).wkStudio));
+        treeLoaded.current = true;
+        const wanted = new URLSearchParams(window.location.search).get("page");
+        const first = list.find((p) => p.id === wanted) ?? list[0] ?? null;
+        setSelectedId(first ? first.id : null);
+        if (new URLSearchParams(window.location.search).get("add") === "1") setPaletteOpen(true);
+        const all = await Promise.all(
+          list.map(async (p) => {
+            try {
+              const body = await api<{ attachments?: PageAttachment[] }>(`/api/user/pages/${p.id}/attachments`);
+              return (Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({
+                ...a,
+                pageTitle: p.title,
+              }));
+            } catch {
+              return [] as PageAttachment[];
+            }
+          }),
+        );
+        if (!alive) return;
+        setFiles(all.flat());
       } catch (err) {
         if (alive) setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -480,68 +273,89 @@ export function WorkspacePage() {
     return () => {
       alive = false;
     };
-    // mount-only; later ?page changes are handled by the effect below
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* ---------- deep link: /docs?page=<id> ---------- */
+  /* deep link: /docs?page=<id> */
   useEffect(() => {
     const wanted = searchParams.get("page");
     if (!wanted || loading) return;
     setSelectedId((cur) => (cur === wanted ? cur : pages.some((p) => p.id === wanted) ? wanted : cur));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, loading, pages]);
 
-  /* ---------- selection → drafts ---------- */
+  /* selection → drafts (flushes whatever the last page still owed the server) */
   useEffect(() => {
     if (!selected) {
       setTitle("");
       setBlocks([]);
       return;
     }
-    if (loadedIdRef.current === selected.id) return;
+    if (loadedId.current === selected.id) return;
     if (saveTimer.current) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const pending = pendingRef.current;
-    if (pending) {
-      pendingRef.current = null;
-      void persist(pending.id, pending.title, pending.content);
+    const owed = pending.current;
+    if (owed) {
+      pending.current = null;
+      void persist(owed.id, owed.title, owed.content);
     }
-    loadedIdRef.current = selected.id;
+    loadedId.current = selected.id;
     setTitle(selected.title || "Untitled");
     setBlocks(normalizeContent(selected.content));
+    setEditing(null);
     setSaveState("idle");
-    setMode("read");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
 
-  /* ---------- search ---------- */
+  /* tree search — the same server endpoint the old shelf used */
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2) {
-      setHits([]);
+      setResults(null);
       return;
     }
+    let alive = true;
+    setResults([]);
     const timer = window.setTimeout(() => {
       (async () => {
         try {
-          const res = await fetch(`/api/user/pages/search?q=${encodeURIComponent(q)}&limit=20`, {
-            credentials: "include",
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const body = (await res.json()) as { results?: SearchHit[] };
-          setHits(Array.isArray(body.results) ? body.results : []);
+          const body = await api<{ results?: Array<{ id?: string }> }>(
+            `/api/user/pages/search?q=${encodeURIComponent(q)}&limit=20`,
+          );
+          if (!alive) return;
+          setResults(
+            (Array.isArray(body.results) ? body.results : [])
+              .map((r) => r.id)
+              .filter((id): id is string => typeof id === "string"),
+          );
         } catch {
-          setHits([]);
+          if (alive) setResults([]);
         }
       })();
-    }, 220);
-    return () => window.clearTimeout(timer);
+    }, SEARCH_DELAY);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
   }, [query]);
 
-  /* ---------- persistence ---------- */
+  /* "/" anywhere outside a field opens the palette */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement;
+      const tag = el?.tagName ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (el as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      setPaletteOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /* ------------------------------------------------------- persistence */
 
   const persist = async (id: string, nextTitle: string | null, content: PageBlock[] | null) => {
     setSaveState("saving");
@@ -549,15 +363,11 @@ export function WorkspacePage() {
       const payload: Record<string, unknown> = {};
       if (nextTitle !== null) payload.title = nextTitle.trim() || "Untitled";
       if (content !== null) payload.content = content;
-      const res = await fetch(`/api/user/pages/${id}`, {
+      const body = await api<{ page?: PageNode }>(`/api/user/pages/${id}`, {
         method: "PATCH",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json().catch(() => null)) as { page?: PageNode } | null;
-      const saved = body?.page;
+      const saved = body.page;
       setPages((prev) =>
         prev.map((p) =>
           p.id === id
@@ -571,22 +381,21 @@ export function WorkspacePage() {
         ),
       );
       setSaveState("saved");
-      window.setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 1600);
+      window.setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 2200);
     } catch {
-      setSaveState("idle");
+      setSaveState("error");
     }
   };
 
-  /** Autosave 700 ms after the last keystroke. */
   const scheduleSave = (nextBlocks: PageBlock[], nextTitle?: string) => {
-    if (!selected) return;
-    pendingRef.current = { id: selected.id, content: nextBlocks, title: nextTitle ?? null };
+    if (!selectedId) return;
+    pending.current = { id: selectedId, content: nextBlocks, title: nextTitle ?? null };
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
-      const pending = pendingRef.current;
-      pendingRef.current = null;
+      const owed = pending.current;
+      pending.current = null;
       saveTimer.current = null;
-      if (pending) void persist(pending.id, pending.title, pending.content);
+      if (owed) void persist(owed.id, owed.title, owed.content);
     }, 700);
   };
 
@@ -595,122 +404,104 @@ export function WorkspacePage() {
     scheduleSave(next);
   };
 
-  const patchBlock = (index: number, next: PageBlock) => {
+  const patchBlock = (index: number, next: PageBlock) =>
+    updateBlocks(blocks.map((b, i) => (i === index ? next : b)));
+
+  const insertBlock = (index: number, block: PageBlock): number => {
     const copy = blocks.slice();
-    copy[index] = next;
+    copy.splice(index, 0, block);
     updateBlocks(copy);
+    return index;
   };
 
-  const addBlock = (type: BlockType) => {
-    const copy = blocks.slice();
-    copy.push(buildBlock(type));
-    updateBlocks(copy);
-    if (type === "shortcut") setMention({ index: copy.length - 1, tab: "page" });
-  };
-
-  const removeBlock = (index: number) => updateBlocks(blocks.filter((_, i) => i !== index));
-
-  const moveBlock = (index: number, delta: number) => {
-    const to = index + delta;
-    if (to < 0 || to >= blocks.length) return;
-    const copy = blocks.slice();
-    const [row] = copy.splice(index, 1);
-    copy.splice(to, 0, row);
-    updateBlocks(copy);
-  };
-
-  const convertBlock = (index: number, type: BlockType) => {
-    const cur = blocks[index];
-    if (!cur || cur.type === type) return;
-    const text = "text" in cur ? cur.text : cur.type === "shortcut" ? cur.label : "";
-    let next: PageBlock;
-    switch (type) {
-      case "heading":
-        next = { type: "heading", text, level: 2 };
-        break;
-      case "todo":
-        next = { type: "todo", text, checked: false };
-        break;
-      case "bullet":
-        next = { type: "bullet", text };
-        break;
-      case "divider":
-        next = { type: "divider" };
-        break;
-      case "table":
-        next = { type: "table", rows: [["", "", ""], ["", "", ""]] };
-        break;
-      case "shortcut":
-        next = { type: "shortcut", label: text, href: cur.type === "shortcut" ? cur.href : "" };
-        break;
-      case "attachment":
-        next = { type: "attachment", id: cur.type === "attachment" ? cur.id : uid() };
-        break;
-      default:
-        next = { type: "paragraph", text };
+  const addFromPalette = (item: PaletteItem) => {
+    setPaletteOpen(false);
+    const block = emptyBlock(item.type);
+    if (!block) return;
+    const at = editing !== null ? editing + 1 : blocks.length;
+    const index = insertBlock(at, block);
+    if (block.type === "shortcut") {
+      setPick({ index, tab: "page" });
+      return;
     }
-    patchBlock(index, next);
+    if (block.type === "attachment") return;
+    if (block.type === "divider") return;
+    setEditing(index);
   };
 
-  /* ---------- page actions ---------- */
+  const removeBlock = (index: number) => {
+    updateBlocks(blocks.filter((_, i) => i !== index));
+    setEditing(null);
+  };
 
-  const createPage = async () => {
-    setBusy(true);
-    try {
-      const res = await fetch("/api/user/pages", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "Untitled" }),
+  const moveBlock = (from: number, to: number) => {
+    if (from === to || to < 0 || to > blocks.length) return;
+    const copy = blocks.slice();
+    const [row] = copy.splice(from, 1);
+    copy.splice(to > from ? to - 1 : to, 0, row);
+    updateBlocks(copy);
+  };
+
+  /* ---------------------------------------------------------- tree ops */
+
+  const saveTree = (next: StudioTree) => {
+    setTree(next);
+    if (!treeLoaded.current) return;
+    if (treeTimer.current) window.clearTimeout(treeTimer.current);
+    treeTimer.current = window.setTimeout(() => {
+      void api("/api/user/prefs", {
+        method: "PATCH",
+        body: JSON.stringify({ wkStudio: next }),
+      }).catch(() => {
+        /* view state only — a failed write must never block the editor */
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const body = (await res.json()) as { page?: PageNode };
-      if (!body.page) throw new Error("no page");
-      const page = body.page;
-      setPages((prev) => [...prev, page]);
-      setSelectedId(page.id);
-      loadedIdRef.current = page.id;
-      setTitle(page.title);
-      setBlocks([]);
-      setMode("edit");
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.set("page", page.id);
-          return next;
-        },
-        { replace: true },
-      );
-      window.setTimeout(() => {
-        titleRef.current?.focus();
-        titleRef.current?.select();
-      }, 30);
+    }, 500);
+  };
+
+  /* ------------------------------------------------------------ files */
+
+  const uploadFiles = async (pageId: string, blockId: string | null, picked: File[]) => {
+    const created: PageAttachment[] = [];
+    for (const file of picked) {
+      const form = new FormData();
+      form.append("file", file);
+      if (blockId && isUuid(blockId)) form.append("blockId", blockId);
+      try {
+        const res = await fetch(`/api/user/pages/${pageId}/attachments`, {
+          method: "POST",
+          credentials: "include",
+          body: form,
+        });
+        if (!res.ok) continue;
+        const body = (await res.json()) as { attachment?: PageAttachment };
+        if (body.attachment) created.push({ ...body.attachment, pageTitle: selected?.title ?? "" });
+      } catch {
+        /* skip this file, keep the rest */
+      }
+    }
+    if (created.length) setFiles((prev) => [...prev, ...created]);
+    return created;
+  };
+
+  const removeAttachment = async (att: PageAttachment) => {
+    try {
+      const res = await fetch(`/api/user/attachments/${att.id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) return;
+      setFiles((prev) => prev.filter((f) => f.id !== att.id));
     } catch {
-      /* keep the rail usable */
-    } finally {
-      setBusy(false);
+      /* keep the row */
     }
   };
 
-  const deletePage = async (page: PageNode) => {
-    setDeleteTarget(null);
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/user/pages/${page.id}`, { method: "DELETE", credentials: "include" });
-      if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
-      const rest = pages.filter((p) => p.id !== page.id);
-      setPages(rest);
-      setFiles((prev) => prev.filter((f) => f.pageId !== page.id));
-      if (selectedId === page.id) {
-        loadedIdRef.current = null;
-        setSelectedId(rest[0]?.id ?? null);
-      }
-    } catch {
-      /* leave the row in place */
-    } finally {
-      setBusy(false);
-    }
+  const openPreview = (att: PageAttachment, opener: HTMLElement | null) => {
+    setPreviewOpener(opener);
+    setPreview(att);
   };
+
+  /* ------------------------------------------------------- page actions */
 
   const openPage = (id: string) => {
     setSelectedId(id);
@@ -724,124 +515,55 @@ export function WorkspacePage() {
     );
   };
 
+  const createPage = async () => {
+    try {
+      const body = await api<{ page?: PageNode }>("/api/user/pages", {
+        method: "POST",
+        body: JSON.stringify({ title: "Untitled" }),
+      });
+      const page = body.page;
+      if (!page) return;
+      setPages((prev) => [...prev, page]);
+      openPage(page.id);
+      loadedId.current = null;
+      window.setTimeout(() => setTitleEditing(true), 40);
+    } catch {
+      /* keep the module usable */
+    }
+  };
+
   const commitTitle = () => {
     if (!selected) return;
+    setTitleEditing(false);
     const next = title.trim() || "Untitled";
+    setTitle(next);
     if (next === selected.title) return;
     void persist(selected.id, next, null);
   };
 
-  /* ---------- attachments ---------- */
-
-  const uploadFiles = async (pageId: string, blockId: string | null, picked: File[]) => {
-    const created: PageAttachment[] = [];
-    for (const file of picked) {
-      const form = new FormData();
-      form.append("file", file);
-      /* the server validates blockId as a UUID; an attachment block written by an
-         older editor revision could carry another shape — upload page-level then */
-      if (blockId && UUID_RE.test(blockId)) form.append("blockId", blockId);
-      try {
-        const res = await fetch(`/api/user/pages/${pageId}/attachments`, {
-          method: "POST",
-          credentials: "include",
-          body: form,
-        });
-        if (!res.ok) continue;
-        const body = (await res.json()) as { attachment?: PageAttachment };
-        if (body.attachment) created.push(body.attachment);
-      } catch {
-        /* skip this file, keep the rest */
-      }
-    }
-    if (created.length) {
-      setFiles((prev) => [...prev, ...created.map((a) => ({ ...a, pageTitle: selected?.title ?? "" }))]);
-    }
-    return created;
-  };
-
-  const removeAttachment = async (att: PageAttachment) => {
+  const deletePage = async (page: PageNode) => {
+    setDeleteTarget(null);
     try {
-      const res = await fetch(`/api/user/attachments/${att.id}`, {
+      const res = await fetch(`/api/user/pages/${page.id}`, {
         method: "DELETE",
         credentials: "include",
       });
-      if (!res.ok) return;
-      setFiles((prev) => prev.filter((f) => f.id !== att.id));
+      if (!res.ok && res.status !== 404) return;
+      const rest = pages.filter((p) => p.id !== page.id);
+      setPages(rest);
+      setFiles((prev) => prev.filter((f) => f.pageId !== page.id));
+      if (selectedId === page.id) {
+        loadedId.current = null;
+        setSelectedId(rest[0]?.id ?? null);
+      }
+      saveTree({
+        ...tree,
+        pinned: tree.pinned.filter((id) => id !== page.id),
+      });
     } catch {
-      /* leave the row */
+      /* leave the row in place */
     }
   };
-
-  const openPreview = (att: PageAttachment, opener: HTMLElement | null) => {
-    setPreviewOpener(opener);
-    setPreview(att);
-  };
-
-  /* ---------- mentions ---------- */
-
-  const mentionLoaded = useRef(false);
-  useEffect(() => {
-    if (!mention || mentionLoaded.current) return;
-    let alive = true;
-    mentionLoaded.current = true;
-    (async () => {
-      try {
-        const boardsRes = await fetch("/api/user/boards", { credentials: "include" });
-        const boardsBody = (await boardsRes.json()) as { boards?: Array<{ id: string; name: string }> };
-        const boards = Array.isArray(boardsBody.boards) ? boardsBody.boards : [];
-        const perBoard = await Promise.all(
-          boards.map(async (b) => {
-            try {
-              const res = await fetch(`/api/user/boards/${b.id}`, { credentials: "include" });
-              const body = (await res.json()) as { cards?: Array<{ id: string; title: string }> };
-              return (Array.isArray(body.cards) ? body.cards : []).map((c) => ({
-                id: c.id,
-                boardId: b.id,
-                title: c.title,
-              }));
-            } catch {
-              return [] as TaskOption[];
-            }
-          }),
-        );
-        const evRes = await fetch("/api/user/events", { credentials: "include" });
-        const evBody = (await evRes.json()) as {
-          events?: Array<{ id: string; title: string; startsAt?: string; starts_at?: string }>;
-        };
-        if (!alive) return;
-        setTasks(perBoard.flat());
-        setEvents(
-          (Array.isArray(evBody.events) ? evBody.events : []).map((e) => ({
-            id: e.id,
-            title: e.title,
-            startsAt: e.startsAt ?? e.starts_at ?? "",
-          })),
-        );
-      } catch {
-        /* pages are already in memory; the modal still works */
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [mention]);
-
-  const applyMention = (href: string, label: string) => {
-    if (!mention) return;
-    const copy = blocks.slice();
-    const cur = copy[mention.index];
-    const base: ShortcutBlock =
-      cur && cur.type === "shortcut"
-        ? { ...cur, href, label: cur.label.trim() ? cur.label : label }
-        : { type: "shortcut", href, label };
-    if (mention.index >= copy.length) copy.push(base);
-    else copy[mention.index] = base;
-    setMention(null);
-    updateBlocks(copy);
-  };
-
-  /* ---------- render helpers ---------- */
 
   const navigateHref = (href: string) => {
     const pageId = pageIdOf(href);
@@ -864,236 +586,195 @@ export function WorkspacePage() {
     window.open(href, "_blank", "noopener");
   };
 
-  const toggleTodo = (index: number) => {
-    const cur = blocks[index];
-    if (!cur || cur.type !== "todo") return;
-    updateBlocks(blocks.map((b, i) => (i === index ? { ...cur, checked: !cur.checked } : b)));
-  };
+  /* ------------------------------------------------------------ render */
 
-  const filteredPages = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (q.length < 2) return pages;
-    return pages.filter(
-      (p) => p.title.toLowerCase().includes(q) || pageText(p).toLowerCase().includes(q),
-    );
-  }, [pages, query]);
+  const infoHistory = useMemo(() => {
+    if (!selected) return [];
+    const rows = [{ when: relativeDay(selected.createdAt), what: `Created by ${owner}` }];
+    if (selected.updatedAt !== selected.createdAt) {
+      rows.push({ when: relativeDay(selected.updatedAt), what: `Edited by ${owner}` });
+    }
+    return rows.reverse();
+  }, [selected, owner]);
 
-  const filteredFiles = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (q.length < 2) return files;
-    return files.filter(
-      (f) => f.filename.toLowerCase().includes(q) || (f.pageTitle ?? "").toLowerCase().includes(q),
-    );
-  }, [files, query]);
+  const infoLinked = useMemo(() => {
+    if (!selected) return [];
+    return normalizeContent(selected.content)
+      .filter((b) => b.type === "shortcut" && b.href)
+      .map((b) => {
+        const row = b as { href: string; label: string };
+        return { href: row.href, label: row.label || row.href, kind: pillKind(row.href).toUpperCase() };
+      });
+  }, [selected]);
 
-  /* ---------- render ---------- */
+  const parentPage = selected ? pages.find((p) => p.id === tree.parent[selected.id]) ?? null : null;
+  const selectedSection = selected ? sectionOf(tree, selected.id) : "research";
 
-  if (loading) {
-    return (
-      <div className="fc-page wk">
-        <style>{CSS}</style>
-        <header className="fc-head wk-head">
-          <div className="wk-head-main">
-            <h1 className="fc-title">Workstation</h1>
-            <span className="fc-subtitle">Documents and files, read first.</span>
-          </div>
-        </header>
-        <div className="wk-empty">Loading the workstation…</div>
-      </div>
-    );
-  }
-
-  const readBlocks = selected ? normalizeContent(selected.content) : [];
+  const saveLabel = !selected
+    ? ""
+    : saveState === "saving"
+      ? "Saving…"
+      : saveState === "error"
+        ? "Not saved — the next keystroke retries"
+        : saveState === "saved"
+          ? "✓ Saved just now"
+          : `✓ Saved ${relativeDay(selected.updatedAt)}`;
 
   return (
-    <div className="fc-page wk">
+    <div className="fc-page wk-studio">
       <style>{CSS}</style>
-
-      <header className="fc-head wk-head">
-        <div className="wk-head-main">
-          <h1 className="fc-title">Workstation</h1>
-          <span className="fc-subtitle">
-            {pages.length} {pages.length === 1 ? "document" : "documents"} · {files.length}{" "}
-            {files.length === 1 ? "file" : "files"}
-          </span>
+      <header className="fc-head">
+        <div className="fc-head-main">
+          <div>
+            <span className="wk-caps">Workstation</span>
+            <h1 className="fc-title">Studio</h1>
+          </div>
         </div>
         <div className="wk-head-actions">
-          <span className={`wk-save${saveState !== "idle" ? " on" : ""}`} aria-live="polite">
-            {saveState === "saving" ? "Saving" : saveState === "saved" ? "Saved" : ""}
-          </span>
-          {selected ? (
-            <button
-              type="button"
-              className={mode === "edit" ? "btn btn-primary" : "btn"}
-              onClick={() => {
-                if (mode === "edit") {
-                  const pending = pendingRef.current;
-                  if (pending) {
-                    pendingRef.current = null;
-                    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-                    saveTimer.current = null;
-                    void persist(pending.id, pending.title, pending.content);
-                  }
-                  setMode("read");
-                } else {
-                  setMode("edit");
-                }
-              }}
-            >
-              {mode === "edit" ? "Done" : "Edit"}
-            </button>
-          ) : null}
-          <button type="button" className="btn btn-primary" onClick={() => void createPage()} disabled={busy}>
-            New page
+          <button type="button" className="wk-btn primary" onClick={() => void createPage()}>
+            <span aria-hidden="true">＋</span> New page
           </button>
         </div>
       </header>
 
-      <div className="fc-body wk-body">
-        <aside className="wk-rail" aria-label="Workstation index">
-          <div className="wk-search">
-            <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
-              <circle cx="7" cy="7" r="4.2" />
-              <path d="M10.4 10.4 14 14" />
-            </svg>
-            <input
-              type="search"
-              value={query}
-              placeholder={view === "files" ? "Search files" : "Search documents"}
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label="Search the workstation"
-            />
-          </div>
+      {loadError ? (
+        <div className="wk-panel" style={{ padding: 16 }}>
+          <p style={{ margin: 0, fontSize: 12.6, color: "#b91c1c" }}>
+            The workstation could not load: {loadError}
+          </p>
+        </div>
+      ) : null}
 
-          <div className="wk-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "pages"}
-              className={`wk-tab${view === "pages" ? " on" : ""}`}
-              onClick={() => setView("pages")}
-            >
-              Pages
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "files"}
-              className={`wk-tab${view === "files" ? " on" : ""}`}
-              onClick={() => setView("files")}
-            >
-              Files
-            </button>
-          </div>
-
-          {loadError ? <p className="wk-empty">Could not load pages ({loadError}).</p> : null}
-
-          <div className="wk-list">
-            {query.trim().length >= 2 && hits.length > 0
-              ? hits.map((hit) => (
-                  <button
-                    key={`hit-${hit.pageId}-${hit.match}`}
-                    type="button"
-                    className="wk-hit"
-                    onClick={() => {
-                      openPage(hit.pageId);
-                      setView("pages");
-                      setQuery("");
-                    }}
-                  >
-                    <span className="wk-hit-title">
-                      <span>{hit.icon || "◆"}</span>
-                      <span>{hit.title || "Untitled"}</span>
-                      <span className="wk-hit-tag">{hit.match}</span>
-                    </span>
-                    <span className="wk-hit-snip">{hit.snippet}</span>
-                  </button>
-                ))
-              : null}
-
-            {view === "pages"
-              ? filteredPages.map((page) => (
-                  <div key={page.id} className="wk-rowwrap">
-                    <button
-                      type="button"
-                      className={`wk-row${page.id === selectedId ? " on" : ""}`}
-                      style={{ flex: 1 }}
-                      onClick={() => openPage(page.id)}
-                    >
-                      <span className="wk-row-ico">{page.icon || "◆"}</span>
-                      <span className="wk-row-main">
-                        <span className="wk-row-title">{page.title || "Untitled"}</span>
-                        <span className="wk-row-sub">
-                          {pageText(page).slice(0, 60) || relativeDay(page.updatedAt)}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="wk-row-x"
-                      aria-label={`Delete ${page.title || "Untitled"}`}
-                      title="Delete page"
-                      onClick={() => setDeleteTarget(page)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))
-              : filteredFiles.map((file) => (
-                  <button
-                    key={file.id}
-                    type="button"
-                    className="wk-row"
-                    onClick={(e) => openPreview(file, e.currentTarget)}
-                  >
-                    <span className="wk-row-ico">▤</span>
-                    <span className="wk-row-main">
-                      <span className="wk-row-title">{file.filename}</span>
-                      <span className="wk-row-sub">
-                        {formatBytes(file.size)} · {file.pageTitle || "Untitled"}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-
-            {view === "pages" && filteredPages.length === 0 ? (
-              <p className="wk-empty">
-                {query ? "No documents match." : "No documents yet — start one below."}
-              </p>
-            ) : null}
-            {view === "files" && filteredFiles.length === 0 ? (
-              <p className="wk-empty">
-                {query ? "No files match." : "No files yet. Attach one inside a document."}
-              </p>
-            ) : null}
-          </div>
-
-          <div className="wk-rail-foot">
-            <button type="button" className="btn" onClick={() => void createPage()} disabled={busy}>
-              + New
-            </button>
-          </div>
+      <div className="wk-grid">
+        <aside className="wk-panel wk-panel-tree" aria-label="Pages">
+          <StudioTreePanel
+            pages={pages}
+            tree={tree}
+            selectedId={selectedId}
+            query={query}
+            results={results}
+            onQuery={setQuery}
+            onOpen={openPage}
+            onNew={() => void createPage()}
+            onPin={(id: string) => saveTree(togglePin(tree, id))}
+            onSection={(id, section) => saveTree(setSection(tree, id, section))}
+            onParent={(id, parentId) => saveTree(setParent(tree, id, parentId))}
+            onDelete={(id) => {
+              const page = pages.find((p) => p.id === id);
+              if (page) setDeleteTarget(page);
+            }}
+          />
         </aside>
 
-        <div className="wk-paper-wrap">
-          {!selected ? (
-            <div className="wk-paper">
-              <p className="wk-empty">
-                {pages.length ? "Pick a document on the left." : "No documents yet. Create one to get started."}
-              </p>
+        <section className="wk-panel wk-panel-editor" aria-label="Editor">
+          <div className="wk-ed-bar">
+            <span className={`wk-ed-saved${saveState === "saving" ? " saving" : ""}${saveState === "error" ? " error" : ""}`}>
+              {loading ? "Loading…" : saveLabel}
+            </span>
+            <div className="wk-ed-tools">
+              <button
+                type="button"
+                className="wk-ed-tool wk-ed-tool-add"
+                title="Add a block"
+                aria-label="Add a block"
+                onClick={() => setPaletteOpen(true)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+              <button type="button" className="wk-ed-tool" title="Share (not available yet)" aria-label="Share" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M12 16V4m0 0L8 8m4-4 4 4" />
+                  <path d="M4 16v3h16v-3" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="wk-ed-tool"
+                title="Page actions"
+                aria-label="Page actions"
+                aria-haspopup="menu"
+                aria-expanded={pageMenuOpen}
+                onClick={() => setPageMenuOpen((v) => !v)}
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.6" />
+                  <circle cx="12" cy="12" r="1.6" />
+                  <circle cx="19" cy="12" r="1.6" />
+                </svg>
+              </button>
+              {pageMenuOpen && selected ? (
+                <div ref={pageMenuRef} className="wk-tree-menu wk-ed-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPageMenuOpen(false);
+                      setTitleEditing(true);
+                    }}
+                  >
+                    Rename this page
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPageMenuOpen(false);
+                      saveTree(togglePin(tree, selected.id));
+                    }}
+                  >
+                    {isPinned(tree, selected.id) ? "Unpin from top" : "Pin to top"}
+                  </button>
+                  <div className="wk-tree-menu-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="danger"
+                    onClick={() => {
+                      setPageMenuOpen(false);
+                      setDeleteTarget(selected);
+                    }}
+                  >
+                    Delete page
+                  </button>
+                </div>
+              ) : null}
             </div>
-          ) : (
-            <article className="wk-paper">
-              <div className="wk-title-row">
-                <span className="wk-title-ico" aria-hidden="true">
-                  {selected.icon || "◆"}
+          </div>
+
+          <div className="wk-ed-scroll">
+            {!selected ? (
+              <div className="wk-ed-none">
+                <b>{pages.length ? "Pick a page on the left" : "No pages yet"}</b>
+                <span>
+                  {pages.length
+                    ? "The tree on the left holds every document in this workstation."
+                    : "Create the first page and start writing."}
                 </span>
-                {mode === "edit" ? (
+              </div>
+            ) : (
+              <article className="wk-ed">
+                <div className="wk-crumb">
+                  <span>{selectedSection.toUpperCase()}</span>
+                  {parentPage ? (
+                    <>
+                      <span className="sep">›</span>
+                      <button type="button" onClick={() => openPage(parentPage.id)}>
+                        {parentPage.title || "Untitled"}
+                      </button>
+                    </>
+                  ) : null}
+                  <span className="sep">›</span>
+                  <span className="cur">{title || "Untitled"}</span>
+                </div>
+
+                {titleEditing ? (
                   <input
-                    ref={titleRef}
-                    className="wk-title"
+                    className="wk-h1-input"
                     value={title}
-                    aria-label="Document title"
+                    autoFocus
+                    aria-label="Page title"
                     onChange={(e) => {
                       setTitle(e.target.value);
                       scheduleSave(blocks, e.target.value);
@@ -1104,98 +785,197 @@ export function WorkspacePage() {
                         e.preventDefault();
                         commitTitle();
                       }
+                      if (e.key === "Escape") {
+                        setTitle(selected.title);
+                        setTitleEditing(false);
+                      }
                     }}
                   />
                 ) : (
-                  <h1 className="wk-title">{title || "Untitled"}</h1>
+                  <h1
+                    className="wk-h1"
+                    title={title || "Untitled"}
+                    onClick={() => setTitleEditing(true)}
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        setTitleEditing(true);
+                      }
+                    }}
+                  >
+                    {title || "Untitled"}
+                  </h1>
                 )}
-              </div>
 
-              <div className="wk-meta">
-                <span>{mode === "edit" ? "Editing" : "Reading"}</span>
-                <span className="wk-meta-sep">·</span>
-                <span>Updated {relativeDay(selected.updatedAt)}</span>
-                <span className="wk-meta-sep">·</span>
-                <span>
-                  {selectedFiles.length} {selectedFiles.length === 1 ? "file" : "files"}
-                </span>
-              </div>
+                <p className="wk-sub">{metaLine(selected, pageFiles.length, owner)}</p>
 
-              {mode === "read" ? (
                 <div className="wk-blocks">
-                  {readBlocks.length === 0 ? (
-                    <p className="wk-empty">This document is empty.</p>
+                  {blocks.length === 0 ? (
+                    <div className="wk-ed-empty">
+                      <b>No blocks yet — add the first one</b>
+                      <span>Start with text, or drop in a table, a file or a link.</span>
+                    </div>
                   ) : (
-                    readBlocks.map((block, index) => (
-                      <ReadBlock
+                    blocks.map((block, index) => (
+                      <div
                         key={`${selected.id}-${index}`}
-                        block={block}
-                        files={selectedFiles.filter((f) => block.type !== "attachment" || f.blockId === block.id)}
-                        allFiles={selectedFiles}
-                        onNavigate={navigateHref}
-                        onPreview={openPreview}
-                        onToggleTodo={() => toggleTodo(index)}
-                      />
+                        className={`wk-brow${dragFrom === index ? " dragging" : ""}${dragOver === index && dragFrom !== null && dragFrom !== index ? " dropbefore" : ""}`}
+                        onDragOver={(e) => {
+                          if (dragFrom === null) return;
+                          e.preventDefault();
+                          setDragOver(index);
+                        }}
+                        onDrop={(e) => {
+                          if (dragFrom === null) return;
+                          e.preventDefault();
+                          moveBlock(dragFrom, index > dragFrom ? index + 1 : index);
+                          setDragFrom(null);
+                          setDragOver(null);
+                        }}
+                      >
+                        <div className="wk-gutter">
+                          <button
+                            type="button"
+                            className="wk-gbtn handle"
+                            draggable
+                            aria-label="Drag to reorder"
+                            title="Drag to reorder"
+                            onDragStart={() => setDragFrom(index)}
+                            onDragEnd={() => {
+                              setDragFrom(null);
+                              setDragOver(null);
+                            }}
+                          >
+                            ⠿
+                          </button>
+                          <button
+                            type="button"
+                            className="wk-gbtn"
+                            aria-label="Insert a block below"
+                            title="Insert a block below"
+                            onClick={() => {
+                              setEditing(index);
+                              setPaletteOpen(true);
+                            }}
+                          >
+                            ＋
+                          </button>
+                        </div>
+                        <BlockView
+                          block={block}
+                          files={pageFiles.filter(
+                            (f) => block.type !== "attachment" || f.blockId === block.id,
+                          )}
+                          editing={editing === index}
+                          onEdit={() => setEditing(index)}
+                          onChange={(next) => patchBlock(index, next)}
+                          onDone={() => setEditing((cur) => (cur === index ? null : cur))}
+                          onToggleTodo={() => {
+                            if (block.type !== "todo") return;
+                            patchBlock(index, { ...block, checked: !block.checked });
+                          }}
+                          onPreview={openPreview}
+                          onRemoveAttachment={(att) => void removeAttachment(att)}
+                          onUpload={(blockId, picked) => void uploadFiles(selected.id, blockId, picked)}
+                          onOpenHref={navigateHref}
+                          onSplit={() => {
+                            const next = emptyBlock("paragraph");
+                            if (!next) return;
+                            const at = insertBlock(index + 1, next);
+                            setEditing(at);
+                          }}
+                          onBackspaceEmpty={() => {
+                            if (blocks.length === 1) {
+                              updateBlocks([{ type: "paragraph", text: "" }]);
+                              setEditing(0);
+                              return;
+                            }
+                            removeBlock(index);
+                            setEditing(Math.max(0, index - 1));
+                          }}
+                        />
+                      </div>
                     ))
                   )}
-                </div>
-              ) : (
-                <div className="wk-blocks">
-                  {blocks.map((block, index) => (
-                    <EditBlock
-                      key={`${selected.id}-e-${index}`}
-                      block={block}
-                      index={index}
-                      total={blocks.length}
-                      files={selectedFiles.filter((f) => block.type !== "attachment" || f.blockId === block.id)}
-                      onChange={(next) => patchBlock(index, next)}
-                      onRemove={() => removeBlock(index)}
-                      onMove={(delta) => moveBlock(index, delta)}
-                      onConvert={(type) => convertBlock(index, type)}
-                      onPickMention={() => setMention({ index, tab: "page" })}
-                      onUpload={(picked) =>
-                        void uploadFiles(selected.id, block.type === "attachment" ? block.id : null, picked)
-                      }
-                      onRemoveFile={(att) => void removeAttachment(att)}
-                      onPreview={openPreview}
-                      onMergeBack={() => removeBlock(index)}
-                      onReorderTo={(from, to) => moveBlock(from, to - from)}
-                    />
-                  ))}
 
-                  <div className="wk-addbar">
-                    <button type="button" className="wk-add" onClick={() => addBlock("paragraph")}>
-                      + Add block
-                    </button>
-                    <select
-                      aria-label="Block type to add"
-                      defaultValue=""
-                      onChange={(e) => {
-                        if (e.target.value) addBlock(e.target.value as BlockType);
-                        e.currentTarget.value = "";
-                      }}
-                    >
-                      <option value="">Other type…</option>
-                      {INSERT_TYPES.filter((t) => t !== "paragraph").map((t) => (
-                        <option key={t} value={t}>
-                          {TYPE_LABEL[t]}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="wk-add"
-                      onClick={() => setMention({ index: blocks.length, tab: "page" })}
-                    >
-                      @ Mention
-                    </button>
-                  </div>
+                  <LooseFiles
+                    files={looseFiles}
+                    onPreview={openPreview}
+                    onRemove={(att) => void removeAttachment(att)}
+                  />
+
+                  <button
+                    type="button"
+                    className="wk-addrow"
+                    onClick={() => setPaletteOpen(true)}
+                  >
+                    <span aria-hidden="true">＋</span> Add a block — text, list, table, file or link
+                    <span className="hint">/ to browse</span>
+                  </button>
                 </div>
-              )}
-            </article>
+              </article>
+            )}
+          </div>
+        </section>
+
+        <aside className="wk-panel wk-panel-info" aria-label="Page info">
+          {selected ? (
+            <PageInfo
+              page={selected}
+              section={selectedSection}
+              tags={tree.tags[selected.id] ?? []}
+              files={pageFiles}
+              history={infoHistory}
+              linked={infoLinked}
+              owner={owner}
+              onSection={(section: StudioSection) => saveTree(setSection(tree, selected.id, section))}
+              onTags={(tags) => saveTree(setTags(tree, selected.id, tags))}
+              onPreview={(att) => openPreview(att, null)}
+              onOpenLinked={navigateHref}
+            />
+          ) : (
+            <div className="wk-ed-none" style={{ padding: "40px 16px" }}>
+              <b>Nothing selected</b>
+              <span>Pick a page to see its details.</span>
+            </div>
           )}
-        </div>
+        </aside>
       </div>
+
+      {selected ? (
+        <button type="button" className="wk-mobile-add" onClick={() => setPaletteOpen(true)}>
+          <span className="plus" aria-hidden="true">
+            ＋
+          </span>
+          Add a block
+        </button>
+      ) : null}
+
+      <BlockPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onPick={addFromPalette} />
+
+      {pick ? (
+        <LinkPicker
+          tab={pick.tab}
+          pages={pages}
+          onTab={(tab) => setPick((cur) => (cur ? { ...cur, tab } : cur))}
+          onClose={() => setPick(null)}
+          onPick={(option) => {
+            const index = pick.index;
+            const current = blocks[index];
+            const next: PageBlock = {
+              type: "shortcut",
+              href: option.href,
+              label:
+                current && current.type === "shortcut" && current.label.trim()
+                  ? current.label
+                  : option.label,
+            };
+            patchBlock(index, next);
+            setPick(null);
+          }}
+        />
+      ) : null}
 
       {preview ? (
         <AttachmentPreview
@@ -1210,590 +990,129 @@ export function WorkspacePage() {
 
       {deleteTarget ? (
         <ConfirmDialog
-          title="Delete document"
-          message={`Delete “${deleteTarget.title || "Untitled"}” and its files? This cannot be undone.`}
-          confirmLabel="Delete"
-          onCancel={() => setDeleteTarget(null)}
+          title="Delete page"
+          message={`“${deleteTarget.title || "Untitled"}” and its blocks will be removed. Files stay in the workstation until you remove them.`}
+          confirmLabel="Delete page"
           onConfirm={() => void deletePage(deleteTarget)}
-        />
-      ) : null}
-
-      {mention ? (
-        <MentionModal
-          tab={mention.tab}
-          onTab={(tab) => setMention({ ...mention, tab })}
-          pages={pages}
-          tasks={tasks}
-          events={events}
-          onPick={(href, label) => applyMention(href, label)}
-          onClose={() => {
-            const cur = blocks[mention.index];
-            if (cur && cur.type === "shortcut" && !cur.href) removeBlock(mention.index);
-            setMention(null);
-          }}
+          onCancel={() => setDeleteTarget(null)}
         />
       ) : null}
     </div>
   );
 }
 
-/* ------------------------------------------------------------ read render */
+/* -------------------------------------------------------------------------- */
 
-function ReadBlock({
-  block,
-  files,
-  allFiles,
-  onNavigate,
-  onPreview,
-  onToggleTodo,
-}: {
-  block: PageBlock;
-  files: PageAttachment[];
-  allFiles: PageAttachment[];
-  onNavigate: (href: string) => void;
-  onPreview: (att: PageAttachment, opener: HTMLElement | null) => void;
-  onToggleTodo: () => void;
-}) {
-  if (block.type === "paragraph") return <p className="wk-p">{block.text}</p>;
-  if (block.type === "heading") {
-    const level = block.level ?? 2;
-    return <h2 className={`wk-h l${level}`}>{block.text || "\u00A0"}</h2>;
-  }
-  if (block.type === "todo") {
-    return (
-      <label className={`wk-todo${block.checked ? " done" : ""}`}>
-        <input type="checkbox" checked={block.checked} onChange={onToggleTodo} />
-        <span>{block.text || "\u00A0"}</span>
-      </label>
-    );
-  }
-  if (block.type === "bullet") {
-    return (
-      <ul className="wk-ul">
-        <li className="wk-li">
-          <span className="wk-li-dot" aria-hidden="true">
-            •
-          </span>
-          <span>{block.text || "\u00A0"}</span>
-        </li>
-      </ul>
-    );
-  }
-  if (block.type === "divider") return <hr className="wk-hr" />;
-  if (block.type === "table") {
-    const [head, ...rest] = block.rows;
-    return (
-      <table className="wk-table">
-        {head ? (
-          <thead>
-            <tr>
-              {head.map((cell, i) => (
-                <th key={i}>{cell}</th>
-              ))}
-            </tr>
-          </thead>
-        ) : null}
-        <tbody>
-          {rest.map((row, r) => (
-            <tr key={r}>
-              {row.map((cell, c) => (
-                <td key={c}>{cell}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    );
-  }
-  if (block.type === "shortcut") {
-    if (!block.href) return <p className="wk-p">{block.label}</p>;
-    const kind = pillKind(block.href);
-    return (
-      <button type="button" className="wk-pill" onClick={() => onNavigate(block.href)} title={block.href}>
-        <span className="wk-pill-tag">{kind === "link" ? "LINK" : kind.toUpperCase()}</span>
-        <span className="wk-pill-label">{block.label || block.href}</span>
-      </button>
-    );
-  }
-  /* attachment block: files joined on blockId (legacy page-level rows show as
-     an empty block rather than pretending they belong to it) */
-  const list = files.length ? files : allFiles.filter((f) => !f.blockId);
-  return (
-    <div className="wk-files">
-      {list.length === 0 ? <p className="wk-empty">No files in this block.</p> : null}
-      {list.map((att) => (
-        <div key={att.id} className="wk-file">
-          <span aria-hidden="true">▤</span>
-          <span className="wk-file-main">
-            <button
-              type="button"
-              className="wk-file-name"
-              onClick={(e) => onPreview(att, e.currentTarget)}
-              title={`Preview ${att.filename}`}
-            >
-              {att.filename}
-            </button>
-            <span className="wk-file-meta">{formatBytes(att.size)}</span>
-          </span>
-          <button type="button" className="wk-file-btn" onClick={(e) => onPreview(att, e.currentTarget)}>
-            Preview
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------ edit render */
-
-function EditBlock({
-  block,
-  index,
-  total,
-  files,
-  onChange,
-  onRemove,
-  onMove,
-  onConvert,
-  onPickMention,
-  onUpload,
-  onRemoveFile,
-  onPreview,
-  onMergeBack,
-  onReorderTo,
-}: {
-  block: PageBlock;
-  index: number;
-  total: number;
-  files: PageAttachment[];
-  onChange: (next: PageBlock) => void;
-  onRemove: () => void;
-  onMove: (delta: number) => void;
-  onConvert: (type: BlockType) => void;
-  onPickMention: () => void;
-  onUpload: (picked: File[]) => void;
-  onRemoveFile: (att: PageAttachment) => void;
-  onPreview: (att: PageAttachment, opener: HTMLElement | null) => void;
-  onMergeBack: () => void;
-  onReorderTo: (from: number, to: number) => void;
-}) {
-  const dragArmedRef = useRef(false);
-  const [dragging, setDragging] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
-  const [slash, setSlash] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  const textValue = "text" in block ? block.text : block.type === "shortcut" ? block.label : "";
-
-  const setText = (next: string) => {
-    if (block.type === "shortcut") onChange({ ...block, label: next });
-    else if ("text" in block) onChange({ ...block, text: next } as PageBlock);
-  };
-
-  return (
-    <div
-      className={`wk-edit-row${dragging ? " is-dragging" : ""}`}
-      draggable={true}
-      onDragStart={(e) => {
-        if (!dragArmedRef.current) { e.preventDefault(); return; }
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", String(index));
-        dragFrom = index;
-        setDragging(true);
-      }}
-      onDragOver={(e) => {
-        if (dragFrom >= 0) { e.preventDefault(); setDragOver(true); }
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (dragFrom >= 0 && dragFrom !== index) onReorderTo(dragFrom, index);
-      }}
-      onDragEnd={() => {
-        dragArmedRef.current = false;
-        setDragging(false);
-        setDragOver(false);
-      }}
-      onDragLeave={() => setDragOver(false)}
-    >
-      <span className="wk-gutter">
-        <button
-          type="button"
-          className="wk-gbtn wk-handle"
-          aria-label="Drag block"
-          title="Drag to reorder"
-          onMouseDown={() => { dragArmedRef.current = true; }}
-          onMouseUp={() => { dragArmedRef.current = false; }}
-        >
-          ⠿
-        </button>
-        <button
-          type="button"
-          className="wk-gbtn"
-          aria-label="Move up"
-          onClick={() => onMove(-1)}
-          disabled={index === 0}
-        >
-          ↑
-        </button>
-        <button
-          type="button"
-          className="wk-gbtn"
-          aria-label="Move down"
-          onClick={() => onMove(1)}
-          disabled={index === total - 1}
-        >
-          ↓
-        </button>
-        <button type="button" className="wk-gbtn danger" aria-label="Delete block" onClick={onRemove}>
-          ×
-        </button>
-      </span>
-
-      {block.type === "divider" ? (
-        <hr className="wk-hr" />
-      ) : block.type === "table" ? (
-        <TableEditor block={block} onChange={onChange} />
-      ) : block.type === "todo" ? (
-        <div className="wk-todo" style={{ flex: 1, alignItems: "flex-start" }}>
-          <input
-            type="checkbox"
-            checked={block.checked}
-            aria-label="Done"
-            onChange={(e) => onChange({ ...block, checked: e.target.checked })}
-          />
-          <textarea
-            className="wk-textarea"
-            rows={1}
-            value={block.text}
-            placeholder="Checklist item"
-            onChange={(e) => onChange({ ...block, text: e.target.value })}
-            onInput={(e) => {
-              const el = e.currentTarget;
-              el.style.height = "auto";
-              el.style.height = `${el.scrollHeight}px`;
-            }}
-          />
-        </div>
-      ) : block.type === "attachment" ? (
-        <div
-          className="wk-files"
-          style={{
-            flex: 1,
-            margin: 0,
-            border: dragOver ? "1px dashed var(--frost-ice-deep)" : "1px dashed transparent",
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            const picked = Array.from(e.dataTransfer.files ?? []);
-            if (picked.length) onUpload(picked);
-          }}
-        >
-          {files.map((att) => (
-            <div key={att.id} className="wk-file">
-              <span aria-hidden="true">▤</span>
-              <span className="wk-file-main">
-                <button type="button" className="wk-file-name" onClick={(e) => onPreview(att, e.currentTarget)}>
-                  {att.filename}
-                </button>
-                <span className="wk-file-meta">{formatBytes(att.size)}</span>
-              </span>
-              <button type="button" className="wk-file-btn" onClick={(e) => onPreview(att, e.currentTarget)}>
-                Open
-              </button>
-              <button type="button" className="wk-file-btn danger" onClick={() => onRemoveFile(att)}>
-                Remove
-              </button>
-            </div>
-          ))}
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <button type="button" className="wk-add" onClick={() => inputRef.current?.click()}>
-              + Attach file
-            </button>
-            <input
-              ref={inputRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => {
-                const picked = Array.from(e.target.files ?? []);
-                e.currentTarget.value = "";
-                if (picked.length) onUpload(picked);
-              }}
-            />
-            <span className="wk-file-meta">or drop files here · 25 MB each</span>
-          </div>
-        </div>
-      ) : block.type === "shortcut" ? (
-        <div style={{ flex: 1, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-          <input
-            className="wk-input"
-            style={{ flex: "1 1 180px" }}
-            value={block.label}
-            placeholder="Mention label"
-            onChange={(e) => onChange({ ...block, label: e.target.value })}
-          />
-          <button type="button" className="wk-add" onClick={onPickMention}>
-            Pick page / task / event
-          </button>
-          <span className="wk-pill-tag">{pillKind(block.href || "").toUpperCase()}</span>
-          {block.href ? (
-            <button
-              type="button"
-              className="wk-file-btn danger"
-              onClick={() => onChange({ ...block, href: "" })}
-              aria-label="Clear mention target"
-            >
-              Clear
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <textarea
-          className={`wk-textarea${block.type === "heading" ? ` h${block.level ?? 2}` : ""}`}
-          rows={1}
-          value={textValue}
-          placeholder={
-            block.type === "heading" ? "Heading" : block.type === "bullet" ? "Bullet" : "Write something…"
-          }
-          onChange={(e) => {
-            const next = e.target.value;
-            setText(next);
-            setSlash(next.match(/^\/([^/ ]*)$/) ? next.slice(1) : null);
-          }}
-          onKeyDown={(e) => {
-            if (slash !== null) {
-              const q = slash.toLowerCase();
-              const filtered = INSERT_TYPES.filter((t) => TYPE_LABEL[t].toLowerCase().includes(q));
-              if (e.key === "Enter") {
-                e.preventDefault();
-                if (filtered.length) { onConvert(filtered[0]); }
-                setSlash(null);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setSlash(null);
-                return;
-              }
-            }
-            /* Backspace on an empty text block deletes it and drops the caret
-               into the block above, the way the old editor merged blocks. */
-            if (e.key === "Backspace" && (e.currentTarget as HTMLTextAreaElement).value === "" && index > 0) {
-              e.preventDefault();
-              onMergeBack();
-            }
-          }}
-          onInput={(e) => {
-            const el = e.currentTarget;
-            el.style.height = "auto";
-            el.style.height = `${el.scrollHeight}px`;
-          }}
-        />
-      )}
-
-      {slash !== null && (
-        <div className="wk-slash" role="listbox" aria-label="Insert block">
-          {INSERT_TYPES.filter((t) => TYPE_LABEL[t].toLowerCase().includes(slash.toLowerCase()))
-            .slice(0, 8)
-            .map((t) => (
-              <button
-                key={t}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onConvert(t);
-                  setSlash(null);
-                }}
-              >
-                {TYPE_LABEL[t]}
-              </button>
-            ))}
-          {INSERT_TYPES.filter((t) => TYPE_LABEL[t].toLowerCase().includes(slash.toLowerCase()))
-            .length === 0 && <span className="wk-slash-empty">No block matches</span>}
-        </div>
-      )}
-
-      <select
-        className="wk-type"
-        aria-label="Change block type"
-        value={block.type}
-        onChange={(e) => onConvert(e.target.value as BlockType)}
-      >
-        {INSERT_TYPES.map((t) => (
-          <option key={t} value={t}>
-            {TYPE_LABEL[t]}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
-function TableEditor({ block, onChange }: { block: TableBlock; onChange: (next: PageBlock) => void }) {
-  const rows = block.rows.length ? block.rows : [["", "", ""]];
-  const width = Math.max(...rows.map((r) => r.length), 1);
-  const setCell = (r: number, c: number, value: string) => {
-    const next = rows.map((row, ri) =>
-      ri === r ? Array.from({ length: width }, (_, ci) => (ci === c ? value : row[ci] ?? "")) : row,
-    );
-    onChange({ type: "table", rows: next });
-  };
-  return (
-    <div style={{ flex: 1, minWidth: 0 }}>
-      <table className="wk-table">
-        <tbody>
-          {rows.map((row, r) => (
-            <tr key={r}>
-              {Array.from({ length: width }, (_, c) => (
-                <td key={c}>
-                  <input
-                    className="wk-input"
-                    style={{ fontSize: 12.5, padding: "2px 4px" }}
-                    value={row[c] ?? ""}
-                    onChange={(e) => setCell(r, c, e.target.value)}
-                    placeholder={r === 0 ? "Header" : ""}
-                  />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <button
-        type="button"
-        className="wk-file-btn"
-        onClick={() => onChange({ type: "table", rows: [...rows, Array.from({ length: width }, () => "")] })}
-      >
-        + Row
-      </button>{" "}
-      <button
-        type="button"
-        className="wk-file-btn"
-        onClick={() => onChange({ type: "table", rows: rows.map((r) => [...r, ""]) })}
-      >
-        + Column
-      </button>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------------- mention UI */
-
-function MentionModal({
-  tab,
-  onTab,
-  pages,
-  tasks,
-  events,
-  onPick,
-  onClose,
-}: {
-  tab: MentionTab;
-  onTab: (tab: MentionTab) => void;
+type LinkPickerProps = {
+  tab: PickTab;
   pages: PageNode[];
-  tasks: TaskOption[];
-  events: EventOption[];
-  onPick: (href: string, label: string) => void;
+  onTab: (tab: PickTab) => void;
   onClose: () => void;
-}) {
+  onPick: (option: PickOption) => void;
+};
+
+const PICK_TABS: PickTab[] = ["page", "task", "event"];
+const PICK_LABEL: Record<PickTab, string> = { page: "Pages", task: "Cards", event: "Events" };
+
+/** Link-to… — pages are already in memory; cards and events load on first open. */
+function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
+  const [tasks, setTasks] = useState<PickOption[]>([]);
+  const [events, setEvents] = useState<PickOption[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    if (loaded) return;
+    setLoaded(true);
+    let alive = true;
+    (async () => {
+      try {
+        const boards = await api<{ boards?: Array<{ id: string; name: string }> }>("/api/user/boards");
+        const list = Array.isArray(boards.boards) ? boards.boards : [];
+        const perBoard = await Promise.all(
+          list.map(async (board) => {
+            try {
+              const body = await api<{ cards?: Array<{ id: string; title: string }> }>(
+                `/api/user/boards/${board.id}`,
+              );
+              return (Array.isArray(body.cards) ? body.cards : []).map((card) => ({
+                href: `task:${card.id}`,
+                label: card.title || "Untitled card",
+                kind: "task" as const,
+              }));
+            } catch {
+              return [] as PickOption[];
+            }
+          }),
+        );
+        const ev = await api<{ events?: Array<{ id: string; title: string }> }>("/api/user/events");
+        if (!alive) return;
+        setTasks(perBoard.flat());
+        setEvents(
+          (Array.isArray(ev.events) ? ev.events : []).map((e) => ({
+            href: `event:${e.id}`,
+            label: e.title || "Untitled event",
+            kind: "event" as const,
+          })),
+        );
+      } catch {
+        /* the page tab still works */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [loaded]);
+
+  const options: PickOption[] =
+    tab === "page"
+      ? pages.map((p) => ({ href: `page:${p.id}`, label: p.title || "Untitled", kind: "page" as const }))
+      : tab === "task"
+        ? tasks
+        : events;
+
   return (
-    <div
-      className="wk-modal-scrim"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="wk-modal" role="dialog" aria-modal="true" aria-label="Mention a page, task or event">
-        <div className="wk-modal-head">
-          <span className="wk-modal-title">Mention</span>
-          <div className="wk-tabs" style={{ marginLeft: 12, width: 220 }}>
-            {(["page", "task", "event"] as MentionTab[]).map((t) => (
-              <button
-                key={t}
-                type="button"
-                className={`wk-tab${tab === t ? " on" : ""}`}
-                onClick={() => onTab(t)}
-              >
-                {t === "page" ? "Pages" : t === "task" ? "Tasks" : "Events"}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="wk-modal-x" onClick={onClose} aria-label="Close">
+    <>
+      <div className="wk-pick-scrim" onMouseDown={onClose} />
+      <div className="wk-pick" role="dialog" aria-modal="true" aria-label="Link to">
+        <div className="wk-pick-head">
+          {PICK_TABS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={`wk-pick-tab${tab === option ? " on" : ""}`}
+              aria-pressed={tab === option}
+              onClick={() => onTab(option)}
+            >
+              {PICK_LABEL[option]}
+            </button>
+          ))}
+          <button type="button" className="wk-pick-x" onClick={onClose} aria-label="Close">
             ×
           </button>
         </div>
-        <div className="wk-modal-body">
-          {tab === "page"
-            ? pages.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="wk-hit"
-                  onClick={() => onPick(`page:${p.id}`, p.title || "Untitled")}
-                >
-                  <span className="wk-hit-title">
-                    <span>{p.icon || "◆"}</span>
-                    <span>{p.title || "Untitled"}</span>
-                  </span>
-                </button>
-              ))
-            : null}
-          {tab === "task"
-            ? tasks.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className="wk-hit"
-                  onClick={() => onPick(`task:${t.id}`, t.title)}
-                >
-                  <span className="wk-hit-title">
-                    <span className="wk-hit-tag">TASK</span>
-                    <span>{t.title}</span>
-                  </span>
-                </button>
-              ))
-            : null}
-          {tab === "event"
-            ? events.map((e) => (
-                <button
-                  key={e.id}
-                  type="button"
-                  className="wk-hit"
-                  onClick={() => onPick(`event:${e.id}`, e.title)}
-                >
-                  <span className="wk-hit-title">
-                    <span className="wk-hit-tag">EVENT</span>
-                    <span>{e.title}</span>
-                  </span>
-                  <span className="wk-hit-snip">{e.startsAt ? relativeDay(e.startsAt) : ""}</span>
-                </button>
-              ))
-            : null}
-          {(tab === "page" && pages.length === 0) ||
-          (tab === "task" && tasks.length === 0) ||
-          (tab === "event" && events.length === 0) ? (
-            <p className="wk-modal-empty">
-              {tab === "task" ? "No tasks found." : tab === "event" ? "No events found." : "No pages yet."}
+        <div className="wk-pick-body">
+          {options.length === 0 ? (
+            <p className="wk-pick-none">
+              {tab === "page" ? "No other pages yet." : tab === "task" ? "No cards yet." : "No events yet."}
             </p>
-          ) : null}
+          ) : (
+            options.map((option) => (
+              <button key={option.href} type="button" className="wk-pick-row" onClick={() => onPick(option)}>
+                <span className="k">{option.kind.toUpperCase()}</span>
+                <span className="t">{option.label}</span>
+              </button>
+            ))
+          )}
         </div>
       </div>
-    </div>
+    </>
   );
 }
-
-export default WorkspacePage;

@@ -45,6 +45,8 @@ export type PageBlock = { taskLink?: TaskLink } & (
   | { type: "todo"; text: string; checked: boolean }
   | { type: "bullet"; text: string }
   | { type: "divider" }
+  /** Highlighted callout: a line that has to survive being skimmed. */
+  | { type: "quote"; text: string }
   | TableBlock
   | ShortcutBlock
   | AttachmentBlock
