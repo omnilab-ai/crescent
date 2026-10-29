@@ -6,7 +6,13 @@ import { CardPeek } from "../components/CardPeek";
 import { MoonDisc } from "../components/MoonDisc";
 import { useI18n } from "../i18n";
 import { moonIllumination, moonName, moonPhase, SYNODIC_DAYS } from "../lib/moon";
-import { dateKey, expandEventsByDay, parseDateKey, type RecurringEventLike } from "../lib/recurrence";
+import {
+  dateKey,
+  expandEventsByDay,
+  parseDateKey,
+  type ExpandedOccurrence,
+  type RecurringEventLike,
+} from "../lib/recurrence";
 import { levelAt, resolvePriorityLevels, type PriorityLevel } from "../lib/priorities";
 import type {
   CockpitData,
@@ -44,6 +50,8 @@ const REFRESH_MS = 60_000;
 const DEFAULT_BLOCK_MIN = 30;
 const QUEUE_ROWS = 4;
 const TELEMETRY_ROWS = 3;
+/** Days in a stat tile's line chart — today is the last point. */
+const SPARK_POINTS = 7;
 /** An agent counts as "online" if it called within this window (server agrees). */
 const ONLINE_WINDOW_MS = 15 * 60_000;
 const DAY_MS = 86_400_000;
@@ -66,6 +74,145 @@ type Block = {
   kind: "event" | "reminder";
   notes: string | null;
 };
+
+/** A cockpit event row in the vocabulary the recurrence helpers speak. */
+function asRecurring(event: CockpitEvent): RecurringEventLike {
+  return {
+    id: event.id,
+    title: event.title,
+    startsAt: event.starts_at,
+    endsAt: event.ends_at ?? null,
+    allDay: event.all_day ?? false,
+    kind: event.kind,
+    notes: event.notes ?? null,
+    repeat: (event.repeat ?? "none") as RecurringEventLike["repeat"],
+    repeatWeekday: event.repeat_weekday ?? null,
+    repeatOccurrence: event.repeat_occurrence ?? null,
+    repeatUntil: event.repeat_until ?? null,
+    excludedDates: event.excluded_dates ?? null,
+    color: event.color ?? null,
+  };
+}
+
+/** Timed blocks per local day for `keys`, expanded with the shared recurrence
+ *  code. The flight plan and the stat strip's past-day charts both read this,
+ *  so the minutes a day contributes can never disagree between the two.
+ *  All-day rows are skipped exactly as the flight plan skips them: a time
+ *  timeline would have to invent a start and an end for them. */
+function blocksByDay(rows: CockpitEvent[], keys: string[]): Map<string, Block[]> {
+  const raw = new Map<string, CockpitEvent>();
+  for (const event of rows) raw.set(String(event.id), event);
+  const recurring = [...raw.values()].map(asRecurring);
+
+  // A key set of ≤7 days spans one month, or two across a month boundary.
+  const months = new Map<string, { year: number; month: number }>();
+  for (const key of keys) {
+    const day = parseDateKey(key);
+    if (!day) continue;
+    months.set(`${day.getFullYear()}-${day.getMonth()}`, {
+      year: day.getFullYear(),
+      month: day.getMonth(),
+    });
+  }
+  const expanded = new Map<string, ExpandedOccurrence[]>();
+  for (const { year, month } of months.values()) {
+    for (const [key, list] of expandEventsByDay(recurring, year, month)) {
+      if (keys.includes(key)) expanded.set(key, list);
+    }
+  }
+
+  const out = new Map<string, Block[]>();
+  for (const key of keys) {
+    const day = parseDateKey(key);
+    if (!day) continue;
+    const blocks: Block[] = [];
+    for (const occurrence of expanded.get(key) ?? []) {
+      const event = raw.get(String(occurrence.event.id));
+      if (!event || event.all_day) continue;
+      const base = new Date(event.starts_at);
+      if (Number.isNaN(base.getTime())) continue;
+      // A recurring series runs on the occurrence's date but keeps its own
+      // time of day.
+      const start = new Date(
+        day.getFullYear(),
+        day.getMonth(),
+        day.getDate(),
+        base.getHours(),
+        base.getMinutes(),
+        base.getSeconds()
+      );
+      const rawEnd = event.ends_at ? new Date(event.ends_at) : null;
+      const span =
+        rawEnd && !Number.isNaN(rawEnd.getTime())
+          ? Math.max(5, Math.round((rawEnd.getTime() - base.getTime()) / 60_000))
+          : DEFAULT_BLOCK_MIN;
+      blocks.push({
+        id: String(event.id),
+        title: event.title,
+        start,
+        end: new Date(start.getTime() + span * 60_000),
+        kind: event.kind,
+        notes: event.notes ?? null,
+      });
+    }
+    blocks.sort((a, b) => a.start.getTime() - b.start.getTime());
+    out.set(key, blocks);
+  }
+  return out;
+}
+
+/** The last `count` local day keys, oldest → newest with today last. */
+function recentDayKeys(now: Date, count: number): string[] {
+  const out: string[] = [];
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  for (let back = count - 1; back >= 0; back -= 1) {
+    const at = new Date(day);
+    at.setDate(at.getDate() - back);
+    out.push(dateKey(at));
+  }
+  return out;
+}
+
+/** A stat tile's 7-day line: the points ARE the data, nothing is smoothed, and
+ *  the dot marks the newest day. A run with no variation draws flat on the
+ *  middle line rather than inventing a shape. */
+function Spark({ points, tone }: { points: number[]; tone: "ice" | "teal" | "violet" }) {
+  if (points.length < 2) return null;
+  const width = 66;
+  const height = 20;
+  const pad = 1.5;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = max - min;
+  const step = (width - 2 * pad) / (points.length - 1);
+  const xy = points.map((value, i) => {
+    const x = pad + i * step;
+    const y = span === 0 ? height / 2 : height - pad - ((value - min) / span) * (height - 2 * pad);
+    return [Math.round(x * 10) / 10, Math.round(y * 10) / 10] as const;
+  });
+  const d = xy.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const [lastX, lastY] = xy[xy.length - 1];
+  return (
+    <svg
+      className={`ck-spark ck-spark--${tone}`}
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d={d}
+        stroke="currentColor"
+        strokeWidth={1.6}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+      <circle cx={lastX} cy={lastY} r={2.2} fill="currentColor" />
+    </svg>
+  );
+}
 
 /* ---------- small formatters (locale-aware, no hardcoded units) ---------- */
 
@@ -286,70 +433,27 @@ export function CockpitPage() {
 
   /* ---------- today's flight plan ---------- */
 
-  const blocks = useMemo<Block[]>(() => {
+  /* Every row the day buckets below can draw on: the previous six days plus
+     today, deduped by id (a series can appear in both lists). */
+  const weekRows = useMemo<CockpitEvent[]>(() => {
     if (!data) return [];
-    // The endpoint speaks snake_case (it is a DB row); the recurrence helpers
-    // speak camelCase. One mapping keeps the two vocabularies apart.
-    const asRecurring = (event: CockpitEvent): RecurringEventLike => ({
-      id: event.id,
-      title: event.title,
-      startsAt: event.starts_at,
-      endsAt: event.ends_at ?? null,
-      allDay: event.all_day ?? false,
-      kind: event.kind,
-      notes: event.notes ?? null,
-      repeat: (event.repeat ?? "none") as RecurringEventLike["repeat"],
-      repeatWeekday: event.repeat_weekday ?? null,
-      repeatOccurrence: event.repeat_occurrence ?? null,
-      repeatUntil: event.repeat_until ?? null,
-      excludedDates: event.excluded_dates ?? null,
-      color: event.color ?? null,
-    });
-    const raw = new Map<string, CockpitEvent>(
-      data.upcoming_events.map((event) => [String(event.id), event])
-    );
-    const expanded = expandEventsByDay(
-      data.upcoming_events.map(asRecurring),
-      now.getFullYear(),
-      now.getMonth()
-    );
-    const today = expanded.get(dateKey(now)) ?? [];
-    const out: Block[] = [];
-    for (const occurrence of today) {
-      const event = raw.get(String(occurrence.event.id));
-      if (!event) continue;
-      // All-day rows belong to the calendar grid; a time-block timeline would
-      // have to invent a start and an end for them.
-      if (event.all_day) continue;
-      const base = new Date(event.starts_at);
-      if (Number.isNaN(base.getTime())) continue;
-      // A recurring series runs on today's date but keeps its own time of day.
-      const day = parseDateKey(occurrence.dateKey);
-      if (!day) continue;
-      const start = new Date(
-        day.getFullYear(),
-        day.getMonth(),
-        day.getDate(),
-        base.getHours(),
-        base.getMinutes(),
-        base.getSeconds()
-      );
-      const rawEnd = event.ends_at ? new Date(event.ends_at) : null;
-      const span =
-        rawEnd && !Number.isNaN(rawEnd.getTime())
-          ? Math.max(5, Math.round((rawEnd.getTime() - base.getTime()) / 60_000))
-          : DEFAULT_BLOCK_MIN;
-      out.push({
-        id: String(event.id),
-        title: event.title,
-        start,
-        end: new Date(start.getTime() + span * 60_000),
-        kind: event.kind,
-        notes: event.notes ?? null,
-      });
+    const rows = new Map<string, CockpitEvent>();
+    for (const event of [...(data.past_events ?? []), ...data.upcoming_events]) {
+      rows.set(String(event.id), event);
     }
-    return out.sort((a, b) => a.start.getTime() - b.start.getTime());
-  }, [data, now]);
+    return [...rows.values()];
+  }, [data]);
+
+  /* Keyed on the date string, not on `now`: the one-second tick must not
+     re-expand the calendar on every beat. */
+  const todayKey = dateKey(now);
+  const weekKeys = useMemo(
+    () => recentDayKeys(parseDateKey(todayKey) ?? now, SPARK_POINTS),
+    [todayKey]
+  );
+  const weekBlocks = useMemo(() => blocksByDay(weekRows, weekKeys), [weekRows, weekKeys]);
+
+  const blocks = useMemo<Block[]>(() => weekBlocks.get(todayKey) ?? [], [weekBlocks, todayKey]);
 
   const bookedMinutes = useMemo(
     () =>
@@ -412,6 +516,39 @@ export function CockpitPage() {
   }, [memos]);
 
   const library = data?.library;
+
+  /* ---------- the stat strip's 7-day lines ----------
+     Three series, each a straight reading of stored rows on the same 7 days:
+       booked  — minutes of timed blocks per day (the flight plan's own rows)
+       free    — free minutes; today is the widget's own "focus left", a past
+                 day is what was left of it when it ended
+       library — pages created/edited per day, counted off activity_log
+     A day with nothing on it is a 0, never skipped, and nothing is smoothed. */
+  const sparks = useMemo(() => {
+    const booked = weekKeys.map((key) =>
+      Math.round(
+        (weekBlocks.get(key) ?? []).reduce(
+          (sum, block) => sum + (block.end.getTime() - block.start.getTime()) / 60_000,
+          0
+        )
+      )
+    );
+    const free = weekKeys.map((key, i) => {
+      if (key === todayKey) return focus.minutes;
+      const day = parseDateKey(key);
+      if (!day) return 0;
+      // The whole local day (DST included) minus what was booked on it.
+      const dayMs =
+        new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() - day.getTime();
+      return Math.max(0, Math.round((dayMs - booked[i] * 60_000) / 60_000));
+    });
+    const libraryByDay = new Map((library?.series ?? []).map((day) => [day.date, day.n]));
+    return {
+      booked,
+      free,
+      library: weekKeys.map((key) => libraryByDay.get(key) ?? 0),
+    };
+  }, [weekKeys, weekBlocks, todayKey, focus, library]);
 
   /* ---------- stats ---------- */
 
@@ -773,6 +910,7 @@ export function CockpitPage() {
                   })
                 : t("cockpit.tileNoEvents")}
             </span>
+            <Spark points={sparks.booked} tone="ice" />
           </div>
 
           <div className="ck-stat ck-stat--teal">
@@ -784,6 +922,7 @@ export function CockpitPage() {
                 ? t("cockpit.tileGapOne")
                 : t("cockpit.tileGaps", { count: focus.gaps })}
             </span>
+            <Spark points={sparks.free} tone="teal" />
           </div>
 
           <div className="ck-stat ck-stat--violet">
@@ -799,6 +938,7 @@ export function CockpitPage() {
                 files: library?.files ?? 0,
               })}
             </span>
+            <Spark points={sparks.library} tone="violet" />
           </div>
 
           {/* The only tile that is a control: it opens the memo board. */}
@@ -1609,10 +1749,21 @@ const COCKPIT_CSS = `
   box-shadow: none;
 }
 
-.ck-disc .cmd-moon-photo,
-.ck-disc .cmd-moon-term {
-  transform: scale(1.21);
+/* The photo is centred in the disc and overscaled so the asset's own sky margin
+   falls outside the circle — the mockup's img at scale(1.21). Without the
+   translate the photo sits off-centre and the disc shows three corners of sky. */
+.ck-disc .cmd-moon-photo {
+  width: 100%;
+  height: 100%;
+  transform: translate(-50%, -50%) scale(1.21);
   transform-origin: 50% 50%;
+}
+
+.ck-disc .cmd-moon-term {
+  /* NOT scaled: the terminator is drawn in the clip circle's own coordinates,
+     so scaling it would push the ellipse arc outward and, at thin phases,
+     swallow the crescent. Only the photo is overscaled. */
+  transform: none;
 }
 
 .ck-moon {
@@ -1834,10 +1985,31 @@ const COCKPIT_CSS = `
 
 .ck-stat-sub {
   font-size: 11px;
+  line-height: 1.32;
   color: var(--frost-ink-2, var(--frost-ink-3));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* The corner is the chart's, so the caption is padded away from it and left
+     to wrap: the design wraps here rather than clipping the sentence. */
+  padding-right: 76px;
+}
+
+/* the tile's 7-day line (design: .stat .spark) */
+.ck-spark {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  opacity: 0.55;
+}
+
+.ck-spark--ice {
+  color: var(--frost-ice);
+}
+
+.ck-spark--teal {
+  color: var(--frost-teal);
+}
+
+.ck-spark--violet {
+  color: #7c6cf0;
 }
 
 /* the 3px accent runs the full height of the tile's leading edge */
@@ -1952,13 +2124,12 @@ const COCKPIT_CSS = `
   align-items: start;
 }
 
-/* Desktop only: the deck owns the full viewport height, so the two columns
-   share the leftover space and their closing panels (memos ↔ telemetry) land on
-   one baseline instead of ending 40px apart with dead page below them. When the
-   content is taller than the screen this is a no-op and the deck scrolls. */
+/* Desktop only: the two columns end at their own content height on one shared
+   baseline. The shorter column's closing panel absorbs the difference; nothing
+   is stretched to the bottom of the window (owner's call — the deck is a
+   dashboard, not a wall). */
 @media (min-width: 861px) {
   .ck-cols {
-    flex: 1 1 auto;
     align-items: stretch;
   }
 
@@ -2629,6 +2800,7 @@ const COCKPIT_CSS = `
     gap: 10px;
   }
 
+  .ck-disc,
   .ck-disc .cmd-moon {
     width: 46px;
     height: 46px;
@@ -2673,6 +2845,25 @@ const COCKPIT_CSS = `
   .ck-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+
+  /* the tile is narrower here, so the line shrinks and the caption gives back
+     the room it took — both stay on the 66×20 grid and simply draw smaller */
+  .ck-spark {
+    width: 54px;
+    height: 16px;
+    right: 9px;
+    bottom: 7px;
+    opacity: 0.85;
+  }
+
+  .ck-stat-sub {
+    font-size: 10px;
+    padding-right: 66px;
+  }
+
+  .ck-stat--memo .ck-stat-sub {
+    padding-right: 60px;
   }
 
   .ck-cols {

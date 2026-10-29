@@ -240,6 +240,11 @@ export type CockpitData = {
   background_image: string | null;
   kanban_items: CockpitKanbanItem[];
   upcoming_events: CockpitEvent[];
+  /** The six days before today (plus recurring series reaching into them) as
+   *  raw rows: the stat strip's past-day lines expand them with the same
+   *  recurrence code the flight plan uses, so a day's minutes can never
+   *  disagree between the chart and the timeline. */
+  past_events?: CockpitEvent[];
   /** Today's clocks, counted server-side so the client never has to guess a
    *  timezone to bucket the owner's day. */
   totals?: {
@@ -269,6 +274,9 @@ export type CockpitData = {
     pages: number;
     edited_this_week: number;
     files: number;
+    /** Pages created/edited per day over the same 7 days (activity_log), the
+     *  Library tile's line chart. */
+    series?: { date: string; n: number }[];
   };
 };
 

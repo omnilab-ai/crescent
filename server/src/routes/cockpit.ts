@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, asc, desc, ne, gte, lte, or, sql, count, eq, isNull, inArray } from "drizzle-orm";
+import { and, asc, desc, ne, gte, lte, lt, or, sql, count, eq, isNull, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { activityLog, agents, boards, cards, events, messages, pageAttachments, pages, spaces, userPrefs } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
@@ -65,6 +65,20 @@ function validZone(zone: string | undefined | null): string | null {
     return zone;
   } catch {
     return null;
+  }
+}
+
+/** "YYYY-MM-DD" for the day `at` falls on in `zone`. */
+function dayKeyInZone(at: Date, zone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(at);
+  } catch {
+    return at.toISOString().slice(0, 10);
   }
 }
 
@@ -188,6 +202,42 @@ cockpitRoutes.get("/cockpit", async (c) => {
     .orderBy(asc(events.startsAt))
     .limit(80);
 
+  // The six days before today, plus any recurring series that reaches into
+  // them. Raw rows, because the client expands them with the same recurrence
+  // code the flight plan uses — a past-day chart that disagrees with today's
+  // blocks would be worse than no chart.
+  const weekStart = new Date(day.start.getTime() - 6 * DAY_MS);
+  const pastEventRows = await db
+    .select({
+      id: events.id,
+      title: events.title,
+      starts_at: events.startsAt,
+      ends_at: events.endsAt,
+      all_day: events.allDay,
+      kind: events.kind,
+      repeat: events.repeat,
+      repeat_until: events.repeatUntil,
+      repeat_weekday: events.repeatWeekday,
+      repeat_occurrence: events.repeatOccurrence,
+      excluded_dates: events.excludedDates,
+      notes: events.notes,
+      color: events.color,
+      timezone: events.timezone,
+    })
+    .from(events)
+    .where(
+      or(
+        and(gte(events.startsAt, weekStart), lt(events.startsAt, day.start)),
+        and(
+          ne(events.repeat, "none"),
+          lt(events.startsAt, day.start),
+          or(isNull(events.repeatUntil), gte(events.repeatUntil, weekStart))
+        )
+      )
+    )
+    .orderBy(asc(events.startsAt))
+    .limit(200);
+
   // ---- telemetry: the last 24h of agent calls, bucketed by hour -----------
   const since = new Date(Math.floor((now.getTime() - TELEMETRY_HOURS * HOUR_MS) / HOUR_MS) * HOUR_MS);
   const crew = await db
@@ -302,6 +352,36 @@ cockpitRoutes.get("/cockpit", async (c) => {
     .where(gte(pages.updatedAt, librarySince));
   const [libraryFiles] = await db.select({ n: count() }).from(pageAttachments);
 
+  /* The Library tile's line chart: pages created or edited per day, straight
+     off the append-only activity trail. Bucketed in the zone the client's day
+     keys use, so the chart's days line up with the calendar tiles beside it. */
+  const sparkZone = validZone(c.req.query("tz")) ?? timeZone;
+  const docsSince = new Date(now.getTime() - 8 * DAY_MS);
+  const docsDayExpr = sql`date_trunc('day', ${activityLog.createdAt} AT TIME ZONE ${sparkZone})`;
+  const docsRows = await db
+    .select({
+      day: sql<string>`to_char(${docsDayExpr}, 'YYYY-MM-DD')`.as("day"),
+      n: count(),
+    })
+    .from(activityLog)
+    .where(
+      and(
+        eq(activityLog.section, "docs"),
+        inArray(activityLog.action, ["create", "update"]),
+        gte(activityLog.createdAt, docsSince)
+      )
+    )
+    // by output ordinal: the expression carries a bound zone parameter, and
+    // repeating it would make Postgres read two different parameters.
+    .groupBy(sql`1`);
+  const docsByDay = new Map(docsRows.map((row) => [row.day, Number(row.n) || 0]));
+  const librarySeries: { date: string; n: number }[] = [];
+  for (let back = 6; back >= 0; back -= 1) {
+    const key = dayKeyInZone(new Date(now.getTime() - back * DAY_MS), sparkZone);
+    librarySeries.push({ date: key, n: docsByDay.get(key) ?? 0 });
+  }
+
+
   return c.json({
     now: now.toISOString(),
     timezone: timeZone,
@@ -309,6 +389,10 @@ cockpitRoutes.get("/cockpit", async (c) => {
     board_id: boardRow?.id ?? null,
     kanban_items: kanbanRows,
     upcoming_events: eventRows,
+    /* The six days before today (plus recurring series reaching into them) as
+       raw rows: the client expands them with the flight plan's own recurrence
+       code to draw the stat strip's past-day line charts. */
+    past_events: pastEventRows,
     background_image: prefsRow?.prefs.backgroundImage ?? null,
     /* The account's own priority levels (label/weight/colour) so the queue can
        print the level the owner defined instead of a hardcoded P0–P3 ramp. */
@@ -332,6 +416,8 @@ cockpitRoutes.get("/cockpit", async (c) => {
       pages: Number(libraryPages?.n ?? 0),
       edited_this_week: Number(libraryEdited?.n ?? 0),
       files: Number(libraryFiles?.n ?? 0),
+      /* Pages created/edited per day over the same 7 days (activity_log). */
+      series: librarySeries,
     },
     telemetry: { window_hours: TELEMETRY_HOURS, agents: telemetry },
   });
