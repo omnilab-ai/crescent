@@ -1137,6 +1137,9 @@
 
   .fc-drawer {
     display: flex;
+    /* the phone floor carries the tab bar: the account block stops above it
+       instead of sitting on the same pixels */
+    padding-bottom: calc(76px + env(safe-area-inset-bottom));
   }
 
   .dashboard .fc-main > .shell > *:not(.fc-page) {
