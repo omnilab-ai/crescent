@@ -188,6 +188,9 @@ export type Card = {
    *  board payload; the card face renders the first two as quick-link chips.
    *  Rows whose target no longer resolves are dropped server-side. */
   relations?: LinkRel[];
+  /** Comment count batched into the board payload; the card face shows a
+   *  pill only when >= 1. */
+  commentCount?: number;
 };
 
 export type CardComment = {

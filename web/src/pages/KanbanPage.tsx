@@ -925,8 +925,8 @@ const PAGE_CSS = `
   color: var(--kb-ink-4);
 }
 
-/* summary chips */
-.kb-sums { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+/* small mono chip in the toolbar (filter/sort summary, reset). The duplicated
+   open/due/overdue row (.kb-sums) is gone; the class stays for these. */
 .kb-sum {
   font-family: var(--kb-mono);
   font-size: 9.5px;
@@ -939,7 +939,6 @@ const PAGE_CSS = `
   white-space: nowrap;
 }
 .kb-sum b { color: var(--kb-ice-deep); font-weight: 600; }
-.kb-sum.kb-sum--warn b { color: #be123c; }
 
 /* tools */
 .kb-tools {
@@ -1669,6 +1668,9 @@ const PAGE_CSS = `
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+  /* reserve the top-right corner so the absolutely pinned task code never
+     overlaps a chip; chips wrap beneath/left of it */
+  padding-right: 60px;
   max-width: 100%;
 }
 .kb-card-title {
@@ -1693,8 +1695,12 @@ const PAGE_CSS = `
 /* quick-link chips (shared LinkChip) — one wrapping row under the tags */
 .kb-card-links { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 
+/* task code — pinned to the card's top-right corner (positioning context is
+   .kb-card), so any number of chips can wrap without pushing it down a row */
 .kb-id-tag {
-  margin-left: auto;
+  position: absolute;
+  top: 10px;
+  right: 11px;
   flex: none;
   font-family: var(--kb-mono);
   font-size: 8px;
@@ -1875,6 +1881,26 @@ const PAGE_CSS = `
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--kb-ink-4);
+}
+/* comment count on the card face — display-only pill, left of the move row */
+.kb-comment-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 4px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+.kb-comment-pill svg {
+  width: 10px;
+  height: 10px;
+  fill: currentColor;
 }
 .kb-move-btn {
   appearance: none;
@@ -2694,8 +2720,6 @@ const PAGE_CSS = `
 @media (max-width: 1320px) {
   .kb-search { min-width: 132px; max-width: 168px; }
   .kb-mutators .kb-sum { display: none; }
-  /* the stat strip directly below carries the same numbers */
-  .kb-sums { display: none; }
 }
 
 @media (max-width: 1080px) {
@@ -2705,7 +2729,6 @@ const PAGE_CSS = `
 @media (max-width: 900px) {
   .kb-search { min-width: 0; flex: 1 1 140px; order: 9; max-width: none; }
   .kb-tools { flex: 1 1 100%; margin-left: 0; }
-  .kb-sums { display: none; }
   /* wrap instead of scrolling: a scroll container would clip the view menu */
   .kb-tabs { flex: 1 1 100%; flex-wrap: wrap; }
 }
@@ -2713,7 +2736,6 @@ const PAGE_CSS = `
 @media (max-width: 760px) {
   .fc-page.kb-page { padding: 16px 14px 22px; gap: 12px; }
   .kb-ribbon { padding: 8px 9px; gap: 8px; }
-  .kb-sums { display: none; }
   .kb-search { order: 9; }
   /* four tiles, two per row: equal cells, no tile spanning both columns */
   .kb-ticker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -4506,20 +4528,6 @@ export function KanbanPage() {
             </div>
           </div>
 
-          <div className="kb-sums">
-            {/* the stat strip below carries the same three numbers — this row
-                mirrors it, so nothing here names a lane that may not exist */}
-            <span className="kb-sum">
-              <b>{stats.open}</b> open
-            </span>
-            <span className="kb-sum">
-              <b>{stats.due}</b> due 48h
-            </span>
-            <span className="kb-sum kb-sum--warn">
-              <b>{stats.overdue}</b> overdue
-            </span>
-          </div>
-
           <div className="kb-tools">
             <div className="kb-mutators">
               <button
@@ -5658,6 +5666,19 @@ export function KanbanPage() {
                           className="kb-card-move"
                           onClick={(e) => e.stopPropagation()}
                         >
+                          {(card.commentCount ?? 0) >= 1 && (
+                            <span
+                              className="kb-comment-pill"
+                              title={`${card.commentCount} comment${
+                                card.commentCount === 1 ? "" : "s"
+                              }`}
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M3.2 3.6h9.6a1.4 1.4 0 0 1 1.4 1.4v4.8a1.4 1.4 0 0 1-1.4 1.4H7.4L4.6 13.6V11.2h-1.4a1.4 1.4 0 0 1-1.4-1.4V5a1.4 1.4 0 0 1 1.4-1.4Z" />
+                              </svg>
+                              {card.commentCount}
+                            </span>
+                          )}
                           <span className="kb-move-label">Move</span>
                           {lanes
                             .filter((l) => l.key !== card.column)

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, max, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, max, sql } from "drizzle-orm";
 import { pgTable, primaryKey, timestamp, uuid } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
@@ -9,6 +9,7 @@ import {
   boards,
   boardStatuses,
   cards,
+  cardComments,
   cardFieldValues,
   cardLinks,
   boardViews,
@@ -1070,6 +1071,21 @@ async function loadCardLinksForCards(cardIds: string[]): Promise<Map<string, Car
   return grouped;
 }
 
+/** Comment counts for a batch of cards — one GROUP BY, no N+1. Cards with no
+ *  comments are absent from the map (callers treat missing as 0). */
+async function loadCommentCountsForCards(cardIds: string[]): Promise<Map<string, number>> {
+  const unique = [...new Set(cardIds)];
+  const counts = new Map<string, number>();
+  if (!unique.length) return counts;
+  const rows = await db
+    .select({ cardId: cardComments.cardId, n: count() })
+    .from(cardComments)
+    .where(inArray(cardComments.cardId, unique))
+    .groupBy(cardComments.cardId);
+  for (const row of rows) counts.set(row.cardId, row.n);
+  return counts;
+}
+
 /** Custom field values of one card. */
 async function loadCardCustomFields(cardId: string): Promise<Record<string, unknown>> {
   const bag: Record<string, unknown> = {};
@@ -1307,6 +1323,9 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     // the board renders them as chips on the card face. Rows whose target no
     // longer resolves were already dropped inside loadRelationsForCards.
     const relationsByCard = await loadRelationsForCards(visibleCards.map((cd) => cd.id));
+    // Comment counts, one GROUP BY for the whole payload — the card face
+    // renders a pill when a card has at least one comment.
+    const commentCounts = await loadCommentCountsForCards(visibleCards.map((cd) => cd.id));
     const fieldRows = await db
       .select()
       .from(fieldDefs)
@@ -1326,6 +1345,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         // Additive: every card carries its link pills, [] when it has none.
         links: linksByCard.get(row.card.id) ?? [],
         relations: relationsByCard.get(row.card.id) ?? [],
+        commentCount: commentCounts.get(row.card.id) ?? 0,
       })),
       fields: fieldRows,
       views: viewRows,
@@ -1528,11 +1548,15 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     // the board renders them as chips on the card face. Rows whose target no
     // longer resolves were already dropped inside loadRelationsForCards.
     const relationsByCard = await loadRelationsForCards(visibleCards.map((cd) => cd.id));
+    // Comment counts, one GROUP BY for the whole payload — the card face
+    // renders a pill when a card has at least one comment.
+    const commentCounts = await loadCommentCountsForCards(visibleCards.map((cd) => cd.id));
     return c.json({
       cards: visibleCards.map((card) => ({
         ...publicCard(card, names, customFields.get(card.id) ?? {}, blockedIds.has(card.id), false),
         links: linksByCard.get(card.id) ?? [],
         relations: relationsByCard.get(card.id) ?? [],
+        commentCount: commentCounts.get(card.id) ?? 0,
       })),
     });
   });
