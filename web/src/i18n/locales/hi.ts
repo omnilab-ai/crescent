@@ -13,10 +13,10 @@ const hi: LocaleMessages = {
     vault: "तिजोरी",
     agents: "एजेंट",
     people: "लोग",
-    settings: "सेटिंग्स",
+    settings: "सिस्टम नियंत्रण",
     short: {
       cockpit: "कॉकपिट",
-      board: "बोर्ड",
+      board: "मिशन",
       calendar: "कैलेंडर",
       chronology: "कैलेंडर",
       workspace: "Station",
@@ -33,6 +33,7 @@ const hi: LocaleMessages = {
     agentCountOne: "1 एजेंट",
     menu: "मेन्यू",
     closeMenu: "मेन्यू बंद करें",
+    kicker: { board: "मिशन बोर्ड" },
   },
   common: {
     save: "सहेजें",
@@ -49,7 +50,7 @@ const hi: LocaleMessages = {
     no: "नहीं",
   },
   settings: {
-    title: "सेटिंग्स",
+    title: "सिस्टम नियंत्रण",
     subtitle: "कंसोल कॉन्फ़िगरेशन",
     nameTitle: "आपका नाम",
     first: "पहला नाम",
@@ -119,6 +120,10 @@ const hi: LocaleMessages = {
   },
   cal: {
     view: { month: "माह", week: "सप्ताह", agenda: "एजेंडा" },
+    week: {
+      categories: "श्रेणियाँ",
+      categoriesHint: "सप्ताह में दिखाने के लिए टिक करें",
+    },
     month: {
       week: "सप्ताह {{n}}",
       weekShort: "सप्ता",

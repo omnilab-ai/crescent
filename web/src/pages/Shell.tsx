@@ -206,7 +206,7 @@ const NAV: Record<NavId, NavEntry> = {
    different cuts of the same catalogue, so a destination can never exist in one
    and be missing from the other:
 
-     sidebar primary    Cockpit ⌘1, Task board ⌘2, Calendar ⌘3, Workstation ⌘4,
+     sidebar primary    Cockpit ⌘1, Mission board ⌘2, Calendar ⌘3, Workstation ⌘4,
                         then Vault — above the rule, directly under Workstation
      sidebar secondary  Agents, Settings (only these two fall below the rule)
      bottom bar         Cockpit, Board, Chrono, Station

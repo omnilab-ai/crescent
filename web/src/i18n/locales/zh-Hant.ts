@@ -13,10 +13,10 @@ const zhHant: LocaleMessages = {
     vault: "保險庫",
     agents: "代理",
     people: "成員",
-    settings: "設定",
+    settings: "系統控制",
     short: {
       cockpit: "駕駛艙",
-      board: "任務板",
+      board: "任務",
       calendar: "日曆",
       chronology: "日曆",
       workspace: "Station",
@@ -33,6 +33,7 @@ const zhHant: LocaleMessages = {
     agentCountOne: "1 個代理",
     menu: "選單",
     closeMenu: "關閉選單",
+    kicker: { board: "任務看板" },
   },
   common: {
     save: "儲存",
@@ -49,7 +50,7 @@ const zhHant: LocaleMessages = {
     no: "否",
   },
   settings: {
-    title: "設定",
+    title: "系統控制",
     subtitle: "主控台設定",
     nameTitle: "你的名字",
     first: "名字",
@@ -119,6 +120,10 @@ const zhHant: LocaleMessages = {
   },
   cal: {
     view: { month: "月", week: "週", agenda: "行程" },
+    week: {
+      categories: "分類",
+      categoriesHint: "勾選以在週檢視中顯示",
+    },
     month: {
       week: "第{{n}}週",
       weekShort: "週",

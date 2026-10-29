@@ -13,10 +13,10 @@ const es: LocaleMessages = {
     vault: "Bóveda",
     agents: "Agentes",
     people: "Personas",
-    settings: "Ajustes",
+    settings: "Control del sistema",
     short: {
       cockpit: "Cabina",
-      board: "Tablero",
+      board: "Misión",
       calendar: "Agenda",
       chronology: "Agenda",
       workspace: "Station",
@@ -33,6 +33,7 @@ const es: LocaleMessages = {
     agentCountOne: "1 agente",
     menu: "Menú",
     closeMenu: "Cerrar el menú",
+    kicker: { board: "Tablero de misión" },
   },
   common: {
     save: "Guardar",
@@ -49,7 +50,7 @@ const es: LocaleMessages = {
     no: "No",
   },
   settings: {
-    title: "Ajustes",
+    title: "Control del sistema",
     subtitle: "Configuración de la consola",
     nameTitle: "Tu nombre",
     first: "Nombre",
@@ -119,6 +120,10 @@ const es: LocaleMessages = {
   },
   cal: {
     view: { month: "Mes", week: "Semana", agenda: "Agenda" },
+    week: {
+      categories: "Categorías",
+      categoriesHint: "Marca para la semana",
+    },
     month: {
       week: "Semana {{n}}",
       weekShort: "Sem",

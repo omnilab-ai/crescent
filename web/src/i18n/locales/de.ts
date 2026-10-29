@@ -6,17 +6,17 @@ import type { LocaleMessages } from "../index";
 const de: LocaleMessages = {
   nav: {
     cockpit: "Cockpit",
-    board: "Aufgabenboard",
+    board: "Missionsboard",
     calendar: "Kalender",
     chronology: "Chronologie",
     workspace: "Workstation",
     vault: "Tresor",
     agents: "Agenten",
     people: "Personen",
-    settings: "Einstellungen",
+    settings: "Systemsteuerung",
     short: {
       cockpit: "Cockpit",
-      board: "Board",
+      board: "Mission",
       calendar: "Kalender",
       chronology: "Kalender",
       workspace: "Station",
@@ -33,6 +33,7 @@ const de: LocaleMessages = {
     agentCountOne: "1 Agent",
     menu: "Menü",
     closeMenu: "Menü schließen",
+    kicker: { board: "Missionsboard" },
   },
   common: {
     save: "Speichern",
@@ -49,7 +50,7 @@ const de: LocaleMessages = {
     no: "Nein",
   },
   settings: {
-    title: "Einstellungen",
+    title: "Systemsteuerung",
     subtitle: "Konsole konfigurieren",
     nameTitle: "Ihr Name",
     first: "Vorname",
@@ -119,6 +120,10 @@ const de: LocaleMessages = {
   },
   cal: {
     view: { month: "Monat", week: "Woche", agenda: "Agenda" },
+    week: {
+      categories: "Kategorien",
+      categoriesHint: "Anhaken für die Woche",
+    },
     month: {
       week: "Woche {{n}}",
       weekShort: "KW",

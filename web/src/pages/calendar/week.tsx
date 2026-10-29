@@ -100,6 +100,8 @@ export interface CalWeekGridProps {
   miniWeekdays: string[];
   miniDays: CalMiniDay[];
   layersLabel: string;
+  /** "Tick to show in the week" under the panel label. */
+  layersHint: string;
   filters: CalWeekFilter[];
   onToggleFilter: (id: string) => void;
   onMiniPrev: () => void;
@@ -359,7 +361,8 @@ export const WEEK_CSS = `
   border-radius:50%;background:var(--cv-ice)}
 
 .cw-filters{padding:10px 12px;overflow:auto}
-.cw-filters .cw-lbl{display:block;margin-bottom:6px}
+.cw-filters .cw-lbl{display:block;margin-bottom:2px}
+.cw-filt-hint{margin:0 0 6px;font-size:11px;line-height:1.35;color:var(--cv-ink3)}
 .cw-filter{display:flex;align-items:center;gap:7px;width:100%;padding:4px 0;border:0;background:none;
   font-family:inherit;font-size:11.5px;color:var(--cv-ink2);cursor:pointer;text-align:left}
 .cw-tick{width:13px;height:13px;border-radius:4px;border:1px solid var(--cv-hair);background:#fff;
@@ -518,6 +521,7 @@ export function CalWeekGrid(props: CalWeekGridProps) {
     miniWeekdays,
     miniDays,
     layersLabel,
+    layersHint,
     filters,
     onToggleFilter,
     onMiniPrev,
@@ -604,6 +608,7 @@ export function CalWeekGrid(props: CalWeekGridProps) {
 
         <section className="cw-panel cw-filters" aria-label={layersLabel}>
           <span className="cw-lbl">{layersLabel}</span>
+          <div className="cw-filt-hint">{layersHint}</div>
           {filters.map((entry) => (
             <button
               key={entry.id}

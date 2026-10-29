@@ -360,6 +360,11 @@ export interface CalMessages {
     week: string;
     agenda: string;
   };
+  /** Week view's left filter panel. */
+  week: {
+    categories: string;
+    categoriesHint: string;
+  };
   month: {
     week: string;
     weekShort: string;
@@ -586,17 +591,17 @@ export type TParams = Record<string, string | number>;
 export const EN: Messages = {
   nav: {
     cockpit: "Cockpit",
-    board: "Task board",
+    board: "Mission board",
     chronology: "Chronology",
     calendar: "Calendar",
     workspace: "Workstation",
     vault: "Vault",
     agents: "Agents",
     people: "People",
-    settings: "Settings",
+    settings: "Systems Control",
     short: {
       cockpit: "Cockpit",
-      board: "Board",
+      board: "Mission",
       chronology: "Chrono",
       calendar: "Calendar",
       workspace: "Station",
@@ -617,7 +622,7 @@ export const EN: Messages = {
     liveCountOne: "1 agent live",
     kicker: {
       cockpit: "Command deck",
-      board: "Task board",
+      board: "Mission board",
       chronology: "Chronology",
       workspace: "Workstation",
       vault: "Credential vault",
@@ -655,7 +660,7 @@ export const EN: Messages = {
     no: "No",
   },
   settings: {
-    title: "Settings",
+    title: "Systems Control",
     subtitle: "Console configuration",
     nameTitle: "Your name",
     first: "First",
@@ -826,6 +831,10 @@ export const EN: Messages = {
       month: "Month",
       week: "Week",
       agenda: "Agenda",
+    },
+    week: {
+      categories: "Categories",
+      categoriesHint: "Tick to show in the week",
     },
     month: {
       week: "Week {{n}}",

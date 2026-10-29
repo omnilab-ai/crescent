@@ -13,10 +13,10 @@ const id: LocaleMessages = {
     vault: "Brankas",
     agents: "Agen",
     people: "Orang",
-    settings: "Setelan",
+    settings: "Kontrol Sistem",
     short: {
       cockpit: "Kokpit",
-      board: "Papan",
+      board: "Misi",
       calendar: "Kalender",
       chronology: "Kalender",
       workspace: "Station",
@@ -33,6 +33,7 @@ const id: LocaleMessages = {
     agentCountOne: "1 agen",
     menu: "Menu",
     closeMenu: "Tutup menu",
+    kicker: { board: "Papan Misi" },
   },
   common: {
     save: "Simpan",
@@ -49,7 +50,7 @@ const id: LocaleMessages = {
     no: "Tidak",
   },
   settings: {
-    title: "Setelan",
+    title: "Kontrol Sistem",
     subtitle: "Konfigurasi konsol",
     nameTitle: "Nama Anda",
     first: "Nama depan",
@@ -119,6 +120,10 @@ const id: LocaleMessages = {
   },
   cal: {
     view: { month: "Bulan", week: "Minggu", agenda: "Agenda" },
+    week: {
+      categories: "Kategori",
+      categoriesHint: "Centang untuk tampil di minggu",
+    },
     month: {
       week: "Minggu ke-{{n}}",
       weekShort: "Mgg",

@@ -13,10 +13,10 @@ const pt: LocaleMessages = {
     vault: "Cofre",
     agents: "Agentes",
     people: "Pessoas",
-    settings: "Configurações",
+    settings: "Controle do sistema",
     short: {
       cockpit: "Cockpit",
-      board: "Quadro",
+      board: "Missão",
       calendar: "Agenda",
       chronology: "Agenda",
       workspace: "Station",
@@ -33,6 +33,7 @@ const pt: LocaleMessages = {
     agentCountOne: "1 agente",
     menu: "Menu",
     closeMenu: "Fechar menu",
+    kicker: { board: "Quadro de missões" },
   },
   common: {
     save: "Salvar",
@@ -49,7 +50,7 @@ const pt: LocaleMessages = {
     no: "Não",
   },
   settings: {
-    title: "Configurações",
+    title: "Controle do sistema",
     subtitle: "Configuração do console",
     nameTitle: "Seu nome",
     first: "Nome",
@@ -119,6 +120,10 @@ const pt: LocaleMessages = {
   },
   cal: {
     view: { month: "Mês", week: "Semana", agenda: "Agenda" },
+    week: {
+      categories: "Categorias",
+      categoriesHint: "Marque para a semana",
+    },
     month: {
       week: "Semana {{n}}",
       weekShort: "Sem",

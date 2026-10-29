@@ -13,10 +13,10 @@ const fr: LocaleMessages = {
     vault: "Coffre",
     agents: "Agents",
     people: "Personnes",
-    settings: "Réglages",
+    settings: "Contrôle système",
     short: {
       cockpit: "Cockpit",
-      board: "Tableau",
+      board: "Mission",
       calendar: "Agenda",
       chronology: "Agenda",
       workspace: "Station",
@@ -33,6 +33,7 @@ const fr: LocaleMessages = {
     agentCountOne: "1 agent",
     menu: "Menu",
     closeMenu: "Fermer le menu",
+    kicker: { board: "Tableau de mission" },
   },
   common: {
     save: "Enregistrer",
@@ -49,7 +50,7 @@ const fr: LocaleMessages = {
     no: "Non",
   },
   settings: {
-    title: "Réglages",
+    title: "Contrôle système",
     subtitle: "Configuration de la console",
     nameTitle: "Votre nom",
     first: "Prénom",
@@ -119,6 +120,10 @@ const fr: LocaleMessages = {
   },
   cal: {
     view: { month: "Mois", week: "Semaine", agenda: "Agenda" },
+    week: {
+      categories: "Catégories",
+      categoriesHint: "Cocher pour la semaine",
+    },
     month: {
       week: "Semaine {{n}}",
       weekShort: "Sem",

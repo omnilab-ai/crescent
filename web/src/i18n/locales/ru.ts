@@ -6,17 +6,17 @@ import type { LocaleMessages } from "../index";
 const ru: LocaleMessages = {
   nav: {
     cockpit: "Кокпит",
-    board: "Доска задач",
+    board: "Доска миссий",
     calendar: "Календарь",
     chronology: "Хронология",
     workspace: "Workstation",
     vault: "Хранилище",
     agents: "Агенты",
     people: "Люди",
-    settings: "Настройки",
+    settings: "Управление системами",
     short: {
       cockpit: "Кокпит",
-      board: "Доска",
+      board: "Миссии",
       calendar: "Кален.",
       chronology: "Кален.",
       workspace: "Station",
@@ -33,6 +33,7 @@ const ru: LocaleMessages = {
     agentCountOne: "1 агент",
     menu: "Меню",
     closeMenu: "Закрыть меню",
+    kicker: { board: "Доска миссий" },
   },
   common: {
     save: "Сохранить",
@@ -49,7 +50,7 @@ const ru: LocaleMessages = {
     no: "Нет",
   },
   settings: {
-    title: "Настройки",
+    title: "Управление системами",
     subtitle: "Параметры консоли",
     nameTitle: "Ваше имя",
     first: "Имя",
@@ -119,6 +120,10 @@ const ru: LocaleMessages = {
   },
   cal: {
     view: { month: "Месяц", week: "Неделя", agenda: "Повестка" },
+    week: {
+      categories: "Категории",
+      categoriesHint: "Отметьте для недели",
+    },
     month: {
       week: "Неделя {{n}}",
       weekShort: "Нед",

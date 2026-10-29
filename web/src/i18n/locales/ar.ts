@@ -6,17 +6,17 @@ import type { LocaleMessages } from "../index";
 const ar: LocaleMessages = {
   nav: {
     cockpit: "قمرة القيادة",
-    board: "لوحة المهام",
+    board: "لوحة المهمات",
     calendar: "التقويم",
     chronology: "التسلسل الزمني",
     workspace: "Workstation",
     vault: "الخزنة",
     agents: "الوكلاء",
     people: "الأشخاص",
-    settings: "الإعدادات",
+    settings: "التحكم بالأنظمة",
     short: {
       cockpit: "قمرة",
-      board: "اللوحة",
+      board: "مهمة",
       calendar: "التقويم",
       chronology: "التقويم",
       workspace: "Station",
@@ -33,6 +33,7 @@ const ar: LocaleMessages = {
     agentCountOne: "وكيل واحد",
     menu: "القائمة",
     closeMenu: "إغلاق القائمة",
+    kicker: { board: "لوحة المهمات" },
   },
   common: {
     save: "حفظ",
@@ -49,7 +50,7 @@ const ar: LocaleMessages = {
     no: "لا",
   },
   settings: {
-    title: "الإعدادات",
+    title: "التحكم بالأنظمة",
     subtitle: "تهيئة وحدة التحكم",
     nameTitle: "اسمك",
     first: "الاسم الأول",
@@ -119,6 +120,10 @@ const ar: LocaleMessages = {
   },
   cal: {
     view: { month: "الشهر", week: "الأسبوع", agenda: "الأجندة" },
+    week: {
+      categories: "الفئات",
+      categoriesHint: "حدّد للعرض في الأسبوع",
+    },
     month: {
       week: "الأسبوع {{n}}",
       weekShort: "أسب",

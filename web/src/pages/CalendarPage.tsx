@@ -1856,7 +1856,8 @@ export function CalendarPage() {
    * the editor's own labels are.
    */
   const weekLabels = {
-    layers: "Layers",
+    layers: t("cal.week.categories"),
+    layersHint: t("cal.week.categoriesHint"),
     load: "This week",
     booked: "Booked",
     freeBlocks: "Free blocks",
@@ -2351,6 +2352,7 @@ export function CalendarPage() {
             miniWeekdays={["M", "T", "W", "T", "F", "S", "S"]}
             miniDays={weekMiniDays}
             layersLabel={weekLabels.layers}
+            layersHint={weekLabels.layersHint}
             filters={weekFilters}
             onToggleFilter={toggleLayer}
             onMiniPrev={() => shiftMonth(-1)}

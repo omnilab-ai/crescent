@@ -13,10 +13,10 @@ const th: LocaleMessages = {
     vault: "ตู้นิรภัย",
     agents: "เอเจนต์",
     people: "ผู้คน",
-    settings: "ตั้งค่า",
+    settings: "ควบคุมระบบ",
     short: {
       cockpit: "ค็อกพิท",
-      board: "บอร์ด",
+      board: "ภารกิจ",
       calendar: "ปฏิทิน",
       chronology: "ปฏิทิน",
       workspace: "Station",
@@ -33,6 +33,7 @@ const th: LocaleMessages = {
     agentCountOne: "เอเจนต์ 1 ตัว",
     menu: "เมนู",
     closeMenu: "ปิดเมนู",
+    kicker: { board: "กระดานภารกิจ" },
   },
   common: {
     save: "บันทึก",
@@ -49,7 +50,7 @@ const th: LocaleMessages = {
     no: "ไม่",
   },
   settings: {
-    title: "ตั้งค่า",
+    title: "ควบคุมระบบ",
     subtitle: "การกำหนดค่าคอนโซล",
     nameTitle: "ชื่อของคุณ",
     first: "ชื่อ",
@@ -119,6 +120,10 @@ const th: LocaleMessages = {
   },
   cal: {
     view: { month: "เดือน", week: "สัปดาห์", agenda: "กำหนดการ" },
+    week: {
+      categories: "หมวดหมู่",
+      categoriesHint: "ติ๊กเพื่อแสดงในสัปดาห์",
+    },
     month: {
       week: "สัปดาห์ที่ {{n}}",
       weekShort: "สปด",

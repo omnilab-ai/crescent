@@ -13,10 +13,10 @@ const ja: LocaleMessages = {
     vault: "保管庫",
     agents: "エージェント",
     people: "メンバー",
-    settings: "設定",
+    settings: "システム制御",
     short: {
       cockpit: "操縦席",
-      board: "ボード",
+      board: "任務",
       calendar: "カレンダー",
       chronology: "カレンダー",
       workspace: "Station",
@@ -33,6 +33,7 @@ const ja: LocaleMessages = {
     agentCountOne: "エージェント 1 件",
     menu: "メニュー",
     closeMenu: "メニューを閉じる",
+    kicker: { board: "ミッションボード" },
   },
   common: {
     save: "保存",
@@ -49,7 +50,7 @@ const ja: LocaleMessages = {
     no: "いいえ",
   },
   settings: {
-    title: "設定",
+    title: "システム制御",
     subtitle: "コンソールの構成",
     nameTitle: "氏名",
     first: "名",
@@ -119,6 +120,10 @@ const ja: LocaleMessages = {
   },
   cal: {
     view: { month: "月", week: "週", agenda: "予定" },
+    week: {
+      categories: "カテゴリ",
+      categoriesHint: "週に表示するにはチェック",
+    },
     month: {
       week: "第{{n}}週",
       weekShort: "週",

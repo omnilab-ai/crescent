@@ -13,10 +13,10 @@ const zhHans: LocaleMessages = {
     vault: "保险库",
     agents: "代理",
     people: "成员",
-    settings: "设置",
+    settings: "系统控制",
     short: {
       cockpit: "驾驶舱",
-      board: "任务板",
+      board: "任务",
       calendar: "日历",
       chronology: "日历",
       workspace: "Station",
@@ -33,6 +33,7 @@ const zhHans: LocaleMessages = {
     agentCountOne: "1 个代理",
     menu: "菜单",
     closeMenu: "关闭菜单",
+    kicker: { board: "任务看板" },
   },
   common: {
     save: "保存",
@@ -49,7 +50,7 @@ const zhHans: LocaleMessages = {
     no: "否",
   },
   settings: {
-    title: "设置",
+    title: "系统控制",
     subtitle: "控制台配置",
     nameTitle: "你的姓名",
     first: "名",
@@ -119,6 +120,10 @@ const zhHans: LocaleMessages = {
   },
   cal: {
     view: { month: "月", week: "周", agenda: "日程" },
+    week: {
+      categories: "分类",
+      categoriesHint: "勾选以在周视图中显示",
+    },
     month: {
       week: "第{{n}}周",
       weekShort: "周",

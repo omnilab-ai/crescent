@@ -13,10 +13,10 @@ const vi: LocaleMessages = {
     vault: "Két an toàn",
     agents: "Agent",
     people: "Mọi người",
-    settings: "Cài đặt",
+    settings: "Điều khiển hệ thống",
     short: {
       cockpit: "Buồng",
-      board: "Bảng",
+      board: "Nhiệm vụ",
       calendar: "Lịch",
       chronology: "Lịch",
       workspace: "Station",
@@ -33,6 +33,7 @@ const vi: LocaleMessages = {
     agentCountOne: "1 agent",
     menu: "Menu",
     closeMenu: "Đóng menu",
+    kicker: { board: "Bảng nhiệm vụ" },
   },
   common: {
     save: "Lưu",
@@ -49,7 +50,7 @@ const vi: LocaleMessages = {
     no: "Không",
   },
   settings: {
-    title: "Cài đặt",
+    title: "Điều khiển hệ thống",
     subtitle: "Cấu hình bảng điều khiển",
     nameTitle: "Tên của bạn",
     first: "Tên",
@@ -119,6 +120,10 @@ const vi: LocaleMessages = {
   },
   cal: {
     view: { month: "Tháng", week: "Tuần", agenda: "Lịch trình" },
+    week: {
+      categories: "Danh mục",
+      categoriesHint: "Tích để hiển thị trong tuần",
+    },
     month: {
       week: "Tuần {{n}}",
       weekShort: "Tuần",

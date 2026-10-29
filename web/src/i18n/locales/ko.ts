@@ -13,10 +13,10 @@ const ko: LocaleMessages = {
     vault: "금고",
     agents: "에이전트",
     people: "구성원",
-    settings: "설정",
+    settings: "시스템 제어",
     short: {
       cockpit: "콕핏",
-      board: "보드",
+      board: "미션",
       calendar: "캘린더",
       chronology: "캘린더",
       workspace: "Station",
@@ -33,6 +33,7 @@ const ko: LocaleMessages = {
     agentCountOne: "에이전트 1개",
     menu: "메뉴",
     closeMenu: "메뉴 닫기",
+    kicker: { board: "미션 보드" },
   },
   common: {
     save: "저장",
@@ -49,7 +50,7 @@ const ko: LocaleMessages = {
     no: "아니요",
   },
   settings: {
-    title: "설정",
+    title: "시스템 제어",
     subtitle: "콘솔 구성",
     nameTitle: "이름",
     first: "이름",
@@ -119,6 +120,10 @@ const ko: LocaleMessages = {
   },
   cal: {
     view: { month: "월", week: "주", agenda: "일정" },
+    week: {
+      categories: "카테고리",
+      categoriesHint: "주에 표시하려면 체크",
+    },
     month: {
       week: "{{n}}주",
       weekShort: "주",
