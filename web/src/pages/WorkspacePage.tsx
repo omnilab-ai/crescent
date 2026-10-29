@@ -7,7 +7,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useI18n } from "../i18n";
 import { displayNameOf } from "../lib/user";
 import type { PageAttachment, PageBlock, PageNode } from "../types";
-import { BlockView, BLOCK_CSS, LooseFiles, isUuid, normalizeContent, pageIdOf, pillKind } from "./workstation/blocks";
+import { BlockView, BLOCK_CSS, LooseFiles, isUuid, normalizeContent, pageIdOf } from "./workstation/blocks";
 import { PageInfo, INFO_CSS } from "./workstation/info";
 import { BlockPalette, PALETTE_CSS } from "./workstation/palette";
 import { StudioTree as StudioTreePanel, TREE_CSS } from "./workstation/tree";
@@ -605,16 +605,6 @@ export function WorkspacePage() {
     return rows.reverse();
   }, [selected, owner, t]);
 
-  const infoLinked = useMemo(() => {
-    if (!selected) return [];
-    return normalizeContent(selected.content)
-      .filter((b) => b.type === "shortcut" && b.href)
-      .map((b) => {
-        const row = b as { href: string; label: string };
-        return { href: row.href, label: row.label || row.href, kind: pillKind(row.href).toUpperCase() };
-      });
-  }, [selected]);
-
   const parentPage = selected ? pages.find((p) => p.id === tree.parent[selected.id]) ?? null : null;
   const selectedSection = selected ? sectionOf(tree, selected.id) : "research";
 
@@ -933,7 +923,6 @@ export function WorkspacePage() {
               tags={tree.tags[selected.id] ?? []}
               files={pageFiles}
               history={infoHistory}
-              linked={infoLinked}
               owner={owner}
               onSection={(section: StudioSection) => saveTree(setSection(tree, selected.id, section))}
               onTags={(tags) => saveTree(setTags(tree, selected.id, tags))}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageAttachment, PageNode } from "../../types";
+import { LinksSection } from "../../components/LinkChips";
 import { useI18n } from "../../i18n";
 import {
   SECTION_ORDER,
@@ -41,10 +42,7 @@ export const INFO_CSS = `
 .wk-info-file .sz { margin-left: auto; flex: none; font-family: var(--frost-mono); font-size: 8px; color: var(--frost-ink-3); }
 .wk-info-hist { display: flex; gap: 8px; padding: 5px 0; font-size: 11.2px; color: var(--frost-ink-2); }
 .wk-info-hist .d { flex: none; width: 42px; font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.04em; color: var(--frost-ink-3); padding-top: 2px; }
-.wk-info-link { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 0; border: 0; background: transparent; text-align: left; font-size: 11.4px; color: var(--frost-ink-2); cursor: pointer; }
-.wk-info-link:hover { color: var(--frost-ice-deep); }
-.wk-info-link .ch { margin-left: auto; color: var(--frost-ink-3); font-size: 11px; }
-.wk-info-k { font-family: var(--frost-mono); font-size: 7.5px; letter-spacing: 0.08em; color: var(--frost-ice-deep); background: var(--frost-ice-wash); border-radius: 3px; padding: 1px 4px; flex: none; }
+.wk-info-links { padding-top: 4px; }
 `;
 
 type Props = {
@@ -53,7 +51,6 @@ type Props = {
   tags: string[];
   files: PageAttachment[];
   history: { when: string; what: string }[];
-  linked: { label: string; href: string; kind: string }[];
   owner: string;
   onSection: (section: StudioSection) => void;
   onTags: (tags: string[]) => void;
@@ -77,7 +74,6 @@ export function PageInfo({
   tags,
   files,
   history,
-  linked,
   owner,
   onSection,
   onTags,
@@ -215,26 +211,16 @@ export function PageInfo({
       </section>
 
       <section className="wk-info-sec">
-        <span className="wk-info-lbl">{t("ws.linkedCards")}</span>
-        {linked.length === 0 ? (
-          <p className="wk-info-none">{t("ws.nothingLinked")}</p>
-        ) : (
-          linked.map((row, i) => (
-            <button
-              key={`${row.href}-${i}`}
-              type="button"
-              className="wk-info-link"
-              onClick={() => onOpenLinked(row.href)}
-              title={row.href}
-            >
-              <span className="wk-info-k">{row.kind}</span>
-              <span className="nm">{row.label}</span>
-              <span className="ch" aria-hidden="true">
-                ›
-              </span>
-            </button>
-          ))
-        )}
+        {/* stage 13d — the rail's LINKED CARDS list is now the shared Links
+            block: same chips, same picker, same two-way hint as the event
+            dialog. It fetches its own rows for this page. */}
+        <LinksSection
+          type="page"
+          id={page.id}
+          onOpen={onOpenLinked}
+          hint={t("links.hintPage")}
+          className="wk-info-links"
+        />
       </section>
     </div>
   );
