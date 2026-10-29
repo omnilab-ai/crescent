@@ -3739,7 +3739,14 @@ export function KanbanPage() {
     return statuses[0]?.key ?? "inbox";
   }, [statuses]);
 
-  /* ---------- stat strip (meta ticker): open · due 48h · overdue ---------- */
+  /* ---------- stat strip (meta ticker): open · due 48h · overdue ----------
+     All four tiles — open, due 48h, overdue and done · 7d — are computed over
+     EVERY non-archived card on the board, never over `visibleCards`: the free
+     text search and the active view's filters narrow what the lanes render,
+     and a ticker that shrank with them would answer "how much work is there"
+     with "what happens to be on screen". (A leftover `search` pref once read
+     the board AND all four tiles as 0.) Archived cards are excluded — they
+     have left the board, so they have left its aggregates. */
 
   const stats = useMemo(() => {
     const now = Date.now();
@@ -3748,7 +3755,7 @@ export function KanbanPage() {
     startOfToday.setHours(0, 0, 0, 0);
     const todayMs = startOfToday.getTime();
 
-    const openCards = visibleCards.filter((c) => !closedKeys.has(c.column));
+    const openCards = cards.filter((c) => !closedKeys.has(c.column));
     const dueMs = (c: WorkingCard) => (c.dueDate ? dueEndMs(c.dueDate) : null);
 
     const overdueCards = openCards.filter((c) => {
@@ -3802,14 +3809,17 @@ export function KanbanPage() {
         )
       : 0;
 
-    /* done · 7d: completions per day over the last week. completed_at is
-       written when a card first enters a terminal state (and backfilled for
-       cards that were already terminal), so this counts rows that finished —
-       not rows someone merely edited. */
+    /* done · 7d: completions per day over the last week, over every card on
+       the board — the sum of every terminal state, not of what the view
+       happens to show. completed_at is written when a card first enters a
+       closed state (timer on OR the completion state — the server's one
+       closed rule) and backfilled once at boot for cards that were already
+       closed, so this counts rows that finished — not rows someone merely
+       edited. */
     const doneBarsRaw = Array.from({ length: 7 }, (_, i) => {
       const from = todayMs - (6 - i) * day;
       const to = from + day;
-      return visibleCards.filter((c) => {
+      return cards.filter((c) => {
         const raw = c.completedAt;
         if (!raw) return false;
         const t = new Date(raw).getTime();
@@ -3838,7 +3848,7 @@ export function KanbanPage() {
       doneBars: barHeights(doneBarsRaw),
       doneColor: doneStatus?.color ?? "#14b8a6",
     };
-  }, [visibleCards, closedKeys, statuses]);
+  }, [cards, closedKeys, statuses]);
 
   const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 

@@ -27,6 +27,7 @@ import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks, cleanupOrphanLi
 import { friendRoutes } from "./routes/friends.js";
 import { ensurePersonalSpacesForAllUsers } from "./lib/spaces.js";
 import { archiveExpiredCards, ARCHIVE_SWEEP_INTERVAL_MS } from "./lib/archiveSweep.js";
+import { backfillCompletedAt } from "./lib/statuses.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -209,6 +210,24 @@ if (config.nodeEnv !== "test") {
     .catch((err: unknown) => {
       console.error(
         "[crescent] links backfill failed:",
+        err instanceof Error ? err.message : err
+      );
+    });
+
+  // One-off data backfill (idempotent): cards already sitting in a closed
+  // state before the completion stamp existed get completed_at = updated_at,
+  // so "Done" counts them instead of dropping them into neither the Done tile
+  // nor Open. Guarded by completed_at IS NULL, so every later boot is a no-op.
+  // Never fatal, never destructive.
+  void backfillCompletedAt()
+    .then((stamped) => {
+      if (stamped > 0) {
+        console.log(`[crescent] backfilled ${stamped} completed_at stamp(s)`);
+      }
+    })
+    .catch((err: unknown) => {
+      console.error(
+        "[crescent] completed_at backfill failed:",
         err instanceof Error ? err.message : err
       );
     });

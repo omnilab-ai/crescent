@@ -365,9 +365,11 @@ export const cards = pgTable(
      */
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     /**
-     * When the card last entered a terminal state (one with an archive timer
-     * on). "Completed in the last 7 days" is counted from here — `updated_at`
-     * moves for unrelated edits and would fabricate a throughput series.
+     * When the card first entered a closed state — one with its archive timer
+     * on (the Terminal switch) or the board's completion state; the same rule
+     * loadClosedStatusKeys() in lib/statuses.ts gives the metrics. "Completed
+     * in the last 7 days" is counted from here — `updated_at` moves for
+     * unrelated edits and would fabricate a throughput series.
      * NULL = never completed.
      */
     completedAt: timestamp("completed_at", { withTimezone: true }),

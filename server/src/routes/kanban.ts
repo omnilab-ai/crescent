@@ -332,13 +332,26 @@ function completionStatusKey(rows: BoardStatusRow[]): string {
 }
 
 /**
- * A state is terminal when its archive timer is on — the Terminal switch in the
- * state editor maps straight onto archiveAfterDays, and the board's sweep reads
- * the same column. Deliberately not keyed on "done": the owner can mark any
- * state terminal, and "done" is just the completion state recurrence uses.
+ * The ONE closed-state rule for stamping `completed_at`: a state is closed
+ * when its archive timer is on — the Terminal switch in the state editor maps
+ * straight onto archiveAfterDays, and the board's sweep reads the same column
+ * — OR when it is the board's completion state (done if present, else last by
+ * position).
+ *
+ * This is deliberately the same rule `loadClosedStatusKeys()` in
+ * lib/statuses.ts computes for the metrics (Done · 7d, the cockpit ring, the
+ * Open complement). The two used to disagree — this helper was timer-only —
+ * so switching the Terminal switch off on Done itself stopped the stamp while
+ * the metrics still counted the state, and a card entering Done then sat in
+ * neither number. One rule, both sides; do not re-split them.
+ *
+ * Deliberately not keyed on "done" alone: the owner can mark any state
+ * terminal, and "done" is just the completion state recurrence uses.
  */
-function isTerminalStatusKey(rows: BoardStatusRow[], key: string): boolean {
-  return rows.some((row) => row.columnKey === key && row.archiveAfterDays !== null);
+function isClosedStatusKey(rows: BoardStatusRow[], key: string): boolean {
+  if (rows.length === 0) return false;
+  if (rows.some((row) => row.columnKey === key && row.archiveAfterDays !== null)) return true;
+  return key === completionStatusKey(rows);
 }
 
 function validStatusKeys(rows: BoardStatusRow[]): string {
@@ -1917,11 +1930,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       if (body.column !== existing.column) {
         patch.column = asCardColumn(body.column);
         patch.columnEnteredAt = new Date();
-        // Entering a terminal state completes the card, and that moment has to
+        // Entering a closed state completes the card, and that moment has to
         // be recorded separately: `updatedAt` moves for unrelated edits and
-        // would fabricate the board's throughput series. Leaving a terminal
+        // would fabricate the board's throughput series. Leaving a closed
         // state does not erase it — the completion happened.
-        if (isTerminalStatusKey(statuses, body.column)) patch.completedAt = new Date();
+        if (isClosedStatusKey(statuses, body.column)) patch.completedAt = new Date();
       }
     }
     if (body.priority !== undefined) patch.priority = body.priority;
@@ -2035,8 +2048,10 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (column !== existing.column) {
       setValues.columnEnteredAt = new Date();
       // Drag-and-drop is the same completion signal as a PATCH /column: the
-      // moment of entry is what the board's throughput tile counts.
-      if (isTerminalStatusKey(statuses, column)) setValues.completedAt = new Date();
+      // moment of entry is what the board's throughput tile counts. The closed
+      // rule includes the completion state even with its timer off, so this
+      // can never disagree with what Done · 7d counts.
+      if (isClosedStatusKey(statuses, column)) setValues.completedAt = new Date();
     }
     const [card] = await db
       .update(cards)
