@@ -1362,6 +1362,42 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     return c.json({ status: publicStatus(row) }, 201);
   });
 
+  /* The static "reorder" segment MUST be registered before the ":key" PATCH
+     below: Hono matches in registration order, so a later registration never
+     sees the request — ":key" would swallow PATCH /statuses/reorder as a key
+     named "reorder" and answer 404, silently killing the editor's Move
+     left / Move right (found by the stage-12C probe: the UI reorder never
+     landed). Keep every static sub-path of /statuses above /statuses/:key. */
+  r.patch("/boards/:boardId/statuses/reorder", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const parsed = reorderStatusesSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_body", message: "Invalid reorder payload.", issues: parsed.error.issues }, 400);
+    }
+    const statuses = await ensureStatuses(boardId);
+    const allowed = new Set(statuses.map((row) => row.columnKey));
+    const order = parsed.data.order;
+    if (order.length !== statuses.length) {
+      return c.json({ error: "invalid_body", message: "order must include every status key." }, 400);
+    }
+    for (const key of order) {
+      if (!allowed.has(key)) {
+        return c.json({ error: "invalid_body", message: `Unknown status key ${key}.` }, 400);
+      }
+    }
+    for (let i = 0; i < order.length; i += 1) {
+      await db
+        .update(boardStatuses)
+        .set({ position: i + 1, updatedAt: new Date() })
+        .where(and(eq(boardStatuses.boardId, boardId), eq(boardStatuses.columnKey, order[i])));
+    }
+    logUser(c, "update", "reordered statuses");
+    const refreshed = await ensureStatuses(boardId);
+    return c.json({ statuses: refreshed.map(publicStatus) });
+  });
+
   r.patch("/boards/:boardId/statuses/:key", guard("write"), async (c) => {
     const boardId = c.req.param("boardId");
     const key = c.req.param("key");
@@ -1404,36 +1440,6 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (!row) return c.json({ error: "not_found", message: "No status with that key." }, 404);
     logUser(c, "update", `status "${row.label}" (${row.columnKey})`);
     return c.json({ status: publicStatus(row) });
-  });
-
-  r.patch("/boards/:boardId/statuses/reorder", guard("write"), async (c) => {
-    const boardId = c.req.param("boardId");
-    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
-    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
-    const parsed = reorderStatusesSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) {
-      return c.json({ error: "invalid_body", message: "Invalid reorder payload.", issues: parsed.error.issues }, 400);
-    }
-    const statuses = await ensureStatuses(boardId);
-    const allowed = new Set(statuses.map((row) => row.columnKey));
-    const order = parsed.data.order;
-    if (order.length !== statuses.length) {
-      return c.json({ error: "invalid_body", message: "order must include every status key." }, 400);
-    }
-    for (const key of order) {
-      if (!allowed.has(key)) {
-        return c.json({ error: "invalid_body", message: `Unknown status key ${key}.` }, 400);
-      }
-    }
-    for (let i = 0; i < order.length; i += 1) {
-      await db
-        .update(boardStatuses)
-        .set({ position: i + 1, updatedAt: new Date() })
-        .where(and(eq(boardStatuses.boardId, boardId), eq(boardStatuses.columnKey, order[i])));
-    }
-    logUser(c, "update", "reordered statuses");
-    const refreshed = await ensureStatuses(boardId);
-    return c.json({ statuses: refreshed.map(publicStatus) });
   });
 
   r.delete("/boards/:boardId/statuses/:key", guard("write"), async (c) => {
