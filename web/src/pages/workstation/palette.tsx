@@ -11,7 +11,7 @@ export const PALETTE_CSS = `
 .wk-pal { position: fixed; left: 50%; top: 24%; transform: translateX(-50%); z-index: 61; width: min(520px, calc(100vw - 32px)); border: 1px solid var(--frost-hair); border-radius: 14px; background: #fff; box-shadow: 0 30px 60px -40px rgba(15, 23, 42, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.6) inset; overflow: hidden; animation: wk-pal-in 120ms ease-out; }
 @keyframes wk-pal-in { from { opacity: 0; transform: translateX(-50%) scale(0.985); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
 .wk-pal-head { display: flex; align-items: center; gap: 8px; padding: 11px 13px; border-bottom: 1px solid var(--frost-hair-soft); color: var(--frost-ink-3); }
-.wk-pal-head input { flex: 1; height: 40px; min-width: 0; border: 1px solid var(--frost-hair); border-radius: 7px; padding: 0 9px; font-size: 12px; color: var(--frost-ink-2); background: #fff; outline: none; }
+.wk-pal-head input { flex: 1; height: 44px; min-width: 0; border: 1px solid var(--frost-hair); border-radius: 7px; padding: 0 9px; font-size: 12px; color: var(--frost-ink-2); background: #fff; outline: none; }
 .wk-pal-head input:focus { border-color: var(--frost-ice-deep); box-shadow: 0 0 0 3px var(--frost-glow); }
 .wk-pal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px; max-height: min(60vh, 420px); overflow: auto; }
 .wk-pal-it { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: center; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; }

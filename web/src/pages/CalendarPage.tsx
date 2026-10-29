@@ -1044,11 +1044,11 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   .fc-ev-btn { padding: 9px 14px; font-size: 9.5px; letter-spacing: 0.12em; }
   .fc-ev-btn-del { margin-right: auto; }
   .fc-ev-foot .fc-ev-spacer { display: none; }
-  /* touch floor on a phone: every control in the dial reaches 40px. The switch
+  /* touch floor on a phone: every control in the dial reaches 44px. The switch
      keeps its 22px track and grows through an invisible overlay instead, so its
      knob does not have to move. */
-  .fc-ev-input, .fc-ev-pick, .fc-ev-btn { min-height: 40px; }
-  .fc-ev-swatch { width: 40px; height: 40px; }
+  .fc-ev-input, .fc-ev-pick, .fc-ev-btn { min-height: 44px; }
+  .fc-ev-swatch { width: 44px; height: 44px; }
   .fc-ev-toggle::after { content: ""; position: absolute; inset: -9px 0; }
 }
 `; // eslint-disable-line no-extra-semi
