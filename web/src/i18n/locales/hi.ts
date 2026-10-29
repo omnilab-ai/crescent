@@ -196,6 +196,27 @@ const hi: LocaleMessages = {
       close: "संपादक बंद करें",
     },
   },
+  links: {
+    title: "लिंक",
+    attach: "＋ जोड़ें",
+    detach: "लिंक हटाएँ",
+    detachConfirm: "हटाने की पुष्टि",
+    hintTwoWay: "दो-तरफ़ा — एक बार जोड़ें, कार्य, पृष्ठ और घटना वापस लिंक दिखाते हैं।",
+    hintPage: "दो-तरफ़ा — वे सब इस पृष्ठ को वापस दिखाते हैं।",
+    noLinks: "अभी कोई लिंक नहीं।",
+    kindTask: "कार्य",
+    kindPage: "पृष्ठ",
+    kindEvent: "घटना",
+    kindUrl: "URL",
+    searchTask: "कार्य खोजें…",
+    searchPage: "पृष्ठ खोजें…",
+    searchEvent: "घटनाएँ खोजें…",
+    searchNothing: "कुछ नहीं मिला।",
+    searching: "खोज रहे हैं…",
+    urlLabel: "लेबल",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default hi;

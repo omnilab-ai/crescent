@@ -10,10 +10,12 @@ import type {
   CardColumn,
   CardComment,
   CardLink,
-  WorkspacePageRef,
+  LinkRel,
 } from "../types";
 import { closedStatusKeys } from "../types";
 import { SelectSheet } from "./SelectSheet";
+import { LinkChip, LinkAttachPicker } from "./LinkChips";
+import type { AttachTarget } from "./LinkChips";
 import { useAuth } from "../hooks/useAuth";
 import type { SelectSheetOption } from "./SelectSheet";
 import { PriorityLevelsEditor } from "./PriorityLevelsEditor";
@@ -1880,12 +1882,11 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const [intervalDraft, setIntervalDraft] = useState("1");
   const [comments, setComments] = useState<CardComment[]>([]);
   const [links, setLinks] = useState<CardLink[]>([]);
-  const [pages, setPages] = useState<WorkspacePageRef[] | null>(null);
+  /* Two-way relations from the symmetric `links` table (task/page/event). The
+     server already dropped any row whose target no longer resolves, so a chip
+     here always points at something real. */
+  const [relations, setRelations] = useState<LinkRel[]>([]);
   const [linkFormOpen, setLinkFormOpen] = useState(false);
-  const [linkLabel, setLinkLabel] = useState("");
-  const [linkKind, setLinkKind] = useState<"url" | "page">("url");
-  const [linkUrl, setLinkUrl] = useState("");
-  const [linkPageId, setLinkPageId] = useState("");
   const [armedLinkId, setArmedLinkId] = useState<string | null>(null);
   const [armedDelete, setArmedDelete] = useState(false);
   /* due-date text editor: draft + inline validation (typing must survive
@@ -2006,6 +2007,14 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
         if (alive) setComments(commentsRes.comments);
         const linksRes = await api<{ links: CardLink[] }>(`/api/user/cards/${cardId}/links`);
         if (alive) setLinks(linksRes.links);
+        try {
+          const relRes = await api<{ items: LinkRel[] }>(
+            `/api/user/links?type=card&id=${encodeURIComponent(cardId)}`
+          );
+          if (alive) setRelations(relRes.items ?? []);
+        } catch {
+          /* relations are additive; the board still renders the pills */
+        }
         try {
           const agentsRes = await api<{ agents: Agent[] }>("/api/user/agents");
           if (alive) setAgents(agentsRes.agents);
@@ -2747,43 +2756,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     }
   }
 
-  async function openLinkForm() {
-    setLinkFormOpen(true);
-    setArmedLinkId(null);
-    if (pages === null) {
-      try {
-        const res = await fetch("/api/user/pages", { credentials: "include" });
-        const body = (await res.json()) as { pages?: WorkspacePageRef[] };
-        setPages(Array.isArray(body.pages) ? body.pages : []);
-      } catch {
-        setPages([]);
-      }
-    }
-  }
-
-  async function submitLink() {
-    const label = linkLabel.trim();
-    let href = "";
-    const kind = linkKind;
-    if (linkKind === "url") href = linkUrl.trim();
-    else href = `page:${linkPageId}`;
-    if (!label || !href || (kind === "page" && !linkPageId)) return;
-    try {
-      const res = await api<{ link: CardLink }>(`/api/user/cards/${cardId}/links`, {
-        method: "POST",
-        body: JSON.stringify({ label, href, kind }),
-      });
-      setLinks((prev) => [...prev, res.link]);
-      setLinkFormOpen(false);
-      setLinkLabel("");
-      setLinkUrl("");
-      setLinkPageId("");
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add the link.");
-    }
-  }
-
   async function deleteLink(link: CardLink) {
     if (armedLinkId !== link.id) {
       setArmedLinkId(link.id);
@@ -2797,6 +2769,61 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     } catch (err) {
       setLinks((prev) => [...prev, link]);
       setError(err instanceof Error ? err.message : "Failed to delete the link.");
+    }
+  }
+
+  /* --- two-way relations (the symmetric `links` table) ---------------------
+     Attaching from the card writes ONE row; the target side reads that same
+     row, so the relationship shows back on the page/event/card without a
+     second write. Detach deletes that one row for both ends (two-tap armed). */
+  async function attachRelation(target: AttachTarget) {
+    try {
+      if (target.kind === "url") {
+        // External URL pills stay in card_links; only the label+href are new.
+        const label = target.label?.trim() || target.url?.trim() || "";
+        const res = await api<{ link: CardLink }>(`/api/user/cards/${cardId}/links`, {
+          method: "POST",
+          body: JSON.stringify({ label, href: target.url?.trim(), kind: "url" }),
+        });
+        setLinks((prev) => [...prev, res.link]);
+      } else {
+        const targetType = target.kind === "task" ? "card" : target.kind;
+        await api(`/api/user/links`, {
+          method: "POST",
+          body: JSON.stringify({
+            type: "card",
+            id: cardId,
+            targetType,
+            targetId: target.id,
+            label: target.title?.trim() || undefined,
+          }),
+        });
+        // Re-read this card's relations so the new chip carries server meta.
+        const relRes = await api<{ items: LinkRel[] }>(
+          `/api/user/links?type=card&id=${encodeURIComponent(cardId)}`
+        );
+        setRelations(relRes.items ?? []);
+      }
+      setLinkFormOpen(false);
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to attach the link.");
+    }
+  }
+
+  async function deleteRelation(rel: LinkRel) {
+    if (armedLinkId !== rel.id) {
+      setArmedLinkId(rel.id);
+      return;
+    }
+    setArmedLinkId(null);
+    setRelations((prev) => prev.filter((r) => r.id !== rel.id));
+    try {
+      await api(`/api/user/links/${rel.id}`, { method: "DELETE" });
+      onChanged?.();
+    } catch (err) {
+      setRelations((prev) => [...prev, rel]);
+      setError(err instanceof Error ? err.message : "Failed to remove the link.");
     }
   }
 
@@ -3198,128 +3225,53 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                 <div className="pk-gap" />
                 <div className="pk-sechead">
                   <p className="pk-lab">
-                    Links <span className="mut">· attachments</span>
+                    Links <span className="mut">· two-way</span>
                   </p>
-                  <button type="button" className="pk-add" onClick={() => void openLinkForm()}>
-                    + Add
+                  <button type="button" className="pk-add" onClick={() => { setLinkFormOpen((v) => !v); setArmedLinkId(null); }}>
+                    {linkFormOpen ? "Close" : "+ Attach"}
                   </button>
                 </div>
-                {links.length === 0 && !linkFormOpen ? (
-                  <p className="pk-links-empty">No links attached.</p>
+                {relations.length === 0 && links.length === 0 && !linkFormOpen ? (
+                  <p className="pk-links-empty">No links yet.</p>
                 ) : (
                   <div className="pk-links">
+                    {relations.map((rel) => (
+                      <LinkChip
+                        key={`rel:${rel.id}`}
+                        chip={{
+                          id: rel.id,
+                          kind: rel.kind,
+                          label: rel.label,
+                          meta: rel.meta,
+                        }}
+                        onOpen={() => navigate(rel.href)}
+                        onDetach={() => void deleteRelation(rel)}
+                        detachArmed={armedLinkId === rel.id}
+                      />
+                    ))}
                     {links.map((link) => (
-                      <div key={link.id} className="pk-link">
-                        <button
-                          type="button"
-                          className="pk-link-open"
-                          onClick={() => clickLink(link)}
-                          title={
-                            link.kind === "page"
-                              ? "Open this workspace page"
-                              : "Open in a new tab"
-                          }
-                        >
-                          {link.kind === "page" ? (
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                              <rect x="4" y="4" width="16" height="16" rx="3" />
-                              <path d="M9 9h11M9 14h11" />
-                            </svg>
-                          ) : (
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                              <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
-                              <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
-                            </svg>
-                          )}
-                          <span className="pk-pill">
-                            <b>{link.kind === "page" ? "PAGE" : "URL"}</b>
-                            <span>{link.label}</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`pk-link-x${armedLinkId === link.id ? " armed" : ""}`}
-                          aria-label={
-                            armedLinkId === link.id ? "Confirm delete link" : "Delete link"
-                          }
-                          onClick={() => void deleteLink(link)}
-                        >
-                          {armedLinkId === link.id ? (
-                            "Confirm"
-                          ) : (
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                              <path d="M6 6l12 12M18 6L6 18" />
-                            </svg>
-                          )}
-                        </button>
-                      </div>
+                      <LinkChip
+                        key={`url:${link.id}`}
+                        chip={{
+                          id: link.id,
+                          kind: "url",
+                          label: link.label,
+                          href: link.href,
+                        }}
+                        onOpen={() => clickLink(link)}
+                        onDetach={() => void deleteLink(link)}
+                        detachArmed={armedLinkId === link.id}
+                      />
                     ))}
                   </div>
                 )}
 
                 {linkFormOpen && (
-                  <form
-                    className="pk-linkform"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void submitLink();
-                    }}
-                  >
-                    <div className="pk-linkform-row">
-                      <input
-                        className="pk-in"
-                        placeholder="Label"
-                        value={linkLabel}
-                        onChange={(e) => setLinkLabel(e.target.value)}
-                        aria-label="Link label"
-                        autoFocus
-                      />
-                      <span className="pk-kind">
-                        <button
-                          type="button"
-                          className={`pk-kind-btn${linkKind === "url" ? " on" : ""}`}
-                          aria-pressed={linkKind === "url"}
-                          onClick={() => setLinkKind("url")}
-                        >
-                          URL
-                        </button>
-                        <button
-                          type="button"
-                          className={`pk-kind-btn${linkKind === "page" ? " on" : ""}`}
-                          aria-pressed={linkKind === "page"}
-                          onClick={() => setLinkKind("page")}
-                        >
-                          Page
-                        </button>
-                      </span>
-                    </div>
-                    <div className="pk-linkform-row">
-                      {linkKind === "url" ? (
-                        <input
-                          className="pk-in"
-                          placeholder="https://…"
-                          value={linkUrl}
-                          onChange={(e) => setLinkUrl(e.target.value)}
-                          aria-label="Destination URL"
-                        />
-                      ) : (
-                        <SelectSheet
-                          mode="single"
-                          value={linkPageId}
-                          onChange={(next) => setLinkPageId(next)}
-                          options={(pages ?? []).map((p) => ({
-                            id: p.id,
-                            label: p.title || "Untitled",
-                          }))}
-                          placeholder="Choose a page…"
-                          aria-label="Destination page"
-                        />
-                      )}
-                      <button type="submit" className="pk-mini">
-                        Attach
-                      </button>
-                    </div>
-                  </form>
+                  <LinkAttachPicker
+                    kinds={["task", "page", "event", "url"]}
+                    selfId={cardId}
+                    onAttach={(target) => void attachRelation(target)}
+                  />
                 )}
 
                 <div className="pk-meta">

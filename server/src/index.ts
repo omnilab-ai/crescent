@@ -23,7 +23,7 @@ import { cardExtrasRoutes, agentCardCommentRoutes, agentCardLinkRoutes } from ".
 import { messageRoutes } from "./routes/messages.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { agentNotifyRoutes } from "./routes/agentNotify.js";
-import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks } from "./routes/links.js";
+import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks, cleanupOrphanLinks } from "./routes/links.js";
 import { friendRoutes } from "./routes/friends.js";
 import { ensurePersonalSpacesForAllUsers } from "./lib/spaces.js";
 import { archiveExpiredCards, ARCHIVE_SWEEP_INTERVAL_MS } from "./lib/archiveSweep.js";
@@ -212,6 +212,17 @@ if (config.nodeEnv !== "test") {
         err instanceof Error ? err.message : err
       );
     });
+
+  // The polymorphic links endpoints carry no foreign keys, so a delete path
+  // that forgot its cleanup (or raw SQL) leaves rows pointing at nothing.
+  // Every reader filters those out anyway; this sweep is the broom. Never
+  // fatal.
+  void cleanupOrphanLinks().catch((err: unknown) => {
+    console.error(
+      "[crescent] links orphan sweep failed:",
+      err instanceof Error ? err.message : err
+    );
+  });
 
   // Terminal states carry an archive timer; this interval is what actually
   // removes a card from the board when its timer runs out. ARCHIVE ONLY — the

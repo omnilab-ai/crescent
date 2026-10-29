@@ -196,6 +196,27 @@ const id: LocaleMessages = {
       close: "Tutup editor",
     },
   },
+  links: {
+    title: "Tautan",
+    attach: "＋ Lampirkan",
+    detach: "Hapus tautan",
+    detachConfirm: "Konfirmasi hapus",
+    hintTwoWay: "dua-arah — lampirkan sekali, tugas, halaman, dan acara menampilkan tautan balik.",
+    hintPage: "dua-arah — semuanya menampilkan halaman ini kembali.",
+    noLinks: "Belum ada tautan.",
+    kindTask: "Tugas",
+    kindPage: "Halaman",
+    kindEvent: "Acara",
+    kindUrl: "URL",
+    searchTask: "Cari tugas…",
+    searchPage: "Cari halaman…",
+    searchEvent: "Cari acara…",
+    searchNothing: "Tidak ditemukan.",
+    searching: "Mencari…",
+    urlLabel: "Label",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default id;

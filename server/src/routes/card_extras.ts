@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db/index.js";
 import { cards, cardComments, cardLinks } from "../db/schema.js";
@@ -188,7 +188,9 @@ cardExtrasRoutes.get("/cards/:cardId/links", async (c) => {
   const rows = await db
     .select()
     .from(cardLinks)
-    .where(eq(cardLinks.cardId, card.id))
+    // URL pills only: page/task/event relations moved to the symmetric links
+    // table (see routes/links.ts), and the boot backfill migrates any stragglers.
+    .where(and(eq(cardLinks.cardId, card.id), eq(cardLinks.kind, "url")))
     .orderBy(asc(cardLinks.createdAt));
   return c.json({ links: rows.map(publicLink) });
 });
@@ -210,12 +212,16 @@ cardExtrasRoutes.post("/cards/:cardId/links", async (c) => {
     );
   }
   const body = parsed.data;
-  // A "page:" href must reference a workspace page id; infer the kind from it.
+  // Page relations moved to the symmetric links table so the page side can
+  // see them too; this endpoint is external URL pills only from here on.
   const kind =
     body.kind ?? (PAGE_HREF.test(body.href) ? "page" : "url");
-  if (kind === "page" && !PAGE_HREF.test(body.href)) {
+  if (kind !== "url") {
     return c.json(
-      { error: "invalid_href", message: 'A page link href must be "page:<pageId>".' },
+      {
+        error: "kind_moved",
+        message: 'Page links live in the links table now — POST /links with targetType "page".',
+      },
       400
     );
   }
@@ -382,7 +388,8 @@ agentCardLinkRoutes.get(
     const rows = await db
       .select()
       .from(cardLinks)
-      .where(eq(cardLinks.cardId, card.id))
+      // URL pills only — same split as the user mount (relations live in links).
+      .where(and(eq(cardLinks.cardId, card.id), eq(cardLinks.kind, "url")))
       .orderBy(asc(cardLinks.createdAt));
     return c.json({ links: rows.map(publicLink) });
   }
@@ -408,12 +415,15 @@ agentCardLinkRoutes.post(
       );
     }
     const body = parsed.data;
-    // A "page:" href must reference a workspace page id; infer the kind from it.
+    // Page relations moved to the symmetric links table; URL pills only here.
     const kind =
       body.kind ?? (PAGE_HREF.test(body.href) ? "page" : "url");
-    if (kind === "page" && !PAGE_HREF.test(body.href)) {
+    if (kind !== "url") {
       return c.json(
-        { error: "invalid_href", message: 'A page link href must be "page:<pageId>".' },
+        {
+          error: "kind_moved",
+          message: 'Page links live in the links table now — POST /links with targetType "page".',
+        },
         400
       );
     }

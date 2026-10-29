@@ -440,6 +440,28 @@ export interface CalMessages {
 
 /** Workstation: the page tree, the document editor, the info rail, the block
     palette and the wording of the blocks themselves. */
+export interface LinksMessages {
+  title: string;
+  attach: string;
+  detach: string;
+  detachConfirm: string;
+  hintTwoWay: string;
+  hintPage: string;
+  noLinks: string;
+  kindTask: string;
+  kindPage: string;
+  kindEvent: string;
+  kindUrl: string;
+  searchTask: string;
+  searchPage: string;
+  searchEvent: string;
+  searchNothing: string;
+  searching: string;
+  urlLabel: string;
+  urlPlaceholder: string;
+  overflow: string;
+}
+
 export interface WsMessages {
   caps: string;
   title: string;
@@ -589,6 +611,7 @@ export interface Messages {
   agents: AgentsMessages;
   cal: CalMessages;
   ws: WsMessages;
+  links: LinksMessages;
 }
 
 /** Recursive partial: a locale only has to carry the keys it really translates. */
@@ -1060,6 +1083,28 @@ export const EN: Messages = {
       dropHint: "drop a PDF, sheet or image here · 25 MB each",
       sizeHint: "{{count}} files · 25 MB each",
     },
+  },
+  links: {
+    title: "Links",
+    attach: "＋ Attach",
+    detach: "Remove link",
+    detachConfirm: "Confirm remove",
+    hintTwoWay:
+      "Two-way — attach once and the task, the page and the event all show the link back.",
+    hintPage: "Two-way — each of those shows this page back.",
+    noLinks: "No links yet.",
+    kindTask: "Task",
+    kindPage: "Page",
+    kindEvent: "Event",
+    kindUrl: "URL",
+    searchTask: "Search tasks…",
+    searchPage: "Search pages…",
+    searchEvent: "Search events…",
+    searchNothing: "Nothing found.",
+    searching: "Searching…",
+    urlLabel: "Label",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
   },
 };
 

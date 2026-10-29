@@ -87,6 +87,10 @@
   --frost-ice-wash-2: rgba(14, 165, 233, 0.14);
   --frost-teal: #14b8a6;
   --frost-teal-wash: rgba(20, 184, 166, 0.10);
+  /* Task-chip badge colour — the board's lane-violet, exposed as a token so
+     the shared link chips never hardcode a hex. */
+  --frost-violet: #8b5cf6;
+  --frost-violet-wash: rgba(139, 92, 246, 0.10);
   --frost-amber: #f59e0b;
   --frost-amber-wash: rgba(245, 158, 11, 0.10);
   --frost-rose: #ef4444;

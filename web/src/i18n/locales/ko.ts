@@ -196,6 +196,27 @@ const ko: LocaleMessages = {
       close: "편집기 닫기",
     },
   },
+  links: {
+    title: "링크",
+    attach: "＋ 연결",
+    detach: "링크 제거",
+    detachConfirm: "제거 확인",
+    hintTwoWay: "양방향 — 한 번 연결하면 작업, 페이지, 이벤트가 모두 역링크를 표시합니다.",
+    hintPage: "양방향 — 그것들이 모두 이 페이지를 역으로 표시합니다.",
+    noLinks: "아직 링크가 없습니다.",
+    kindTask: "작업",
+    kindPage: "페이지",
+    kindEvent: "이벤트",
+    kindUrl: "URL",
+    searchTask: "작업 검색…",
+    searchPage: "페이지 검색…",
+    searchEvent: "이벤트 검색…",
+    searchNothing: "찾은 것이 없습니다.",
+    searching: "검색 중…",
+    urlLabel: "라벨",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default ko;

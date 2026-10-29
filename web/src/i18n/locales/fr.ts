@@ -196,6 +196,27 @@ const fr: LocaleMessages = {
       close: "Fermer l'éditeur",
     },
   },
+  links: {
+    title: "Liens",
+    attach: "＋ Joindre",
+    detach: "Retirer le lien",
+    detachConfirm: "Confirmer le retrait",
+    hintTwoWay: "bi-directionnel — joignez une fois, la tâche, la page et l'événement affichent le lien retour.",
+    hintPage: "bi-directionnel — chacun affiche cette page en retour.",
+    noLinks: "Aucun lien pour l'instant.",
+    kindTask: "Tâche",
+    kindPage: "Page",
+    kindEvent: "Événement",
+    kindUrl: "URL",
+    searchTask: "Rechercher des tâches…",
+    searchPage: "Rechercher des pages…",
+    searchEvent: "Rechercher des événements…",
+    searchNothing: "Rien trouvé.",
+    searching: "Recherche…",
+    urlLabel: "Libellé",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default fr;

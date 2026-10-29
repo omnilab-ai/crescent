@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { and, asc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   agents,
@@ -157,7 +157,7 @@ export function normalizePair(
 }
 
 /** Given one end of a row, the other end. */
-function otherEnd(row: typeof links.$inferSelect, type: LinkType, id: string): Endpoint {
+export function otherEnd(row: typeof links.$inferSelect, type: LinkType, id: string): Endpoint {
   if (row.aType === type && row.aId === id) return { type: row.bType, id: row.bId };
   return { type: row.aType, id: row.aId };
 }
@@ -287,9 +287,11 @@ export async function inheritLinksOnSpawn(
  * 'workspace' with a "page:<uuid>" href) become real card<->page links, so the
  * page side finally sees the tasks that reference it.
  *
- * Idempotent (ON CONFLICT DO NOTHING), non-destructive (the old rows are left
- * in place — they are the user's data and external URL pills still use them),
- * and safe to run on every boot: the joins skip href whose page is gone.
+ * A true migration, not a copy: the rows that were migrated are deleted right
+ * after, so a page relation is stored exactly once, in the symmetric `links`
+ * table. Idempotent (ON CONFLICT DO NOTHING + the delete only takes rows whose
+ * links row now exists), and safe to run on every boot: the joins skip href
+ * whose page is gone, and those un-migratable rows are left as the user's data.
  */
 export async function backfillPageCardLinks(): Promise<number> {
   const rows = (await db.execute(sql`
@@ -303,7 +305,49 @@ export async function backfillPageCardLinks(): Promise<number> {
     on conflict (a_type, a_id, b_type, b_id) do nothing
     returning id
   `)) as unknown as { id: string }[];
+
+  // Remove the source rows for anything that now lives in `links`, so the two
+  // stores never hold the same relation twice (the card peek would show it
+  // twice, and a delete from one side would strand the other copy).
+  await db.execute(sql`
+    delete from card_links cl
+     where cl.kind in ('page', 'workspace')
+       and cl.href ~* '^page:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       and exists (
+         select 1 from links l
+          where l.a_type = 'card' and l.a_id = cl.card_id
+            and l.b_type = 'page' and l.b_id = substring(cl.href, 6)
+       )
+  `);
+
   return rows.length;
+}
+
+/**
+ * One-time-per-boot cleanup: the polymorphic endpoints carry no foreign keys,
+ * so any delete path that forgets to clean up (or raw SQL run by hand) leaves a
+ * row pointing at nothing. Every reader filters those out anyway — but a row
+ * that resolves for nobody is dead weight, so sweep it once at boot.
+ */
+export async function cleanupOrphanLinks(): Promise<number> {
+  const result = (await db.execute(sql`
+    with orphaned as (
+      select l.id from links l
+       where (l.a_type = 'card'   and not exists (select 1 from cards   c where c.id::text = l.a_id))
+          or (l.b_type = 'card'   and not exists (select 1 from cards   c where c.id::text = l.b_id))
+          or (l.a_type = 'page'   and not exists (select 1 from pages   p where p.id::text = l.a_id))
+          or (l.b_type = 'page'   and not exists (select 1 from pages   p where p.id::text = l.b_id))
+          or (l.a_type = 'event'  and not exists (select 1 from events  e where e.id::text = l.a_id))
+          or (l.b_type = 'event'  and not exists (select 1 from events  e where e.id::text = l.b_id))
+      limit 1000
+    ), gone as (
+      delete from links where id in (select id from orphaned) returning id
+    )
+    select count(*)::int as n from gone
+  `)) as unknown as { rows: { n: number }[] };
+  const count = result?.rows?.[0]?.n ?? 0;
+  if (count > 0) console.log(`[links] swept ${count} orphaned link row(s).`);
+  return count;
 }
 
 // ---------------------------------------------------------------------------
@@ -327,11 +371,31 @@ async function endpointExists(type: LinkType, id: string): Promise<boolean> {
   }
 }
 
-/** Title + subtitle + href for a set of endpoints, batched per kind. */
-async function loadEndpointInfo(
-  endpoints: Endpoint[]
-): Promise<Map<string, { title: string; subtitle: string; href: string }>> {
-  const info = new Map<string, { title: string; subtitle: string; href: string }>();
+const DAY_ABBREV = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/**
+ * Chip meta, short enough for a 24px chip: a card shows its short id, an event
+ * shows its start time in UTC — matching the rest of the calendar code — a page
+ * needs nothing.
+ */
+function endpointMeta(type: LinkType, row: { id: string; startsAt?: Date; allDay?: boolean }): string | null {
+  if (type === "card") return row.id.slice(0, 8);
+  if (type === "event") {
+    const d = row.startsAt!;
+    const day = DAY_ABBREV[d.getUTCDay()];
+    if (row.allDay) return `${day} all day`;
+    const hh = String(d.getUTCHours()).padStart(2, "0");
+    const mm = String(d.getUTCMinutes()).padStart(2, "0");
+    return `${day} ${hh}:${mm}`;
+  }
+  return null;
+}
+
+export type EndpointInfo = { title: string; subtitle: string; href: string; meta: string | null };
+
+/** Title + subtitle + meta + href for a set of endpoints, batched per kind. */
+export async function loadEndpointInfo(endpoints: Endpoint[]): Promise<Map<string, EndpointInfo>> {
+  const info = new Map<string, EndpointInfo>();
   const idsOf = (type: LinkType): string[] => [
     ...new Set(endpoints.filter((e) => e.type === type).map((e) => e.id)),
   ];
@@ -341,19 +405,19 @@ async function loadEndpointInfo(
   const eventIds = idsOf("event");
 
   if (cardIds.length) {
-    for (const id of cardIds) {
-      const [card] = await db
-        .select({ id: cards.id, title: cards.title, column: cards.column, tags: cards.tags })
-        .from(cards)
-        .where(eq(cards.id, id));
-      if (!card) continue;
+    const found = await db
+      .select({ id: cards.id, title: cards.title, column: cards.column, tags: cards.tags })
+      .from(cards)
+      .where(inArray(cards.id, cardIds));
+    for (const card of found) {
       const tag = card.tags?.[0];
       const shortTag = tag ? ` · #${tag.slice(0, 24)}` : "";
-      info.set(endpointKey("card", id), {
+      info.set(endpointKey("card", card.id), {
         title: card.title,
         // "Doing · #vault": where it sits plus its first tag.
         subtitle: `${columnLabel(card.column)}${shortTag}`,
-        href: deepLink({ type: "card", id }),
+        href: deepLink({ type: "card", id: card.id }),
+        meta: endpointMeta("card", card),
       });
     }
   }
@@ -378,23 +442,23 @@ async function loadEndpointInfo(
         title: page.title,
         subtitle: root.id === page.id ? "Workspace" : `in "${root.title}"`,
         href: deepLink({ type: "page", id }),
+        meta: null,
       });
     }
   }
 
   if (eventIds.length) {
-    for (const id of eventIds) {
-      const [event] = await db
-        .select({
-          id: events.id,
-          title: events.title,
-          startsAt: events.startsAt,
-          allDay: events.allDay,
-          repeat: events.repeat,
-        })
-        .from(events)
-        .where(eq(events.id, id));
-      if (!event) continue;
+    const found = await db
+      .select({
+        id: events.id,
+        title: events.title,
+        startsAt: events.startsAt,
+        allDay: events.allDay,
+        repeat: events.repeat,
+      })
+      .from(events)
+      .where(inArray(events.id, eventIds));
+    for (const event of found) {
       // A recurring series is one row; its occurrences are virtual, so the
       // link hangs off the series and inherits to every occurrence.
       const subtitle =
@@ -403,15 +467,67 @@ async function loadEndpointInfo(
           : event.allDay
             ? `${MONTHS[event.startsAt.getUTCMonth()]} ${event.startsAt.getUTCDate()} · all day`
             : shortDateTime(event.startsAt);
-      info.set(endpointKey("event", id), {
+      info.set(endpointKey("event", event.id), {
         title: event.title,
         subtitle,
-        href: deepLink({ type: "event", id, day: localDay(event.startsAt) }),
+        href: deepLink({ type: "event", id: event.id, day: localDay(event.startsAt) }),
+        meta: endpointMeta("event", event),
       });
     }
   }
 
   return info;
+}
+
+/**
+ * Hydrated relations for a batch of cards, for the board payload — one query
+ * over the links table for every card at once, then one batched endpoint
+ * lookup. READ-SIDE FILTER: a row whose other end no longer resolves (deleted
+ * behind our back — the polymorphic endpoints carry no foreign keys) is
+ * dropped entirely: no chip, no label, nothing broken on the board.
+ */
+export async function loadRelationsForCards(
+  cardIds: string[]
+): Promise<
+  Map<string, { id: string; kind: "task" | "page" | "event"; label: string; meta: string | null; href: string }[]>
+> {
+  const out = new Map<
+    string,
+    { id: string; kind: "task" | "page" | "event"; label: string; meta: string | null; href: string }[]
+  >();
+  if (!cardIds.length) return out;
+
+  const rows = await db
+    .select()
+    .from(links)
+    .where(
+      or(
+        and(eq(links.aType, "card"), inArray(links.aId, cardIds)),
+        and(eq(links.bType, "card"), inArray(links.bId, cardIds))
+      )
+    );
+  if (!rows.length) return out;
+
+  const info = await loadEndpointInfo(
+    rows.map((row) => {
+      // For each row find which end is NOT one of the requested cards.
+      const aIsCard = row.aType === "card" && cardIds.includes(row.aId);
+      return aIsCard ? { type: row.bType, id: row.bId } : { type: row.aType, id: row.aId };
+    })
+  );
+
+  for (const row of rows) {
+    const aIsCard = row.aType === "card" && cardIds.includes(row.aId);
+    const cardId = aIsCard ? row.aId : row.bId;
+    const other = aIsCard ? { type: row.bType, id: row.bId } : { type: row.aType, id: row.aId };
+    const endpoint = info.get(endpointKey(other.type, other.id));
+    if (!endpoint) continue; // target gone — the row dies with it, render nothing
+    const kind = other.type === "card" ? "task" : other.type;
+    const list = out.get(cardId) ?? [];
+    list.push({ id: row.id, kind, label: endpoint.title, meta: endpoint.meta, href: endpoint.href });
+    out.set(cardId, list);
+  }
+  return out;
 }
 
 /** Scope grants of an agent, keyed by section. Missing row == no access. */
@@ -590,14 +706,15 @@ export function linkRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
       subtitle: string;
       href: string;
       label: string | null;
+      meta: string | null;
       createdAt: Date;
     }[];
     for (const row of rows) {
       const other = otherEnd(row, type, id);
-      const meta = info.get(endpointKey(other.type, other.id));
+      const endpoint = info.get(endpointKey(other.type, other.id));
       // Target row is gone (a cascade that has not run yet, or a manual SQL
       // delete): never surface a dangling link.
-      if (!meta) continue;
+      if (!endpoint) continue;
       // Deny-by-default: an agent without docs scope must not learn a page
       // title through a link listing, so the whole row disappears.
       if (readable && !readable.has(SECTION_FOR[other.type])) continue;
@@ -605,10 +722,11 @@ export function linkRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
         id: row.id,
         type: other.type,
         targetId: other.id,
-        title: meta.title,
-        subtitle: meta.subtitle,
-        href: meta.href,
+        title: endpoint.title,
+        subtitle: endpoint.subtitle,
+        href: endpoint.href,
         label: row.label,
+        meta: endpoint.meta,
         createdAt: row.createdAt,
       });
     }
@@ -663,6 +781,108 @@ export function linkRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
         )
       );
     return c.json({ count: rows.length });
+  });
+
+  /**
+   * Search one kind for the attach picker (shared by the card peek, the event
+   * editor and the workstation rail). Registered before /links/:id like the
+   * count route. Empty q returns the most recent records so the picker opens
+   * with something to click.
+   */
+  r.get("/links/search", async (c) => {
+    const kind = c.req.query("kind") ?? "";
+    const q = (c.req.query("q") ?? "").trim();
+    if (kind !== "card" && kind !== "page" && kind !== "event") {
+      return c.json(
+        { error: "invalid_query", message: "kind must be card|page|event." },
+        400
+      );
+    }
+
+    if (auth === "agent") {
+      const agent = c.get("agent")!;
+      const grants = await loadGrants(agent.id);
+      if (!allowed(grants, SECTION_FOR[kind], "read")) {
+        return scopeDenied(c, SECTION_FOR[kind], "read", grants);
+      }
+    }
+
+    const items: { id: string; title: string; subtitle: string }[] = [];
+    if (kind === "card") {
+      const rows = q
+        ? await db
+            .select({ id: cards.id, title: cards.title, column: cards.column, tags: cards.tags })
+            .from(cards)
+            .where(and(ilike(cards.title, `%${q}%`), sql`${cards.archivedAt} is null`))
+            .orderBy(desc(cards.updatedAt))
+            .limit(30)
+        : await db
+            .select({ id: cards.id, title: cards.title, column: cards.column, tags: cards.tags })
+            .from(cards)
+            .where(sql`${cards.archivedAt} is null`)
+            .orderBy(desc(cards.updatedAt))
+            .limit(30);
+      for (const card of rows) {
+        const tag = card.tags?.[0];
+        items.push({
+          id: card.id,
+          title: card.title,
+          subtitle: `${columnLabel(card.column)}${tag ? ` · #${tag.slice(0, 24)}` : ""}`,
+        });
+      }
+    } else if (kind === "page") {
+      const rows = q
+        ? await db
+            .select({ id: pages.id, title: pages.title, updatedAt: pages.updatedAt })
+            .from(pages)
+            .where(ilike(pages.title, `%${q}%`))
+            .orderBy(desc(pages.updatedAt))
+            .limit(30)
+        : await db
+            .select({ id: pages.id, title: pages.title, updatedAt: pages.updatedAt })
+            .from(pages)
+            .orderBy(desc(pages.updatedAt))
+            .limit(30);
+      for (const page of rows) {
+        items.push({ id: page.id, title: page.title, subtitle: "Page" });
+      }
+    } else {
+      const rows = q
+        ? await db
+            .select({
+              id: events.id,
+              title: events.title,
+              startsAt: events.startsAt,
+              allDay: events.allDay,
+              repeat: events.repeat,
+            })
+            .from(events)
+            .where(ilike(events.title, `%${q}%`))
+            .orderBy(desc(events.startsAt))
+            .limit(30)
+        : await db
+            .select({
+              id: events.id,
+              title: events.title,
+              startsAt: events.startsAt,
+              allDay: events.allDay,
+              repeat: events.repeat,
+            })
+            .from(events)
+            .orderBy(desc(events.startsAt))
+            .limit(30);
+      for (const event of rows) {
+        const subtitle =
+          event.repeat !== "none"
+            ? `Recurring · ${MONTHS[event.startsAt.getUTCMonth()]} ${event.startsAt.getUTCDate()}`
+            : event.allDay
+              ? `${MONTHS[event.startsAt.getUTCMonth()]} ${event.startsAt.getUTCDate()} · all day`
+              : shortDateTime(event.startsAt);
+        items.push({ id: event.id, title: event.title, subtitle });
+      }
+    }
+
+    return c.json({ items });
   });
 
   // --- create a relationship ------------------------------------------------

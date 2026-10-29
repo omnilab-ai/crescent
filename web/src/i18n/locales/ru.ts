@@ -196,6 +196,27 @@ const ru: LocaleMessages = {
       close: "Закрыть редактор",
     },
   },
+  links: {
+    title: "Связи",
+    attach: "＋ Прикрепить",
+    detach: "Убрать связь",
+    detachConfirm: "Подтвердить удаление",
+    hintTwoWay: "двусторонняя — прикрепите раз, и задача, страница и событие покажут обратную связь.",
+    hintPage: "двусторонняя — все они покажут эту страницу обратно.",
+    noLinks: "Связей пока нет.",
+    kindTask: "Задача",
+    kindPage: "Страница",
+    kindEvent: "Событие",
+    kindUrl: "URL",
+    searchTask: "Поиск задач…",
+    searchPage: "Поиск страниц…",
+    searchEvent: "Поиск событий…",
+    searchNothing: "Ничего не найдено.",
+    searching: "Поиск…",
+    urlLabel: "Метка",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default ru;

@@ -196,6 +196,27 @@ const th: LocaleMessages = {
       close: "ปิดตัวแก้ไข",
     },
   },
+  links: {
+    title: "ลิงก์",
+    attach: "＋ แนบ",
+    detach: "นำลิงก์ออก",
+    detachConfirm: "ยืนยันการนำออก",
+    hintTwoWay: "สองทาง — แนบครั้งเดียว งาน หน้า และอีเวนต์จะแสดงลิงก์ย้อนกลับ",
+    hintPage: "สองทาง — รายการเหล่านั้นแสดงหน้านี้กลับ",
+    noLinks: "ยังไม่มีลิงก์",
+    kindTask: "งาน",
+    kindPage: "หน้า",
+    kindEvent: "อีเวนต์",
+    kindUrl: "URL",
+    searchTask: "ค้นางาน…",
+    searchPage: "ค้นหน้า…",
+    searchEvent: "ค้นอีเวนต์…",
+    searchNothing: "ไม่พบ",
+    searching: "กำลังค้น…",
+    urlLabel: "ป้ายกำกับ",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default th;

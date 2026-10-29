@@ -26,7 +26,7 @@ import {
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
-import { deleteLinksFor, inheritLinksOnSpawn } from "./links.js";
+import { deleteLinksFor, inheritLinksOnSpawn, loadRelationsForCards } from "./links.js";
 import { personalSpaceId } from "../lib/spaces.js";
 import type { AppEnv, JsonError } from "../lib/types.js";
 
@@ -1290,6 +1290,10 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const blockedIds = await loadBlockedCardIds(visibleCards);
     const customFields = await loadCustomFields(visibleCards.map((cd) => cd.id));
     const linksByCard = await loadCardLinksForCards(visibleCards.map((cd) => cd.id));
+    // Two-way relations from the symmetric links table, batched per payload —
+    // the board renders them as chips on the card face. Rows whose target no
+    // longer resolves were already dropped inside loadRelationsForCards.
+    const relationsByCard = await loadRelationsForCards(visibleCards.map((cd) => cd.id));
     const fieldRows = await db
       .select()
       .from(fieldDefs)
@@ -1308,6 +1312,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         ),
         // Additive: every card carries its link pills, [] when it has none.
         links: linksByCard.get(row.card.id) ?? [],
+        relations: relationsByCard.get(row.card.id) ?? [],
       })),
       fields: fieldRows,
       views: viewRows,
@@ -1506,10 +1511,15 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const blockedIds = await loadBlockedCardIds(visibleCards);
     const customFields = await loadCustomFields(visibleCards.map((cd) => cd.id));
     const linksByCard = await loadCardLinksForCards(visibleCards.map((cd) => cd.id));
+    // Two-way relations from the symmetric links table, batched per payload —
+    // the board renders them as chips on the card face. Rows whose target no
+    // longer resolves were already dropped inside loadRelationsForCards.
+    const relationsByCard = await loadRelationsForCards(visibleCards.map((cd) => cd.id));
     return c.json({
       cards: visibleCards.map((card) => ({
         ...publicCard(card, names, customFields.get(card.id) ?? {}, blockedIds.has(card.id), false),
         links: linksByCard.get(card.id) ?? [],
+        relations: relationsByCard.get(card.id) ?? [],
       })),
     });
   });

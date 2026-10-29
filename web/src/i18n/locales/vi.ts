@@ -196,6 +196,27 @@ const vi: LocaleMessages = {
       close: "Đóng trình sửa",
     },
   },
+  links: {
+    title: "Liên kết",
+    attach: "＋ Đính kèm",
+    detach: "Gỡ liên kết",
+    detachConfirm: "Xác nhận gỡ",
+    hintTwoWay: "hai chiều — đính kèm một lần, tác vụ, trang và sự kiện đều hiển thị liên kết quay lại.",
+    hintPage: "hai chiều — tất cả hiển thị trang này quay lại.",
+    noLinks: "Chưa có liên kết.",
+    kindTask: "Tác vụ",
+    kindPage: "Trang",
+    kindEvent: "Sự kiện",
+    kindUrl: "URL",
+    searchTask: "Tìm tác vụ…",
+    searchPage: "Tìm trang…",
+    searchEvent: "Tìm sự kiện…",
+    searchNothing: "Không tìm thấy.",
+    searching: "Đang tìm…",
+    urlLabel: "Nhãn",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default vi;

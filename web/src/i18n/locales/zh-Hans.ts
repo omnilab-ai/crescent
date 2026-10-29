@@ -196,6 +196,27 @@ const zhHans: LocaleMessages = {
       close: "关闭编辑器",
     },
   },
+  links: {
+    title: "链接",
+    attach: "＋ 附加",
+    detach: "移除链接",
+    detachConfirm: "确认移除",
+    hintTwoWay: "双向 — 附加一次，任务、页面和日程都会显示反向链接。",
+    hintPage: "双向 — 它们都会反向显示此页面。",
+    noLinks: "还没有链接。",
+    kindTask: "任务",
+    kindPage: "页面",
+    kindEvent: "日程",
+    kindUrl: "网址",
+    searchTask: "搜索任务…",
+    searchPage: "搜索页面…",
+    searchEvent: "搜索日程…",
+    searchNothing: "未找到。",
+    searching: "搜索中…",
+    urlLabel: "标签",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default zhHans;

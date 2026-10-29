@@ -336,6 +336,27 @@ const zhHant: LocaleMessages = {
       sizeHint: "{{count}} 個檔案 · 每個 25 MB",
     },
   },
+  links: {
+    title: "連結",
+    attach: "＋ 附加",
+    detach: "移除連結",
+    detachConfirm: "確認移除",
+    hintTwoWay: "雙向 — 附加一次，任務、頁面與行程都會顯示反向連結。",
+    hintPage: "雙向 — 它們都會反向顯示此頁面。",
+    noLinks: "還沒有連結。",
+    kindTask: "任務",
+    kindPage: "頁面",
+    kindEvent: "行程",
+    kindUrl: "網址",
+    searchTask: "搜尋任務…",
+    searchPage: "搜尋頁面…",
+    searchEvent: "搜尋行程…",
+    searchNothing: "找不到。",
+    searching: "搜尋中…",
+    urlLabel: "標籤",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default zhHant;

@@ -196,6 +196,27 @@ const ja: LocaleMessages = {
       close: "エディタを閉じる",
     },
   },
+  links: {
+    title: "リンク",
+    attach: "＋ アタッチ",
+    detach: "リンクを外す",
+    detachConfirm: "外すことを確認",
+    hintTwoWay: "双方向 — 一度アタッチすれば、タスク・ページ・イベントがすべて逆リンクを表示します。",
+    hintPage: "双方向 — それらすべてがこのページを逆に表示します。",
+    noLinks: "リンクはまだありません。",
+    kindTask: "タスク",
+    kindPage: "ページ",
+    kindEvent: "イベント",
+    kindUrl: "URL",
+    searchTask: "タスクを検索…",
+    searchPage: "ページを検索…",
+    searchEvent: "イベントを検索…",
+    searchNothing: "見つかりません。",
+    searching: "検索中…",
+    urlLabel: "ラベル",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default ja;

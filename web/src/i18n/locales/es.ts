@@ -196,6 +196,27 @@ const es: LocaleMessages = {
       close: "Cerrar editor",
     },
   },
+  links: {
+    title: "Enlaces",
+    attach: "＋ Adjuntar",
+    detach: "Quitar enlace",
+    detachConfirm: "Confirmar quitar",
+    hintTwoWay: "bidireccional — adjunta una vez y la tarea, la página y el evento muestran el enlace de vuelta.",
+    hintPage: "bidireccional — cada uno muestra esta página de vuelta.",
+    noLinks: "Sin enlaces todavía.",
+    kindTask: "Tarea",
+    kindPage: "Página",
+    kindEvent: "Evento",
+    kindUrl: "URL",
+    searchTask: "Buscar tareas…",
+    searchPage: "Buscar páginas…",
+    searchEvent: "Buscar eventos…",
+    searchNothing: "Nada encontrado.",
+    searching: "Buscando…",
+    urlLabel: "Etiqueta",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default es;

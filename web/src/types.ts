@@ -395,6 +395,22 @@ export type Message = {
 /** How a saved view's filter rules combine: all of them, or any of them. */
 export type ViewFilterLogic = "and" | "or";
 
+/**
+ * A two-way relation chip hydrated from the symmetric `links` table. One row
+ * per relationship serves both ends, so the same chip renders on the card, the
+ * event and the page. `kind` is the TARGET's kind as seen from the reader.
+ */
+export type LinkRel = {
+  /** the links row id — used for detach (one delete clears both ends) */
+  id: string;
+  kind: "task" | "page" | "event";
+  label: string;
+  /** short mono meta: task → short id, event → "Thu 09:00", page → null */
+  meta: string | null;
+  /** deep link composed on the server */
+  href: string;
+};
+
 /** A saved kanban view (tab). `kind` picks the lanes or the table layout. */
 export type View = {
   id: string;

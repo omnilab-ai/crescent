@@ -196,6 +196,27 @@ const ar: LocaleMessages = {
       close: "إغلاق المحرر",
     },
   },
+  links: {
+    title: "الروابط",
+    attach: "＋ إرفاق",
+    detach: "إزالة الرابط",
+    detachConfirm: "تأكيد الإزالة",
+    hintTwoWay: "ثنائي الاتجاه — ارفق مرة واحدة وتظهر المهمة والصفحة والحدث الرابط العكسي.",
+    hintPage: "ثنائي الاتجاه — كل منها يعرض هذه الصفحة عكسياً.",
+    noLinks: "لا روابط بعد.",
+    kindTask: "مهمة",
+    kindPage: "صفحة",
+    kindEvent: "حدث",
+    kindUrl: "رابط",
+    searchTask: "ابحث في المهام…",
+    searchPage: "ابحث في الصفحات…",
+    searchEvent: "ابحث في الأحداث…",
+    searchNothing: "لا نتائج.",
+    searching: "جارٍ البحث…",
+    urlLabel: "التسمية",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default ar;

@@ -336,6 +336,27 @@ const de: LocaleMessages = {
       sizeHint: "{{count}} Dateien · je 25 MB",
     },
   },
+  links: {
+    title: "Verknüpfungen",
+    attach: "＋ Anhängen",
+    detach: "Link entfernen",
+    detachConfirm: "Entfernen bestätigen",
+    hintTwoWay: "Zwei-richtungen — einmal anhängen, Aufgabe, Seite und Termin zeigen den Rücklink.",
+    hintPage: "Zwei-richtungen — alle zeigen diese Seite zurück.",
+    noLinks: "Noch keine Links.",
+    kindTask: "Aufgabe",
+    kindPage: "Seite",
+    kindEvent: "Termin",
+    kindUrl: "URL",
+    searchTask: "Aufgaben durchsuchen…",
+    searchPage: "Seiten durchsuchen…",
+    searchEvent: "Termine durchsuchen…",
+    searchNothing: "Nichts gefunden.",
+    searching: "Suche…",
+    urlLabel: "Bezeichnung",
+    urlPlaceholder: "https://…",
+    overflow: "+{{count}}",
+  },
 };
 
 export default de;
