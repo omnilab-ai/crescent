@@ -208,9 +208,13 @@ function draftToTimes(draft: EventDraft): {
   };
 }
 
-/** Normalise a stored colour to #rrggbb so an alpha wash can be derived. */
+/** Normalise a stored colour to #rrggbb so an alpha wash can be derived.
+    Case-folded: the palette stores what the colour input gives it (lowercase)
+    while an imported or agent-written event can carry "#FFFFFF", and the week
+    panel's layer key compares the two — un-folded, a category never matched its
+    own events, so it counted 0 and ticking it off hid nothing. */
 function normalizeHex(color: string | null | undefined): string | null {
-  const c = (color ?? "").trim();
+  const c = (color ?? "").trim().toLowerCase();
   if (/^#[0-9a-fA-F]{6}$/.test(c)) return c;
   if (/^#[0-9a-fA-F]{3}$/.test(c)) {
     return `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`;
