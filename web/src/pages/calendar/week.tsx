@@ -368,7 +368,8 @@ export const WEEK_CSS = `
 .cw-tick{width:13px;height:13px;border-radius:4px;border:1px solid var(--cv-hair);background:#fff;
   display:grid;place-items:center;flex:none}
 .cw-filter.on .cw-tick{border-color:transparent}
-.cw-swatch{width:8px;height:8px;border-radius:2.5px;flex:none}
+.cw-swatch{width:8px;height:8px;border-radius:2.5px;flex:none;
+  box-shadow:inset 0 0 0 1px rgba(15,23,42,.14)}
 .cw-filter-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cw-filter b{margin-left:auto;font-family:var(--cv-mono);font-size:8.5px;color:var(--cv-ink3);
   font-weight:400;flex:none}
@@ -505,11 +506,24 @@ export const WEEK_CSS = `
 /* component                                                           */
 /* ------------------------------------------------------------------ */
 
-const CHECK = (
-  <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="4" aria-hidden="true">
+const CHECK = (ink: string) => (
+  <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke={ink} strokeWidth="4" aria-hidden="true">
     <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+/** Ink for a tick painted in the category's own colour, plus whether that fill
+    is pale. A white category (the palette allows #ffffff) otherwise draws a
+    white check on a white box over a white panel — an invisible control. */
+function tickInk(hex: string): { ink: string; pale: boolean } {
+  const h = (hex || "").replace("#", "");
+  if (h.length !== 6) return { ink: "#fff", pale: false };
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  const pale = 0.299 * r + 0.587 * g + 0.114 * b > 168;
+  return { ink: pale ? "#0f172a" : "#fff", pale };
+}
 
 export function CalWeekGrid(props: CalWeekGridProps) {
   const {
@@ -609,7 +623,9 @@ export function CalWeekGrid(props: CalWeekGridProps) {
         <section className="cw-panel cw-filters" aria-label={layersLabel}>
           <span className="cw-lbl">{layersLabel}</span>
           <div className="cw-filt-hint">{layersHint}</div>
-          {filters.map((entry) => (
+          {filters.map((entry) => {
+            const { ink, pale } = tickInk(entry.color);
+            return (
             <button
               key={entry.id}
               type="button"
@@ -619,16 +635,20 @@ export function CalWeekGrid(props: CalWeekGridProps) {
             >
               <span
                 className="cw-tick"
-                style={{ background: entry.on ? entry.color : "#fff" }}
+                style={{
+                  background: entry.on ? entry.color : "#fff",
+                  borderColor: entry.on && pale ? "rgba(15,23,42,.30)" : undefined,
+                }}
                 aria-hidden="true"
               >
-                {entry.on ? CHECK : null}
+                {entry.on ? CHECK(ink) : null}
               </span>
               <span className="cw-swatch" style={{ background: entry.color }} aria-hidden="true" />
               <span className="cw-filter-label">{entry.label}</span>
               <b>{entry.count}</b>
             </button>
-          ))}
+            );
+          })}
         </section>
       </div>
 
