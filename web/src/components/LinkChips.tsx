@@ -179,6 +179,37 @@ const LINK_CHIPS_CSS = `
 .lc-attach:disabled { opacity: 0.4; cursor: not-allowed; }
 .lc-attach:not(:disabled):hover { background: var(--frost-ice-deep); }
 
+/* --- the whole section (header row + chips + hint), one per host --- */
+.lsec { display: flex; flex-direction: column; gap: 8px; }
+.lsec-head { display: flex; align-items: center; gap: 8px; }
+.lsec-lbl {
+  flex: none;
+  font-family: var(--frost-mono);
+  font-size: 8px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+}
+.lsec-rule { flex: 1; height: 1px; background: var(--frost-hair); }
+.lsec-add {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--frost-ice);
+  border-radius: 12px;
+  background: transparent;
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--frost-ice-deep);
+  cursor: pointer;
+}
+.lsec-add:hover { background: var(--frost-ice-wash); }
+.lsec-add:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.lsec-hint { font-size: 10.5px; line-height: 1.45; color: var(--frost-ink-3); }
+.lsec-notice { font-size: 10.5px; color: var(--frost-rose); }
+
 @media (max-width: 640px) {
   /* Phone: every chip and pill clears the 44px touch target. */
   .lc-chip { height: 44px; padding: 0 12px; font-size: 12px; }
@@ -191,6 +222,7 @@ const LINK_CHIPS_CSS = `
   .lc-result-title { font-size: 13px; }
   .lc-attach { height: 44px; padding: 0 20px; border-radius: 22px; }
   .lc-url-row { flex-direction: column; }
+  .lsec-add { height: 44px; padding: 0 16px; border-radius: 22px; }
 }
 `;
 
@@ -431,4 +463,157 @@ export function LinkAttachPicker({
 /** Map a hydrated server relation into chip data. */
 export function relToChip(rel: LinkRel): LinkChipData {
   return { id: rel.id, kind: rel.kind, label: rel.label, meta: rel.meta, href: rel.href };
+}
+
+/* -------------------------------------------------------------------------- */
+/* LinksSection — the whole block, one implementation for every host            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The full Links block (13c/13d): it fetches its own relations for one host
+ * record (an event or a page), renders them as chips with an armed two-tap
+ * detach, and reuses LinkAttachPicker for the ＋ Attach flow. Hosts pass
+ * `onOpen` (how this surface navigates) and the hint line text.
+ *
+ * Detach is optimistic and self-healing: the chip vanishes instantly, and a
+ * failed DELETE puts the list back. A vanished target never renders #ERROR —
+ * a row whose endpoint no longer resolves is dropped server-side.
+ */
+export function LinksSection({
+  type,
+  id,
+  onOpen,
+  hint,
+  kinds = ["task", "page", "event"],
+  className,
+}: {
+  type: "event" | "page";
+  id: string;
+  onOpen: (href: string) => void;
+  /** the two-way hint line from the render, already translated by the host. */
+  hint: string;
+  /** URL kind is offered only where a URL store exists (the card side). */
+  kinds?: PickerKind[];
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const [items, setItems] = useState<LinkRel[]>([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [armedId, setArmedId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/user/links?type=${type}&id=${encodeURIComponent(id)}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        setItems([]);
+        return;
+      }
+      const data = (await res.json()) as { items: LinkRel[] };
+      setItems(Array.isArray(data.items) ? data.items : []);
+    } catch {
+      setItems([]);
+    }
+  }, [type, id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const attach = async (target: AttachTarget) => {
+    if (!target.id) return; // URL pills have no event/page-side store yet
+    setNotice(null);
+    try {
+      const res = await fetch("/api/user/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          type,
+          id,
+          targetType: target.kind === "task" ? "card" : target.kind,
+          targetId: target.id,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { message?: string } | null;
+        setNotice(body?.message ?? t("links.searchNothing"));
+        return;
+      }
+      setPickerOpen(false);
+      await load();
+    } catch {
+      setNotice(t("links.searchNothing"));
+    }
+  };
+
+  const detach = async (rel: LinkRel) => {
+    if (armedId !== rel.id) {
+      setArmedId(rel.id);
+      return;
+    }
+    const snapshot = items;
+    setItems(items.filter((r) => r.id !== rel.id)); // vanish at once
+    setArmedId(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/user/links/${rel.id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) setItems(snapshot); // failed detach: put the chip back
+    } catch {
+      setItems(snapshot);
+    }
+  };
+
+  return (
+    <div className={`lsec${className ? ` ${className}` : ""}`}>
+      <div className="lsec-head">
+        <span className="lsec-lbl">{t("links.title")}</span>
+        <span className="lsec-rule" />
+        <button
+          type="button"
+          className="lsec-add"
+          onClick={() => {
+            setPickerOpen((open) => !open);
+            setArmedId(null);
+          }}
+        >
+          {pickerOpen ? t("common.close") : t("links.attach")}
+        </button>
+      </div>
+
+      {items.length === 0 ? (
+        <p className="lc-empty">{t("links.noLinks")}</p>
+      ) : (
+        <div className="lc-list">
+          {items.map((rel) => (
+            <LinkChip
+              key={rel.id}
+              chip={relToChip(rel)}
+              onOpen={() => onOpen(rel.href)}
+              onDetach={() => void detach(rel)}
+              detachArmed={armedId === rel.id}
+            />
+          ))}
+        </div>
+      )}
+
+      {notice ? <p className="lsec-notice">{notice}</p> : null}
+
+      {pickerOpen ? (
+        <LinkAttachPicker
+          kinds={kinds}
+          selfId={id}
+          excludeIds={items.map((rel) => rel.targetId ?? rel.id)}
+          onAttach={(target) => void attach(target)}
+        />
+      ) : null}
+
+      <p className="lsec-hint">{hint}</p>
+    </div>
+  );
 }

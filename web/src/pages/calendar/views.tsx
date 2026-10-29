@@ -171,6 +171,9 @@ export interface CalEditorProps {
   draft: CalDraft;
   /** the whole tags field — header, chips and inline editor — owned by EventTagsField */
   tags?: ReactNode;
+  /** the whole Links section (chips + attach + two-way hint), self-fetching;
+   *  only rendered in edit mode where the event already has an id */
+  links?: ReactNode;
   /** zone chip in the collapsed group, e.g. "Europe/Berlin · UTC+01:00" */
   timezoneHint: string;
   /** head summary: "Wed 28 Oct · 09:00–11:30 · 2h 30m" */
@@ -993,6 +996,7 @@ export function CalEditor(props: CalEditorProps) {
     mode,
     draft,
     tags,
+    links,
     timezoneHint,
     summary,
     dateHint,
@@ -1156,6 +1160,11 @@ export function CalEditor(props: CalEditorProps) {
 
           {/* 4 — tags */}
           {tags}
+
+          {/* 4b — Links: relations attach to the event once and show on the
+              other ends too (stage 13c). Render order per r2-eventpopup:
+              LINKS sits directly above NOTES. */}
+          {links}
 
           {/* 5 — notes */}
           <div className="ce-fld">

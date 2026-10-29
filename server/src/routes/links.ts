@@ -700,13 +700,18 @@ export function linkRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
 
     const items = [] as {
       id: string;
+      /** the chip shape the web renders — "card" is called "task" up there. */
+      kind: "task" | "page" | "event";
+      /** display label: the target's title, same as the board hydration. */
+      label: string;
+      meta: string | null;
+      href: string;
       type: LinkType;
       targetId: string;
       title: string;
       subtitle: string;
-      href: string;
-      label: string | null;
-      meta: string | null;
+      /** the optional human note about the relationship (was `label`). */
+      note: string | null;
       createdAt: Date;
     }[];
     for (const row of rows) {
@@ -720,13 +725,17 @@ export function linkRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
       if (readable && !readable.has(SECTION_FOR[other.type])) continue;
       items.push({
         id: row.id,
+        // The web renders "task" where the server says "card" — same mapping
+        // the board hydration above uses, so every chip has the same shape.
+        kind: other.type === "card" ? "task" : other.type,
+        label: endpoint.title,
+        meta: endpoint.meta,
+        href: endpoint.href,
         type: other.type,
         targetId: other.id,
         title: endpoint.title,
         subtitle: endpoint.subtitle,
-        href: endpoint.href,
-        label: row.label,
-        meta: endpoint.meta,
+        note: row.label,
         createdAt: row.createdAt,
       });
     }

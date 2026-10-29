@@ -8,7 +8,8 @@ import {
 import { api } from "../api/client";
 import { type PaletteEntry } from "../components/EventColorPalette";
 import { EventTagsField, type EventTagsLabels } from "../components/EventTags";
-import { useSearchParams } from "react-router-dom";
+import { LinksSection } from "../components/LinkChips";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useI18n } from "../i18n";
 import {
   CAL_CSS,
@@ -1181,6 +1182,8 @@ export function CalendarPage() {
   const { t } = useI18n();
   /* ---------- deep links: /calendar?date=YYYY-MM-DD&event=<uuid> ---------- */
   const [searchParams, setSearchParams] = useSearchParams();
+  /* Link chips inside the editor navigate the SPA like CardPeek's do. */
+  const navigate = useNavigate();
   /* Read once, for the very first render: the events fetch is keyed on the
      viewed month, so a link to another month must be known BEFORE the first
      request or the page fetches the current month, paints it, and throws it
@@ -2466,6 +2469,26 @@ export function CalendarPage() {
               onDelete={deleteColorEntry}
               labels={tagsLabels}
             />
+          }
+          /* stage 13c — Relations attach to the event (not to a draft), so the
+             section only exists once the row does. It sits directly above the
+             notes field, matching r2-eventpopup-links-desktop.png. */
+          links={
+            draftCtx?.event ? (
+              <LinksSection
+                type="event"
+                /* CalendarEvent.id is widened to `string | number` by the
+                   recurrence shape; stringify at this boundary — the links
+                   endpoint addresses rows by id string, same convention as
+                   `String(ev.id)` above. */
+                id={String(draftCtx.event.id)}
+                onOpen={(href) => {
+                  closeDraft();
+                  navigate(href);
+                }}
+                hint={t("links.hintTwoWay")}
+              />
+            ) : undefined
           }
           timezoneHint={`${safeZone(draft.timezone)} · ${zoneOffsetLabel(safeZone(draft.timezone))}`}
           summary={editorSummary}

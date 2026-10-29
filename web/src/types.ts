@@ -413,6 +413,8 @@ export type LinkRel = {
   meta: string | null;
   /** deep link composed on the server */
   href: string;
+  /** the OTHER side's record id — used to hide already-attached targets */
+  targetId?: string;
 };
 
 /** A saved kanban view (tab). `kind` picks the lanes or the table layout. */
