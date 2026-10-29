@@ -99,8 +99,6 @@ export interface CalMonthBoardProps {
   comingUp: CalComingUp[];
   comingUpLabel: string;
   emptyDayHint: string;
-  addEventLabel: string;
-  openDayLabel: string;
   /** "+2 more" */
   moreLabel: (hidden: number) => string;
   /** "Free 1h 30m" */
@@ -110,8 +108,6 @@ export interface CalMonthBoardProps {
   onPrev: () => void;
   onNext: () => void;
   onSelectDay: (key: string) => void;
-  onOpenDay: () => void;
-  onNewEvent: () => void;
   onOpenItem: (item: CalDayItem) => void;
 }
 
@@ -353,8 +349,6 @@ export const CAL_CSS = `
 .cv-allday .lbl{margin-left:auto;font-family:var(--cv-mono);font-size:7px;letter-spacing:.1em;
   text-transform:uppercase;color:var(--cv-ink3)}
 .cv-rlist{display:none}
-.cv-drfoot{flex:none;padding:10px 12px;border-top:1px solid var(--cv-hair-soft);display:flex;gap:8px}
-.cv-drfoot .btn{flex:1;justify-content:center}
 .btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--cv-hair);background:#fff;
   color:var(--cv-ink);font-size:12px;font-weight:520;cursor:pointer;display:inline-flex;align-items:center}
 .btn:hover{background:#f7fafd}
@@ -558,26 +552,18 @@ function DayRail({
   model,
   allDayLabel,
   emptyDayHint,
-  addEventLabel,
-  openDayLabel,
   freeLabel,
   nowLabel,
   labelsEmpty,
   onOpenItem,
-  onNewEvent,
-  onOpenDay,
 }: {
   model: CalRailModel;
   allDayLabel: string;
   emptyDayHint: string;
-  addEventLabel: string;
-  openDayLabel: string;
   freeLabel: (minutes: number) => string;
   nowLabel: (time: string) => string;
   labelsEmpty: string;
   onOpenItem: (item: CalDayItem) => void;
-  onNewEvent: () => void;
-  onOpenDay: () => void;
 }) {
   const allDay = model.items.filter((i) => i.allDay);
   const timed = model.items.filter((i) => !i.allDay && i.startMin !== null);
@@ -715,15 +701,6 @@ function DayRail({
           })}
         </div>
       </div>
-
-      <div className="cv-drfoot">
-        <button type="button" className="btn primary" onClick={onNewEvent}>
-          {addEventLabel}
-        </button>
-        <button type="button" className="btn" onClick={onOpenDay}>
-          {openDayLabel}
-        </button>
-      </div>
     </>
   );
 }
@@ -743,8 +720,6 @@ export function CalMonthBoard(props: CalMonthBoardProps) {
     comingUpLabel,
     allDayLabel,
     emptyDayHint,
-    addEventLabel,
-    openDayLabel,
     moreLabel,
     freeLabel,
     nowLabel,
@@ -752,8 +727,6 @@ export function CalMonthBoard(props: CalMonthBoardProps) {
     onPrev,
     onNext,
     onSelectDay,
-    onOpenDay,
-    onNewEvent,
     onOpenItem,
   } = props;
 
@@ -831,14 +804,10 @@ export function CalMonthBoard(props: CalMonthBoardProps) {
             model={rail}
             allDayLabel={allDayLabel}
             emptyDayHint={emptyDayHint}
-            addEventLabel={addEventLabel}
-            openDayLabel={openDayLabel}
             freeLabel={freeLabel}
             nowLabel={nowLabel}
             labelsEmpty={rail.meta}
             onOpenItem={onOpenItem}
-            onNewEvent={onNewEvent}
-            onOpenDay={onOpenDay}
           />
         </section>
 

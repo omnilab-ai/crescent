@@ -120,11 +120,9 @@ export interface CalWeekGridProps {
   emptyWeekLabel: string;
   allDayLabel: string;
   nowLabel: string;
-  findSlotLabel: string;
   onPrevWeek: () => void;
   onNextWeek: () => void;
   onOpenItem: (item: CalWeekItem) => void;
-  onFindSlot: () => void;
   onSelectDay: (key: string) => void;
 }
 
@@ -473,7 +471,7 @@ export const WEEK_CSS = `
 .cw-emptyfree{font-size:11.5px;color:var(--cv-ink3);padding:4px 0}
 /* "Up next" — the same block rhythm as the free windows, weekday first */
 .cw-up{padding:2px 0 0}
-.cw-uprow{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:8px;align-items:baseline;
+.cw-uprow{display:grid;grid-template-columns:7px 26px minmax(0,1fr) auto;gap:8px;align-items:baseline;
   padding:5px 0;border:0;background:none;font-family:inherit;color:var(--cv-ink2);cursor:pointer;
   text-align:left;width:100%;font-size:11.5px}
 .cw-uprow:hover{color:var(--cv-ink)}
@@ -482,9 +480,6 @@ export const WEEK_CSS = `
 .cw-uprow .tt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .cw-uprow .t{font-family:var(--cv-mono);font-size:9px;color:var(--cv-ink);flex:none}
 .cw-updot{width:7px;height:7px;border-radius:2px;flex:none;align-self:center}
-.cw-btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--cv-hair);background:#fff;
-  color:var(--cv-ink);font-family:inherit;font-size:12px;font-weight:520;cursor:pointer}
-.cw-btn:hover{background:#f7fafd}
 
 /* ---- phone: grid scrolls sideways, the side rails step aside ---- */
 @media (max-width:900px){
@@ -497,7 +492,7 @@ export const WEEK_CSS = `
   .cw-mhead{padding:10px 12px}
   .cw-mtitle{font-size:15px}
   .cw-dh{padding:7px 2px;min-height:44px}
-  .cw-mini-btn,.cw-iconbtn,.cw-btn{min-height:44px;min-width:44px}
+  .cw-mini-btn,.cw-iconbtn{min-height:44px;min-width:44px}
   .cw-ev-t{font-size:9.6px}
   .cw-ev-m{font-size:6.5px}
 }
@@ -541,11 +536,9 @@ export function CalWeekGrid(props: CalWeekGridProps) {
     onOpenUpNext,
     emptyWeekLabel,
     nowLabel,
-    findSlotLabel,
     onPrevWeek,
     onNextWeek,
     onOpenItem,
-    onFindSlot,
     onSelectDay,
   } = props;
 
@@ -842,9 +835,6 @@ export function CalWeekGrid(props: CalWeekGridProps) {
             )}
           </div>
         </section>
-        <button type="button" className="cw-btn" onClick={onFindSlot}>
-          {findSlotLabel}
-        </button>
       </div>
     </div>
   );

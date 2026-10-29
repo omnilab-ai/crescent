@@ -587,7 +587,7 @@ export const EN: Messages = {
   nav: {
     cockpit: "Cockpit",
     board: "Task board",
-    chronology: "Calendar",
+    chronology: "Chronology",
     calendar: "Calendar",
     workspace: "Workstation",
     vault: "Vault",
@@ -597,7 +597,7 @@ export const EN: Messages = {
     short: {
       cockpit: "Cockpit",
       board: "Board",
-      chronology: "Calendar",
+      chronology: "Chrono",
       calendar: "Calendar",
       workspace: "Station",
       vault: "Vault",
@@ -618,7 +618,7 @@ export const EN: Messages = {
     kicker: {
       cockpit: "Command deck",
       board: "Task board",
-      chronology: "Calendar",
+      chronology: "Chronology",
       workspace: "Workstation",
       vault: "Credential vault",
       agents: "Agent registry",

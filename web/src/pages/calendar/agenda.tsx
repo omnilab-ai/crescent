@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import type { CalDayItem } from "./views";
+import type { CalMiniDay } from "./week";
 
 /* ---------------------------------------------------------------------------
    Crescent — Calendar · variant C, the AGENDA view (04-calendar-agenda).
@@ -7,7 +8,7 @@ import type { CalDayItem } from "./views";
    Layout
      .ca-root
        .ca-panel   the 14-day date strip + the grouped agenda body
-       .ca-side    quick add (new event · reminder · import from a board card)
+       .ca-side    the mini month calendar (same one the week grid carries)
 
    Rules this file obeys
      · the strip is a 14-day window anchored on the selected day: weekday,
@@ -64,12 +65,10 @@ export interface CalAgendaGroup {
 }
 
 export interface CalAgendaLabels {
-  quickAdd: string;
-  newEvent: string;
-  newReminder: string;
-  importCard: string;
-  /** tooltip on the one affordance that has no backend yet */
-  importHint: string;
+  /** accessible name of the agenda body */
+  agenda: string;
+  /** accessible name of the 14-day date strip */
+  strip: string;
   /** caps line of the empty state */
   emptyTitle: string;
   emptyBody: string;
@@ -81,19 +80,18 @@ export interface CalAgendaProps {
   days: CalAgendaDay[];
   groups: CalAgendaGroup[];
   labels: CalAgendaLabels;
+  /** mini month calendar — the same one the week grid carries (03) */
+  miniMonthLabel: string;
+  miniWeekdays: string[];
+  miniDays: CalMiniDay[];
+  onMiniPrev: () => void;
+  onMiniNext: () => void;
+  onMiniPick: (key: string) => void;
   onPickDay: (key: string) => void;
   onPrev: () => void;
   onNext: () => void;
-  onNewEvent: () => void;
-  onNewReminder: () => void;
   onOpenItem: (item: CalDayItem) => void;
 }
-
-const PLUS = (
-  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
-    <path d="M5 1v8M1 5h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" />
-  </svg>
-);
 
 /** Hex → rgba. Keeps the chip readable when a colour is not a plain hex. */
 function tint(hex: string, alpha: number): string {
@@ -108,8 +106,6 @@ export const AGENDA_CSS = `
   gap:14px;color:var(--cv-ink);min-width:0}
 .ca-panel{border:1px solid var(--cv-hair);border-radius:var(--cv-r);background:rgba(255,255,255,.88);
   box-shadow:var(--cv-shadow);display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.ca-lbl{font-family:var(--cv-mono);font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;
-  color:var(--cv-ink3)}
 
 /* ---- the 14-day strip ---- */
 .ca-strip{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:11px 14px;flex:none;
@@ -170,20 +166,8 @@ export const AGENDA_CSS = `
   color:var(--cv-ink3)}
 .ca-empty .e2{font-size:12.5px}
 
-/* ---- right: quick add ---- */
+/* ---- right: the mini month calendar ---- */
 .ca-side{display:grid;grid-template-rows:auto minmax(0,1fr);gap:12px;min-height:0}
-.ca-quick{padding:11px 13px;display:grid;gap:7px;align-content:start}
-.ca-quick .ca-lbl{margin-bottom:1px}
-.ca-add{display:flex;align-items:center;gap:7px;padding:7px 9px;border:1px solid var(--cv-hair);
-  border-radius:8px;font-family:inherit;font-size:11.5px;color:var(--cv-ink2);background:#fff;
-  cursor:pointer;text-align:left;width:100%}
-.ca-add:hover{background:#f7fafd;color:var(--cv-ink)}
-.ca-add .plus{color:var(--cv-ice-deep);display:inline-flex;flex:none}
-.ca-add:disabled{cursor:not-allowed;color:var(--cv-ink3);background:#fbfcfd}
-.ca-add:disabled .plus{color:var(--cv-ink3)}
-.ca-add .kbd{margin-left:auto;font-family:var(--cv-mono);font-size:8px;color:var(--cv-ink3)}
-.ca-note{padding:2px 13px 11px;font-family:var(--cv-mono);font-size:7.5px;letter-spacing:.06em;
-  line-height:1.6;color:var(--cv-ink3)}
 
 /* ---- phone: one column, the rail steps aside (the header keeps New event) ---- */
 @media (max-width:900px){
@@ -200,13 +184,26 @@ export const AGENDA_CSS = `
 `;
 
 export function CalAgenda(props: CalAgendaProps) {
-  const { days, groups, labels, onPickDay, onPrev, onNext, onNewEvent, onNewReminder, onOpenItem } =
-    props;
+  const {
+    days,
+    groups,
+    labels,
+    miniMonthLabel,
+    miniWeekdays,
+    miniDays,
+    onMiniPrev,
+    onMiniNext,
+    onMiniPick,
+    onPickDay,
+    onPrev,
+    onNext,
+    onOpenItem,
+  } = props;
 
   return (
     <div className="ca-root">
-      <section className="ca-panel" aria-label={labels.quickAdd}>
-        <div className="ca-strip" role="group" aria-label={labels.newEvent}>
+      <section className="ca-panel" aria-label={labels.agenda}>
+        <div className="ca-strip" role="group" aria-label={labels.strip}>
           <button type="button" className="ca-strip-nav" aria-label={labels.prev} onClick={onPrev}>
             <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
               <path d="M15 5l-7 7 7 7" strokeLinecap="round" strokeLinejoin="round" />
@@ -297,23 +294,46 @@ export function CalAgenda(props: CalAgendaProps) {
       </section>
 
       <div className="ca-side">
-        <section className="ca-panel ca-quick" aria-label={labels.quickAdd}>
-          <span className="ca-lbl">{labels.quickAdd}</span>
-          <button type="button" className="ca-add" onClick={onNewEvent}>
-            <span className="plus">{PLUS}</span>
-            {labels.newEvent}
-          </button>
-          <button type="button" className="ca-add" onClick={onNewReminder}>
-            <span className="plus">{PLUS}</span>
-            {labels.newReminder}
-          </button>
-          {/* there is no board-card importer behind this yet, so it says so
-              instead of opening an empty picker */}
-          <button type="button" className="ca-add" disabled title={labels.importHint}>
-            <span className="plus">{PLUS}</span>
-            {labels.importCard}
-          </button>
-          <span className="ca-note">{labels.importHint}</span>
+        <section className="cw-panel cw-mini" aria-label={miniMonthLabel}>
+          <div className="cw-mini-head">
+            <span className="cw-mini-title">{miniMonthLabel}</span>
+            <button type="button" className="cw-mini-btn" aria-label="Previous month" onClick={onMiniPrev}>
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+                <path d="M15 5l-7 7 7 7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <button type="button" className="cw-mini-btn" aria-label="Next month" onClick={onMiniNext}>
+              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+                <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
+          <div className="cw-mini-dow" aria-hidden="true">
+            {miniWeekdays.map((label, i) => (
+              <div key={`${label}-${i}`}>{label}</div>
+            ))}
+          </div>
+          <div className="cw-mini-grid">
+            {miniDays.map((day) => {
+              const classes = ["cw-mini-d"];
+              if (day.out) classes.push("out");
+              if (day.today) classes.push("today");
+              if (day.selected) classes.push("sel");
+              return (
+                <button
+                  key={day.key}
+                  type="button"
+                  className={classes.join(" ")}
+                  aria-label={day.key}
+                  aria-pressed={day.selected}
+                  onClick={() => onMiniPick(day.key)}
+                >
+                  {day.dateNumber}
+                  {day.hasItems ? <span className="cw-mini-dot" aria-hidden="true" /> : null}
+                </button>
+              );
+            })}
+          </div>
         </section>
       </div>
     </div>

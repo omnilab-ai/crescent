@@ -1566,14 +1566,6 @@ export function CalendarPage() {
     setDraft(draftFromEvent(event));
   };
 
-  /** The agenda rail's "+ Reminder": the same dial, already on the reminder type. */
-  const openDraftForReminder = (day: string) => {
-    setFormError(null);
-    setLinkNotice(null);
-    setDraftCtx({ event: null, day });
-    setDraft({ ...draftForDay(day), kind: "reminder" });
-  };
-
   /** A chip or an agenda row: show that day, then open the editor. */
   const openEventFromCell = (event: CalendarEvent, day: string) => {
     // A chip / agenda row selects its day too, so the URL keeps up (replace,
@@ -1876,7 +1868,6 @@ export function CalendarPage() {
     emptyWeek: "Nothing scheduled this week",
     allDay: t("cal.month.allDay"),
     now: t("cal.day.now"),
-    findSlot: "Find a slot…",
   };
 
   const weekRangeTitle = `${weekGridDays[0].dateNumber} ${weekGridDays[0].monthShort} – ${
@@ -2001,11 +1992,8 @@ export function CalendarPage() {
   const agendaReadout = `${agendaDays[0].key} → ${agendaDays[AGENDA_SPAN - 1].key}`;
 
   const agendaLabels = {
-    quickAdd: "Quick add",
-    newEvent: "New event",
-    newReminder: "Reminder",
-    importCard: "Import from board card",
-    importHint: "Board-card import isn’t wired up yet — use a task reminder instead.",
+    agenda: "Agenda",
+    strip: "Date strip",
     emptyTitle: t("cal.month.emptyDay"),
     emptyBody: "No events in these 14 days.",
     prev: "Previous 14 days",
@@ -2017,19 +2005,7 @@ export function CalendarPage() {
       current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
     );
 
-  /** "Find a slot…" jumps to the first free window and opens a new event there. */
-  const findSlot = () => {
-    const first = weekFigures.freeWindows[0];
-    if (!first) {
-      openDraftForDay(selectedDay);
-      return;
-    }
-    const cut = first.key.lastIndexOf("-");
-    const dayKey = cut > 0 ? first.key.slice(0, cut) : selectedDay;
-    selectDay(dayKey);
-    openDraftForDay(dayKey);
-  };
-
+  /** The rail under the week grid: today's load, free windows, up next. */
   const railItems = itemsForDay(selectedDay);
   const railBooked = railItems.reduce(
     (sum, item) =>
@@ -2227,7 +2203,7 @@ export function CalendarPage() {
       <header className="fc-head">
         <div className="fc-head-main">
           <div className="fc-titleblock">
-            <span className="fc-caps">Calendar</span>
+            <span className="fc-caps">Chronology</span>
             <h1 className="fc-title">{monthLabel}</h1>
           </div>
           <div className="fc-stepper">
@@ -2266,7 +2242,7 @@ export function CalendarPage() {
         </div>
 
         <div className="fc-head-actions">
-          <div className="fc-segmented" role="radiogroup" aria-label="Calendar view">
+          <div className="fc-segmented" role="radiogroup" aria-label="Chronology view">
             {(["month", "week", "list"] as CalView[]).map((option) => (
               <button
                 key={option}
@@ -2343,8 +2319,6 @@ export function CalendarPage() {
             comingUp={comingUp}
             comingUpLabel={t("cal.day.comingUp")}
             emptyDayHint={t("cal.day.emptyDay")}
-            addEventLabel={t("cal.day.addEvent")}
-            openDayLabel={t("cal.day.openDay")}
             moreLabel={(hidden) =>
               hidden === 1 ? t("cal.month.moreOne") : t("cal.month.more", { count: hidden })
             }
@@ -2353,8 +2327,6 @@ export function CalendarPage() {
             onPrev={() => shiftMonth(-1)}
             onNext={() => shiftMonth(1)}
             onSelectDay={selectDay}
-            onOpenDay={() => openDraftForDay(selectedDay)}
-            onNewEvent={() => openDraftForDay(selectedDay)}
             onOpenItem={(item) => {
               if (item.eventId === undefined) {
                 /* a task reminder has no event row — select its day instead */
@@ -2403,10 +2375,8 @@ export function CalendarPage() {
             emptyWeekLabel={weekLabels.emptyWeek}
             allDayLabel={weekLabels.allDay}
             nowLabel={weekLabels.now}
-            findSlotLabel={weekLabels.findSlot}
             onPrevWeek={() => shiftWeek(-1)}
             onNextWeek={() => shiftWeek(1)}
-            onFindSlot={findSlot}
             onSelectDay={selectDay}
             onOpenItem={(item) => {
               const row = weekRowIndex.get(item.id);
@@ -2429,11 +2399,15 @@ export function CalendarPage() {
             days={agendaDays}
             groups={agendaGroups}
             labels={agendaLabels}
+            miniMonthLabel={`${MONTH_NAMES[month]} ${year}`}
+            miniWeekdays={["M", "T", "W", "T", "F", "S", "S"]}
+            miniDays={weekMiniDays}
+            onMiniPrev={() => shiftMonth(-1)}
+            onMiniNext={() => shiftMonth(1)}
+            onMiniPick={selectDay}
             onPickDay={selectDay}
             onPrev={() => shiftRange(-AGENDA_SPAN)}
             onNext={() => shiftRange(AGENDA_SPAN)}
-            onNewEvent={() => openDraftForDay(selectedDay)}
-            onNewReminder={() => openDraftForReminder(selectedDay)}
             onOpenItem={(item) => {
               /* a task reminder has no event row — select its day instead */
               if (item.eventId === undefined) {
