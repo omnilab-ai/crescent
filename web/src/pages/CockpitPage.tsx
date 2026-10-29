@@ -181,7 +181,9 @@ function Spark({ points, tone }: { points: number[]; tone: "ice" | "teal" | "vio
   if (points.length < 2) return null;
   const width = 66;
   const height = 20;
-  const pad = 1.5;
+  /* The end dot has r 2.2, so the plot keeps 2.5 clear at every edge: at pad
+     1.5 a newest-point extreme would have its dot clipped by the viewBox. */
+  const pad = 2.5;
   const min = Math.min(...points);
   const max = Math.max(...points);
   const span = max - min;
