@@ -184,6 +184,10 @@ export type Card = {
   completedAt?: string | null;
   /** Custom field values keyed by field id (board detail endpoint). */
   customFields?: Record<string, unknown>;
+  /** Two-way relations from the symmetric `links` table, batched into the
+   *  board payload; the card face renders the first two as quick-link chips.
+   *  Rows whose target no longer resolves are dropped server-side. */
+  relations?: LinkRel[];
 };
 
 export type CardComment = {

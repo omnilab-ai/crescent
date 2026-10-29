@@ -7,11 +7,12 @@ import {
   type CSSProperties,
   type FormEvent,
 } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CardPeek } from "../components/CardPeek";
+import { LinkChip } from "../components/LinkChips";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
 import { useAuth } from "../hooks/useAuth";
@@ -1679,6 +1680,8 @@ const PAGE_CSS = `
   overflow: hidden;
 }
 .kb-card-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+/* quick-link chips (shared LinkChip) — one wrapping row under the tags */
+.kb-card-links { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 
 .kb-id-tag {
   margin-left: auto;
@@ -2912,6 +2915,7 @@ function saveKanbanPrefs(next: KanbanPrefs): void {
 
 export function KanbanPage() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   /* What the "user" assignee id reads as: the signed-in person's own name, or
      "Me" while the profile has no name yet. Display only — every filter, search
      and comparison keeps comparing the raw id "user". */
@@ -5569,6 +5573,44 @@ export function KanbanPage() {
                             </span>
                           )}
                         </div>
+
+                        {/* Quick-link chips from the symmetric links table:
+                            max two + a +N overflow, badge+label, whole chip
+                            opens the target. No × on the face — detach lives
+                            in the card peek only (a stray × here is a
+                            data-loss hazard). The row stops propagation so a
+                            chip click never also opens the peek. */}
+                        {(card.relations ?? []).length > 0 && (
+                          <div
+                            className="kb-card-links"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {(card.relations ?? []).slice(0, 2).map((rel) => (
+                              <LinkChip
+                                key={`rel:${rel.id}`}
+                                chip={{
+                                  id: rel.id,
+                                  kind: rel.kind,
+                                  label: rel.label,
+                                  meta: rel.meta,
+                                }}
+                                onOpen={() => navigate(rel.href)}
+                              />
+                            ))}
+                            {(card.relations ?? []).length > 2 && (
+                              <span
+                                className="kb-chip kb-chip--tag"
+                                title={(card.relations ?? [])
+                                  .slice(2)
+                                  .map((r) => r.label)
+                                  .join(", ")}
+                                onClick={() => openCard(card.id)}
+                              >
+                                +{(card.relations ?? []).length - 2}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         <div
                           className="kb-card-move"
