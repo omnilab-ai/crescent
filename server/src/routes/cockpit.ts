@@ -122,10 +122,14 @@ cockpitRoutes.get("/cockpit", async (c) => {
   // done + still due", which needs a real completion count rather than a
   // decorative number. Counted from completed_at (the moment the card entered
   // a terminal state), not updated_at, which moves for unrelated edits.
+  // A finished card IS in a closed state, so this counts IN closedKeys —
+  // `notInArray` (the open-card filter's shape, copied here by mistake in
+  // stage 12) excluded every card it should have counted and pinned the ring
+  // to zero. Found by the stage-12C reviewer; proven at API+DB level.
   const [doneTodayRow] = await db
     .select({ value: count() })
     .from(cards)
-    .where(and(isNull(cards.archivedAt), notInArray(cards.column, closedKeys), gte(cards.completedAt, day.start)));
+    .where(and(isNull(cards.archivedAt), inArray(cards.column, closedKeys), gte(cards.completedAt, day.start)));
 
   // ---- reminders today: open cards carrying a remind_at inside the day ----
   // The "reminders today" tile merges these with the calendar's reminder-kind

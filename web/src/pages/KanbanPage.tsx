@@ -2663,6 +2663,15 @@ const PAGE_CSS = `
 @media (max-width: 480px) {
   .kb-popover--prio { min-width: 0; }
   .kb-prio-label { flex: 1 1 60px; }
+
+  /* stage-12C reviewer F2: the Terminal switch stays visually compact (the
+     reference render shows a small pill) but gets a ~44x45px hit area via an
+     invisible overlay, and the danger action wraps to its own full-width 44px
+     row — the reference render shows Delete state full-width below Move
+     left/right, while the live row kept it 93x20px inline. */
+  .kb-sw::after { content: ""; position: absolute; inset: -15px -8px; }
+  .kb-state-acts { flex-wrap: wrap; }
+  .kb-state-acts .kb-abtn--danger { flex: 1 0 100%; min-height: 44px; }
 }
 
 
