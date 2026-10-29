@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageAttachment, PageBlock, TableBlock } from "../../types";
+import { useI18n } from "../../i18n";
 import { fileKind, fileMeta, formatBytes } from "./model";
 
 /* ==========================================================================
@@ -161,6 +162,7 @@ function useAutoGrow(value: string) {
 /* ------------------------------------------------------------ table editor */
 
 function TableEditor({ block, onChange }: { block: TableBlock; onChange: (next: PageBlock) => void }) {
+  const { t } = useI18n();
   const rows = block.rows.length ? block.rows : [["", "", ""]];
   const width = Math.max(...rows.map((r) => r.length), 1);
   const commit = (next: string[][]) => onChange({ type: "table", rows: next });
@@ -183,8 +185,12 @@ function TableEditor({ block, onChange }: { block: TableBlock; onChange: (next: 
                 <td key={c} className={r > 0 ? "num" : undefined}>
                   <input
                     value={row[c] ?? ""}
-                    placeholder={r === 0 ? "Header" : ""}
-                    aria-label={r === 0 ? `Column ${c + 1} header` : `Row ${r} column ${c + 1}`}
+                    placeholder={r === 0 ? t("ws.block.header") : ""}
+                    aria-label={
+                      r === 0
+                        ? t("ws.block.colHeader", { n: c + 1 })
+                        : t("ws.block.rowCol", { r, c: c + 1 })
+                    }
                     onChange={(e) => setCell(r, c, e.target.value)}
                   />
                 </td>
@@ -254,6 +260,7 @@ export function BlockView({
   onSplit,
   onBackspaceEmpty,
 }: Props) {
+  const { t } = useI18n();
   const text = "text" in block ? block.text : "";
   const areaRef = useAutoGrow(text);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -351,7 +358,7 @@ export function BlockView({
           type="button"
           role="checkbox"
           aria-checked={block.checked}
-          aria-label={block.checked ? "Mark as not done" : "Mark as done"}
+          aria-label={block.checked ? t("ws.block.markNotDone") : t("ws.block.markDone")}
           className="wk-blk-box"
           onClick={onToggleTodo}
         >
@@ -360,7 +367,7 @@ export function BlockView({
           </svg>
         </button>
         {editing ? (
-          textArea("p", "Checklist item")
+          textArea("p", t("ws.block.checklistItem"))
         ) : (
           <span
             className="wk-blk-text wk-block-hit"
@@ -383,7 +390,7 @@ export function BlockView({
           <span className="wk-blk-dot" aria-hidden="true">
             •
           </span>
-          {textArea("p", "List item")}
+          {textArea("p", t("ws.block.listItem"))}
         </div>
       );
     }
@@ -401,7 +408,7 @@ export function BlockView({
 
   if (block.type === "heading") {
     const level = block.level ?? 2;
-    if (editing) return textArea("h", "Section heading");
+    if (editing) return textArea("h", t("ws.block.sectionHeading"));
     return (
       <h2 className={`wk-blk-h l${level} wk-block-hit`} onClick={onEdit} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onEdit()}>
         {block.text || "\u00A0"}
@@ -457,29 +464,29 @@ export function BlockView({
               <span className="nm" title={att.filename} style={{ display: "block" }}>
                 {att.filename}
               </span>
-              <span className="mt">{fileMeta(att)}</span>
+              <span className="mt">{fileMeta(att, t)}</span>
             </span>
             <button type="button" className="open" onClick={(e) => onPreview(att, e.currentTarget)}>
-              Open
+              {t("ws.block.open")}
             </button>
             <button
               type="button"
               className="open danger"
               onClick={() => onRemoveAttachment(att)}
-              aria-label={`Remove ${att.filename}`}
+              aria-label={t("ws.removeFile", { name: att.filename })}
             >
-              Remove
+              {t("ws.block.remove")}
             </button>
           </div>
         ))}
         <div className={`wk-blk-drop${dropOver ? " over" : ""}`}>
           <button type="button" onClick={() => fileInput.current?.click()}>
-            {mine.length ? "＋ another file" : "＋ add a file"}
+            {mine.length ? t("ws.block.anotherFile") : t("ws.block.addFile")}
           </button>
           <span>
             {mine.length
-              ? `${mine.length} ${mine.length === 1 ? "file" : "files"} · 25 MB each`
-              : "drop a PDF, sheet or image here · 25 MB each"}
+              ? t("ws.block.sizeHint", { count: mine.length })
+              : t("ws.block.dropHint")}
           </span>
           <input
             ref={fileInput}
@@ -498,11 +505,11 @@ export function BlockView({
   }
 
   /* paragraph */
-  if (editing) return textArea("p", "Write something…");
+  if (editing) return textArea("p", t("ws.block.writeSomething"));
   if (!block.text) {
     return (
       <p className="wk-blk-empty wk-block-hit" onClick={onEdit} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onEdit()}>
-        Empty paragraph — click to write
+        {t("ws.block.writeSomething")}
       </p>
     );
   }
@@ -523,6 +530,7 @@ export function LooseFiles({
   onPreview: (att: PageAttachment, opener: HTMLElement | null) => void;
   onRemove: (att: PageAttachment) => void;
 }) {
+  const { t } = useI18n();
   if (files.length === 0) return null;
   return (
     <div>
@@ -540,15 +548,15 @@ export function LooseFiles({
             </span>
           </span>
           <button type="button" className="open" onClick={(e) => onPreview(att, e.currentTarget)}>
-            Open
+            {t("ws.block.open")}
           </button>
           <button
             type="button"
             className="open danger"
             onClick={() => onRemove(att)}
-            aria-label={`Remove ${att.filename}`}
+            aria-label={t("ws.removeFile", { name: att.filename })}
           >
-            Remove
+            {t("ws.block.remove")}
           </button>
         </div>
       ))}

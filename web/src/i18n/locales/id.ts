@@ -141,6 +141,7 @@ const id: LocaleMessages = {
       comingUp: "Berikutnya",
       taskReminder: "Tugas",
       noCategory: "Tanpa kategori",
+      emptyDay: "Tidak ada jadwal",
     },
     editor: {
       newTitle: "Acara baru",

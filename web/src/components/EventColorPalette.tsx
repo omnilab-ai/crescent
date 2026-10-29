@@ -157,9 +157,9 @@ const LABELS_CSS = `
 .fc-ec-flag { flex: 1 1 100%; margin: 0; padding: 6px 9px; border: 1px solid color-mix(in srgb, var(--fc-cyan) 22%, transparent); background: color-mix(in srgb, var(--fc-cyan) 8%, transparent); border-radius: 8px; font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1.5; color: var(--fc-ink-2); }
 .fc-ec-err { flex: 1 1 100%; margin: 0; font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1.5; color: var(--fc-red); border: 1px solid color-mix(in srgb, var(--fc-red) 32%, transparent); background: color-mix(in srgb, var(--fc-red) 7%, transparent); border-radius: 8px; padding: 6px 9px; }
 @media (max-width: 760px) {
-  .fc-ec-swatch, .fc-ec-x { width: 40px; height: 40px; }
+  .fc-ec-swatch, .fc-ec-x { width: 44px; height: 44px; }
   .fc-ec-x svg { width: 12px; height: 12px; }
-  .fc-ec-add, .fc-ec-btn { min-height: 40px; }
+  .fc-ec-add, .fc-ec-btn { min-height: 44px; }
 }
 `;
 

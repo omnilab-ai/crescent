@@ -2705,8 +2705,10 @@ const COCKPIT_CSS = `
   .ck-link,
   .ck-panel-meta--button {
     min-height: 44px;
+    min-width: 44px;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
   }
 
   .ck-capture {

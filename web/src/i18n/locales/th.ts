@@ -141,6 +141,7 @@ const th: LocaleMessages = {
       comingUp: "ถัดไป",
       taskReminder: "งาน",
       noCategory: "ไม่จัดหมวด",
+      emptyDay: "ไม่มีกำหนดการ",
     },
     editor: {
       newTitle: "กิจกรรมใหม่",

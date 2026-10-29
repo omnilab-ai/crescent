@@ -382,6 +382,7 @@ export interface CalMessages {
     comingUp: string;
     taskReminder: string;
     noCategory: string;
+    emptyDay: string;
   };
   editor: {
     newTitle: string;
@@ -419,6 +420,149 @@ export interface CalMessages {
   };
 }
 
+/** Workstation: the page tree, the document editor, the info rail, the block
+    palette and the wording of the blocks themselves. */
+export interface WsMessages {
+  caps: string;
+  title: string;
+  newPage: string;
+  pages: string;
+  editor: string;
+  pageInfo: string;
+  findPage: string;
+  noPages: string;
+  noPagesHint: string;
+  noMatch: string;
+  pageCount: string;
+  pageCountOne: string;
+  pinned: string;
+  results: string;
+  pin: string;
+  unpin: string;
+  moveTo: string;
+  nestUnder: string;
+  topLevel: string;
+  deletePage: string;
+  renamePage: string;
+  actionsFor: string;
+  untitled: string;
+  sections: {
+    research: string;
+    datasets: string;
+    archive: string;
+  };
+  status: {
+    draft: string;
+    inProgress: string;
+    done: string;
+  };
+  saved: string;
+  savedJustNow: string;
+  saving: string;
+  notSaved: string;
+  loading: string;
+  loadError: string;
+  addBlock: string;
+  addBlockHint: string;
+  browseHint: string;
+  share: string;
+  shareOff: string;
+  pageActions: string;
+  pickPage: string;
+  pickPageHint: string;
+  createFirst: string;
+  noBlocks: string;
+  noBlocksHint: string;
+  nothingSelected: string;
+  nothingSelectedHint: string;
+  pageTitle: string;
+  dragReorder: string;
+  insertBelow: string;
+  deleteConfirm: string;
+  thisPage: string;
+  collection: string;
+  statusLabel: string;
+  owner: string;
+  tags: string;
+  addTag: string;
+  newTag: string;
+  removeTag: string;
+  files: string;
+  noFiles: string;
+  history: string;
+  noHistory: string;
+  linkedCards: string;
+  nothingLinked: string;
+  preview: string;
+  editedBy: string;
+  removeFile: string;
+  justNow: string;
+  minutesAgo: string;
+  today: string;
+  yesterday: string;
+  metaEdited: string;
+  historyCreated: string;
+  historyEdited: string;
+  words: string;
+  wordsOne: string;
+  filesCount: string;
+  filesCountOne: string;
+  linkTo: string;
+  close: string;
+  untitledEvent: string;
+  pick: {
+    page: string;
+    task: string;
+    event: string;
+    nonePage: string;
+    noneTask: string;
+    noneEvent: string;
+  };
+  palette: {
+    placeholder: string;
+    none: string;
+    tip: string;
+    paragraph: string;
+    paragraphHint: string;
+    heading: string;
+    headingHint: string;
+    todo: string;
+    todoHint: string;
+    bullet: string;
+    bulletHint: string;
+    table: string;
+    tableHint: string;
+    attachment: string;
+    attachmentHint: string;
+    shortcut: string;
+    shortcutHint: string;
+    divider: string;
+    dividerHint: string;
+  };
+  block: {
+    checklistItem: string;
+    listItem: string;
+    writeSomething: string;
+    markDone: string;
+    markNotDone: string;
+    attach: string;
+    noFiles: string;
+    open: string;
+    remove: string;
+    addTable: string;
+    cell: string;
+    addRow: string;
+    header: string;
+    colHeader: string;
+    rowCol: string;
+    sectionHeading: string;
+    addFile: string;
+    anotherFile: string;
+    dropHint: string;
+    sizeHint: string;
+  };
+}
+
 export interface Messages {
   nav: NavMessages;
   common: CommonMessages;
@@ -426,6 +570,7 @@ export interface Messages {
   cockpit: CockpitMessages;
   agents: AgentsMessages;
   cal: CalMessages;
+  ws: WsMessages;
 }
 
 /** Recursive partial: a locale only has to carry the keys it really translates. */
@@ -704,6 +849,7 @@ export const EN: Messages = {
       comingUp: "Coming up",
       taskReminder: "Task",
       noCategory: "Unfiled",
+      emptyDay: "Nothing scheduled",
     },
     editor: {
       newTitle: "New event",
@@ -738,6 +884,146 @@ export const EN: Messages = {
       endsBeforeStart: "The end time is before the start time.",
       titleRequired: "Give the event a title first.",
       close: "Close editor",
+    },
+  },
+  ws: {
+    caps: "Workstation",
+    title: "Studio",
+    newPage: "New page",
+    pages: "Pages",
+    editor: "Editor",
+    pageInfo: "Page info",
+    findPage: "Find a page…",
+    noPages: "No pages yet",
+    noPagesHint: "Create the first page to start a document.",
+    noMatch: "No pages match “{{q}}”.",
+    pageCount: "{{count}} pages · {{pinned}} pinned",
+    pageCountOne: "1 page · {{pinned}} pinned",
+    pinned: "Pinned",
+    results: "Results",
+    pin: "Pin to top",
+    unpin: "Unpin from top",
+    moveTo: "Move to",
+    nestUnder: "Nest under",
+    topLevel: "Top level",
+    deletePage: "Delete page",
+    renamePage: "Rename this page",
+    actionsFor: "Actions for {{title}}",
+    untitled: "Untitled",
+    sections: {
+      research: "Research",
+      datasets: "Datasets",
+      archive: "Archive",
+    },
+    status: {
+      draft: "Draft",
+      inProgress: "In progress",
+      done: "Done",
+    },
+    saved: "✓ Saved {{when}}",
+    savedJustNow: "✓ Saved just now",
+    saving: "Saving…",
+    notSaved: "Not saved — the next keystroke retries",
+    loading: "Loading…",
+    loadError: "The workstation could not load: {{error}}",
+    addBlock: "Add a block",
+    addBlockHint: "Add a block — text, list, table, file or link",
+    browseHint: "/ to browse",
+    share: "Share",
+    shareOff: "Share (not available yet)",
+    pageActions: "Page actions",
+    pickPage: "Pick a page on the left",
+    pickPageHint: "The tree on the left holds every document in this workstation.",
+    createFirst: "Create the first page and start writing.",
+    noBlocks: "No blocks yet — add the first one",
+    noBlocksHint: "Start with text, or drop in a table, a file or a link.",
+    nothingSelected: "Nothing selected",
+    nothingSelectedHint: "Pick a page to see its details.",
+    pageTitle: "Page title",
+    dragReorder: "Drag to reorder",
+    insertBelow: "Insert a block below",
+    deleteConfirm: "“{{title}}” and its blocks will be removed. Files stay in the workstation until you remove them.",
+    thisPage: "This page",
+    collection: "Collection",
+    statusLabel: "Status",
+    owner: "Owner",
+    tags: "Tags",
+    addTag: "＋ tag",
+    newTag: "New tag",
+    removeTag: "Remove tag {{tag}}",
+    files: "Files ({{count}})",
+    noFiles: "No files yet",
+    history: "History",
+    noHistory: "No history yet",
+    linkedCards: "Linked cards",
+    nothingLinked: "Nothing linked yet",
+    preview: "Preview {{name}}",
+    editedBy: "Edited by {{name}}",
+    removeFile: "Remove {{name}}",
+    justNow: "just now",
+    minutesAgo: "{{count}} min ago",
+    today: "today",
+    yesterday: "yesterday",
+    metaEdited: "Edited {{when}} by {{name}}",
+    historyCreated: "Created by {{name}}",
+    historyEdited: "Edited by {{name}}",
+    words: "{{count}} words",
+    wordsOne: "1 word",
+    filesCount: "{{count}} files",
+    filesCountOne: "1 file",
+    linkTo: "Link to",
+    close: "Close",
+    untitledEvent: "Untitled event",
+    pick: {
+      page: "Pages",
+      task: "Cards",
+      event: "Events",
+      nonePage: "No other pages yet.",
+      noneTask: "No cards yet.",
+      noneEvent: "No events yet.",
+    },
+    palette: {
+      placeholder: "What do you want to add?",
+      none: "Nothing matches — try “text” or “table”",
+      tip: "Tip: type / anywhere on the page to open this list",
+      paragraph: "Text",
+      paragraphHint: "Just start typing",
+      heading: "Heading",
+      headingHint: "Breaks a page into sections",
+      todo: "To-do",
+      todoHint: "A checklist with boxes",
+      bullet: "Bulleted list",
+      bulletHint: "Plain lists of points",
+      table: "Table",
+      tableHint: "Rows and columns, editable",
+      attachment: "File",
+      attachmentHint: "Attach a PDF, sheet or image",
+      shortcut: "Link to…",
+      shortcutHint: "A card, event or another page",
+      divider: "Divider",
+      dividerHint: "A thin line between sections",
+    },
+    block: {
+      checklistItem: "Checklist item",
+      listItem: "List item",
+      writeSomething: "Write something…",
+      markDone: "Mark as done",
+      markNotDone: "Mark as not done",
+      attach: "Attach",
+      noFiles: "No files in this block",
+      open: "Open",
+      remove: "Remove",
+      addTable: "Add a table",
+      cell: "Cell",
+      addRow: "Add row",
+      header: "Header",
+      colHeader: "Column {{n}} header",
+      rowCol: "Row {{r}} column {{c}}",
+      sectionHeading: "Section heading",
+      addFile: "＋ add a file",
+      anotherFile: "＋ another file",
+      dropHint: "drop a PDF, sheet or image here · 25 MB each",
+      sizeHint: "{{count}} files · 25 MB each",
     },
   },
 };

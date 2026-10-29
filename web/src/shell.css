@@ -821,8 +821,8 @@
 
 .fc-drawer-close {
   margin-left: auto;
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
   border: 1px solid var(--frost-hair);
@@ -849,7 +849,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: 8px;
   text-decoration: none;
@@ -1075,12 +1075,12 @@
     height: 13px;
   }
 
-  /* the jump field keeps its place but drops to a 34px icon target; the
+  /* the jump field keeps its place but drops to an icon target; the
      placeholder text would push the title off a 390px strip */
   .fc-jump {
     flex: 0 0 auto;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
     margin: 0 0 0 auto;
     padding: 0;
     justify-content: center;
@@ -1105,13 +1105,13 @@
     font-size: 14px;
   }
 
-  /* the drawer's entry point: a 40px target on the left edge of the strip */
+  /* the drawer's entry point: a 44px target on the left edge of the strip */
   .fc-menu-btn {
     display: grid;
     place-items: center;
     flex: none;
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     margin-left: -8px;
     padding: 0;
     border: 1px solid var(--frost-hair);
@@ -1453,6 +1453,19 @@
   .jp-scrim,
   .jp-panel {
     animation: none;
+  }
+
+  /* the drawer keeps its fade but loses the 220ms slide: transform is pinned,
+     so nothing travels across the screen (opacity + visibility only) */
+  .fc-drawer {
+    transform: none;
+    opacity: 0;
+    transition: opacity 140ms linear, visibility 140ms;
+  }
+
+  .fc-drawer.is-open {
+    transform: none;
+    opacity: 1;
   }
 }
 

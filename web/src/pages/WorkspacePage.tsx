@@ -4,6 +4,7 @@ import { AttachmentPreview } from "../components/AttachmentPreview";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { api } from "../api/client";
 import { useAuth } from "../hooks/useAuth";
+import { useI18n } from "../i18n";
 import { displayNameOf } from "../lib/user";
 import type { PageAttachment, PageBlock, PageNode } from "../types";
 import { BlockView, BLOCK_CSS, LooseFiles, isUuid, normalizeContent, pageIdOf, pillKind } from "./workstation/blocks";
@@ -16,6 +17,7 @@ import {
   metaLine,
   relativeDay,
   sanitizeTree,
+  sectionLabel,
   sectionOf,
   setParent,
   setSection,
@@ -128,7 +130,12 @@ ${BLOCK_CSS}
   .wk-panel-tree, .wk-panel-info { display: none; }
   .wk-panel-editor { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
   .wk-ed-bar { padding: 6px 14px; border-bottom: 1px solid var(--frost-hair); background: rgba(255, 255, 255, 0.9); }
-  .wk-ed-tool { width: 32px; height: 32px; }
+  .wk-ed-tool { width: 44px; height: 44px; }
+  /* the head actions and the picker rows are finger targets on a phone */
+  .wk-btn { min-height: 44px; }
+  .wk-pick-tab { min-height: 44px; padding: 0 12px; font-size: 9px; }
+  .wk-pick-x { width: 44px; height: 44px; }
+  .wk-pick-row { min-height: 44px; }
   .wk-ed-scroll { padding: 12px 16px 104px; }
   .wk-ed { width: 100%; }
   .wk-h1, .wk-h1-input { font-size: 22px; }
@@ -139,7 +146,7 @@ ${BLOCK_CSS}
   .wk-mobile-add {
     display: flex; align-items: center; gap: 8px;
     position: fixed; left: 10px; right: 10px; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 30;
-    padding: 10px 12px; border: 1px solid var(--frost-hair); border-radius: 11px;
+    padding: 11px 12px; min-height: 44px; border: 1px solid var(--frost-hair); border-radius: 11px;
     background: rgba(255, 255, 255, 0.97); box-shadow: 0 12px 26px -18px rgba(15, 23, 42, 0.5);
     color: var(--frost-ink-2); font-size: 12.4px; cursor: pointer;
   }
@@ -158,6 +165,7 @@ type PickOption = { href: string; label: string; kind: PickTab };
 
 export function WorkspacePage() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const owner = useMemo(() => (user ? displayNameOf(user) : "you"), [user]);
@@ -590,12 +598,12 @@ export function WorkspacePage() {
 
   const infoHistory = useMemo(() => {
     if (!selected) return [];
-    const rows = [{ when: relativeDay(selected.createdAt), what: `Created by ${owner}` }];
+    const rows = [{ when: relativeDay(selected.createdAt, t), what: t("ws.historyCreated", { name: owner }) }];
     if (selected.updatedAt !== selected.createdAt) {
-      rows.push({ when: relativeDay(selected.updatedAt), what: `Edited by ${owner}` });
+      rows.push({ when: relativeDay(selected.updatedAt, t), what: t("ws.historyEdited", { name: owner }) });
     }
     return rows.reverse();
-  }, [selected, owner]);
+  }, [selected, owner, t]);
 
   const infoLinked = useMemo(() => {
     if (!selected) return [];
@@ -613,12 +621,12 @@ export function WorkspacePage() {
   const saveLabel = !selected
     ? ""
     : saveState === "saving"
-      ? "Saving…"
+      ? t("ws.saving")
       : saveState === "error"
-        ? "Not saved — the next keystroke retries"
+        ? t("ws.notSaved")
         : saveState === "saved"
-          ? "✓ Saved just now"
-          : `✓ Saved ${relativeDay(selected.updatedAt)}`;
+          ? t("ws.savedJustNow")
+          : t("ws.saved", { when: relativeDay(selected.updatedAt, t) });
 
   return (
     <div className="fc-page wk-studio">
@@ -626,13 +634,13 @@ export function WorkspacePage() {
       <header className="fc-head">
         <div className="fc-head-main">
           <div>
-            <span className="wk-caps">Workstation</span>
-            <h1 className="fc-title">Studio</h1>
+            <span className="wk-caps">{t("ws.caps")}</span>
+            <h1 className="fc-title">{t("ws.title")}</h1>
           </div>
         </div>
         <div className="wk-head-actions">
           <button type="button" className="wk-btn primary" onClick={() => void createPage()}>
-            <span aria-hidden="true">＋</span> New page
+            <span aria-hidden="true">＋</span> {t("ws.newPage")}
           </button>
         </div>
       </header>
@@ -640,13 +648,13 @@ export function WorkspacePage() {
       {loadError ? (
         <div className="wk-panel" style={{ padding: 16 }}>
           <p style={{ margin: 0, fontSize: 12.6, color: "#b91c1c" }}>
-            The workstation could not load: {loadError}
+            {t("ws.loadError", { error: loadError })}
           </p>
         </div>
       ) : null}
 
       <div className="wk-grid">
-        <aside className="wk-panel wk-panel-tree" aria-label="Pages">
+        <aside className="wk-panel wk-panel-tree" aria-label={t("ws.pages")}>
           <StudioTreePanel
             pages={pages}
             tree={tree}
@@ -666,24 +674,24 @@ export function WorkspacePage() {
           />
         </aside>
 
-        <section className="wk-panel wk-panel-editor" aria-label="Editor">
+        <section className="wk-panel wk-panel-editor" aria-label={t("ws.editor")}>
           <div className="wk-ed-bar">
             <span className={`wk-ed-saved${saveState === "saving" ? " saving" : ""}${saveState === "error" ? " error" : ""}`}>
-              {loading ? "Loading…" : saveLabel}
+              {loading ? t("ws.loading") : saveLabel}
             </span>
             <div className="wk-ed-tools">
               <button
                 type="button"
                 className="wk-ed-tool wk-ed-tool-add"
-                title="Add a block"
-                aria-label="Add a block"
+                title={t("ws.addBlockHint")}
+                aria-label={t("ws.addBlock")}
                 onClick={() => setPaletteOpen(true)}
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                   <path d="M12 5v14M5 12h14" />
                 </svg>
               </button>
-              <button type="button" className="wk-ed-tool" title="Share (not available yet)" aria-label="Share" disabled>
+              <button type="button" className="wk-ed-tool" title={t("ws.shareOff")} aria-label={t("ws.share")} disabled>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                   <path d="M12 16V4m0 0L8 8m4-4 4 4" />
                   <path d="M4 16v3h16v-3" />
@@ -692,8 +700,8 @@ export function WorkspacePage() {
               <button
                 type="button"
                 className="wk-ed-tool"
-                title="Page actions"
-                aria-label="Page actions"
+                title={t("ws.pageActions")}
+                aria-label={t("ws.pageActions")}
                 aria-haspopup="menu"
                 aria-expanded={pageMenuOpen}
                 onClick={() => setPageMenuOpen((v) => !v)}
@@ -714,7 +722,7 @@ export function WorkspacePage() {
                       setTitleEditing(true);
                     }}
                   >
-                    Rename this page
+                    {t("ws.renamePage")}
                   </button>
                   <button
                     type="button"
@@ -724,7 +732,7 @@ export function WorkspacePage() {
                       saveTree(togglePin(tree, selected.id));
                     }}
                   >
-                    {isPinned(tree, selected.id) ? "Unpin from top" : "Pin to top"}
+                    {isPinned(tree, selected.id) ? t("ws.unpin") : t("ws.pin")}
                   </button>
                   <div className="wk-tree-menu-sep" />
                   <button
@@ -736,7 +744,7 @@ export function WorkspacePage() {
                       setDeleteTarget(selected);
                     }}
                   >
-                    Delete page
+                    {t("ws.deletePage")}
                   </button>
                 </div>
               ) : null}
@@ -746,27 +754,25 @@ export function WorkspacePage() {
           <div className="wk-ed-scroll">
             {!selected ? (
               <div className="wk-ed-none">
-                <b>{pages.length ? "Pick a page on the left" : "No pages yet"}</b>
+                <b>{pages.length ? t("ws.pickPage") : t("ws.noPages")}</b>
                 <span>
-                  {pages.length
-                    ? "The tree on the left holds every document in this workstation."
-                    : "Create the first page and start writing."}
+                  {pages.length ? t("ws.pickPageHint") : t("ws.createFirst")}
                 </span>
               </div>
             ) : (
               <article className="wk-ed">
                 <div className="wk-crumb">
-                  <span>{selectedSection.toUpperCase()}</span>
+                  <span>{sectionLabel(selectedSection, t).toUpperCase()}</span>
                   {parentPage ? (
                     <>
                       <span className="sep">›</span>
                       <button type="button" onClick={() => openPage(parentPage.id)}>
-                        {parentPage.title || "Untitled"}
+                        {parentPage.title || t("ws.untitled")}
                       </button>
                     </>
                   ) : null}
                   <span className="sep">›</span>
-                  <span className="cur">{title || "Untitled"}</span>
+                  <span className="cur">{title || t("ws.untitled")}</span>
                 </div>
 
                 {titleEditing ? (
@@ -774,7 +780,7 @@ export function WorkspacePage() {
                     className="wk-h1-input"
                     value={title}
                     autoFocus
-                    aria-label="Page title"
+                    aria-label={t("ws.pageTitle")}
                     onChange={(e) => {
                       setTitle(e.target.value);
                       scheduleSave(blocks, e.target.value);
@@ -794,7 +800,7 @@ export function WorkspacePage() {
                 ) : (
                   <h1
                     className="wk-h1"
-                    title={title || "Untitled"}
+                    title={title || t("ws.untitled")}
                     onClick={() => setTitleEditing(true)}
                     tabIndex={0}
                     onKeyDown={(e) => {
@@ -804,17 +810,17 @@ export function WorkspacePage() {
                       }
                     }}
                   >
-                    {title || "Untitled"}
+                    {title || t("ws.untitled")}
                   </h1>
                 )}
 
-                <p className="wk-sub">{metaLine(selected, pageFiles.length, owner)}</p>
+                <p className="wk-sub">{metaLine(selected, pageFiles.length, owner, t)}</p>
 
                 <div className="wk-blocks">
                   {blocks.length === 0 ? (
                     <div className="wk-ed-empty">
-                      <b>No blocks yet — add the first one</b>
-                      <span>Start with text, or drop in a table, a file or a link.</span>
+                      <b>{t("ws.noBlocks")}</b>
+                      <span>{t("ws.noBlocksHint")}</span>
                     </div>
                   ) : (
                     blocks.map((block, index) => (
@@ -839,8 +845,8 @@ export function WorkspacePage() {
                             type="button"
                             className="wk-gbtn handle"
                             draggable
-                            aria-label="Drag to reorder"
-                            title="Drag to reorder"
+                            aria-label={t("ws.dragReorder")}
+                            title={t("ws.dragReorder")}
                             onDragStart={() => setDragFrom(index)}
                             onDragEnd={() => {
                               setDragFrom(null);
@@ -852,8 +858,8 @@ export function WorkspacePage() {
                           <button
                             type="button"
                             className="wk-gbtn"
-                            aria-label="Insert a block below"
-                            title="Insert a block below"
+                            aria-label={t("ws.insertBelow")}
+                            title={t("ws.insertBelow")}
                             onClick={() => {
                               setEditing(index);
                               setPaletteOpen(true);
@@ -910,8 +916,8 @@ export function WorkspacePage() {
                     className="wk-addrow"
                     onClick={() => setPaletteOpen(true)}
                   >
-                    <span aria-hidden="true">＋</span> Add a block — text, list, table, file or link
-                    <span className="hint">/ to browse</span>
+                    <span aria-hidden="true">＋</span> {t("ws.addBlockHint")}
+                    <span className="hint">{t("ws.browseHint")}</span>
                   </button>
                 </div>
               </article>
@@ -919,7 +925,7 @@ export function WorkspacePage() {
           </div>
         </section>
 
-        <aside className="wk-panel wk-panel-info" aria-label="Page info">
+        <aside className="wk-panel wk-panel-info" aria-label={t("ws.pageInfo")}>
           {selected ? (
             <PageInfo
               page={selected}
@@ -936,8 +942,8 @@ export function WorkspacePage() {
             />
           ) : (
             <div className="wk-ed-none" style={{ padding: "40px 16px" }}>
-              <b>Nothing selected</b>
-              <span>Pick a page to see its details.</span>
+              <b>{t("ws.nothingSelected")}</b>
+              <span>{t("ws.nothingSelectedHint")}</span>
             </div>
           )}
         </aside>
@@ -948,7 +954,7 @@ export function WorkspacePage() {
           <span className="plus" aria-hidden="true">
             ＋
           </span>
-          Add a block
+          {t("ws.addBlock")}
         </button>
       ) : null}
 
@@ -990,9 +996,9 @@ export function WorkspacePage() {
 
       {deleteTarget ? (
         <ConfirmDialog
-          title="Delete page"
-          message={`“${deleteTarget.title || "Untitled"}” and its blocks will be removed. Files stay in the workstation until you remove them.`}
-          confirmLabel="Delete page"
+          title={t("ws.deletePage")}
+          message={t("ws.deleteConfirm", { title: deleteTarget.title || t("ws.untitled") })}
+          confirmLabel={t("ws.deletePage")}
           onConfirm={() => void deletePage(deleteTarget)}
           onCancel={() => setDeleteTarget(null)}
         />
@@ -1012,10 +1018,10 @@ type LinkPickerProps = {
 };
 
 const PICK_TABS: PickTab[] = ["page", "task", "event"];
-const PICK_LABEL: Record<PickTab, string> = { page: "Pages", task: "Cards", event: "Events" };
 
 /** Link-to… — pages are already in memory; cards and events load on first open. */
 function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
+  const { t } = useI18n();
   const [tasks, setTasks] = useState<PickOption[]>([]);
   const [events, setEvents] = useState<PickOption[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -1058,7 +1064,7 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
         setEvents(
           (Array.isArray(ev.events) ? ev.events : []).map((e) => ({
             href: `event:${e.id}`,
-            label: e.title || "Untitled event",
+            label: e.title || t("ws.untitledEvent"),
             kind: "event" as const,
           })),
         );
@@ -1073,7 +1079,7 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
 
   const options: PickOption[] =
     tab === "page"
-      ? pages.map((p) => ({ href: `page:${p.id}`, label: p.title || "Untitled", kind: "page" as const }))
+      ? pages.map((p) => ({ href: `page:${p.id}`, label: p.title || t("ws.untitled"), kind: "page" as const }))
       : tab === "task"
         ? tasks
         : events;
@@ -1081,7 +1087,7 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
   return (
     <>
       <div className="wk-pick-scrim" onMouseDown={onClose} />
-      <div className="wk-pick" role="dialog" aria-modal="true" aria-label="Link to">
+      <div className="wk-pick" role="dialog" aria-modal="true" aria-label={t("ws.linkTo")}>
         <div className="wk-pick-head">
           {PICK_TABS.map((option) => (
             <button
@@ -1091,17 +1097,21 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
               aria-pressed={tab === option}
               onClick={() => onTab(option)}
             >
-              {PICK_LABEL[option]}
+              {t(`ws.pick.${option}`)}
             </button>
           ))}
-          <button type="button" className="wk-pick-x" onClick={onClose} aria-label="Close">
+          <button type="button" className="wk-pick-x" onClick={onClose} aria-label={t("ws.close")}>
             ×
           </button>
         </div>
         <div className="wk-pick-body">
           {options.length === 0 ? (
             <p className="wk-pick-none">
-              {tab === "page" ? "No other pages yet." : tab === "task" ? "No cards yet." : "No events yet."}
+              {tab === "page"
+                ? t("ws.pick.nonePage")
+                : tab === "task"
+                  ? t("ws.pick.noneTask")
+                  : t("ws.pick.noneEvent")}
             </p>
           ) : (
             options.map((option) => (

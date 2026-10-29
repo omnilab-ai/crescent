@@ -141,6 +141,7 @@ const ja: LocaleMessages = {
       comingUp: "この後",
       taskReminder: "タスク",
       noCategory: "未分類",
+      emptyDay: "予定なし",
     },
     editor: {
       newTitle: "新しい予定",

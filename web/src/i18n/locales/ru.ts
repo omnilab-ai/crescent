@@ -141,6 +141,7 @@ const ru: LocaleMessages = {
       comingUp: "Скоро",
       taskReminder: "Задача",
       noCategory: "Без категории",
+      emptyDay: "Ничего не запланировано",
     },
     editor: {
       newTitle: "Новое событие",

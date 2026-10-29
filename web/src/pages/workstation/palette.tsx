@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { filterPalette, type PaletteItem } from "./model";
+import { useI18n } from "../../i18n";
+import { filterPalette, paletteItems, type PaletteItem } from "./model";
 
 /* ==========================================================================
    Block palette — a centred panel on the desktop, a bottom sheet on a phone.
@@ -10,7 +11,7 @@ export const PALETTE_CSS = `
 .wk-pal { position: fixed; left: 50%; top: 24%; transform: translateX(-50%); z-index: 61; width: min(520px, calc(100vw - 32px)); border: 1px solid var(--frost-hair); border-radius: 14px; background: #fff; box-shadow: 0 30px 60px -40px rgba(15, 23, 42, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.6) inset; overflow: hidden; animation: wk-pal-in 120ms ease-out; }
 @keyframes wk-pal-in { from { opacity: 0; transform: translateX(-50%) scale(0.985); } to { opacity: 1; transform: translateX(-50%) scale(1); } }
 .wk-pal-head { display: flex; align-items: center; gap: 8px; padding: 11px 13px; border-bottom: 1px solid var(--frost-hair-soft); color: var(--frost-ink-3); }
-.wk-pal-head input { flex: 1; height: 28px; min-width: 0; border: 1px solid var(--frost-hair); border-radius: 7px; padding: 0 9px; font-size: 12px; color: var(--frost-ink-2); background: #fff; outline: none; }
+.wk-pal-head input { flex: 1; height: 40px; min-width: 0; border: 1px solid var(--frost-hair); border-radius: 7px; padding: 0 9px; font-size: 12px; color: var(--frost-ink-2); background: #fff; outline: none; }
 .wk-pal-head input:focus { border-color: var(--frost-ice-deep); box-shadow: 0 0 0 3px var(--frost-glow); }
 .wk-pal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px; max-height: min(60vh, 420px); overflow: auto; }
 .wk-pal-it { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: center; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; }
@@ -27,6 +28,11 @@ export const PALETTE_CSS = `
   @keyframes wk-pal-sheet { from { transform: translateY(12px); opacity: 0.6; } to { transform: translateY(0); opacity: 1; } }
   .wk-pal-grid { grid-template-columns: 1fr; max-height: 62vh; }
   .wk-pal-it { padding: 11px 9px; }
+}
+/* reduced motion: the sheet keeps its fade and drops the 12px rise */
+@media (prefers-reduced-motion: reduce) {
+  .wk-pal { animation: wk-pal-fade 140ms linear; }
+  @keyframes wk-pal-fade { from { opacity: 0; } to { opacity: 1; } }
 }
 `;
 
@@ -98,10 +104,11 @@ type Props = {
 };
 
 export function BlockPalette({ open, onClose, onPick }: Props) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const items = useMemo(() => filterPalette(query), [query]);
+  const items = useMemo(() => filterPalette(query, paletteItems(t)), [query, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -139,7 +146,7 @@ export function BlockPalette({ open, onClose, onPick }: Props) {
   return (
     <>
       <div className="wk-pal-scrim" onMouseDown={onClose} />
-      <div className="wk-pal" role="dialog" aria-modal="true" aria-label="Add a block" ref={panelRef}>
+      <div className="wk-pal" role="dialog" aria-modal="true" aria-label={t("ws.addBlock")} ref={panelRef}>
         <div className="wk-pal-head">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <circle cx="11" cy="11" r="7" />
@@ -149,8 +156,8 @@ export function BlockPalette({ open, onClose, onPick }: Props) {
             ref={inputRef}
             type="search"
             value={query}
-            placeholder="What do you want to add?"
-            aria-label="What do you want to add?"
+            placeholder={t("ws.palette.placeholder")}
+            aria-label={t("ws.palette.placeholder")}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && items.length > 0) {
@@ -161,7 +168,7 @@ export function BlockPalette({ open, onClose, onPick }: Props) {
           />
         </div>
         {items.length === 0 ? (
-          <p className="wk-pal-none">Nothing matches — try “text” or “table”</p>
+          <p className="wk-pal-none">{t("ws.palette.none")}</p>
         ) : (
           <div className="wk-pal-grid">
             {items.map((item) => (
@@ -177,7 +184,7 @@ export function BlockPalette({ open, onClose, onPick }: Props) {
             ))}
           </div>
         )}
-        <div className="wk-pal-foot">Tip: type / anywhere on the page to open this list</div>
+        <div className="wk-pal-foot">{t("ws.palette.tip")}</div>
       </div>
     </>
   );

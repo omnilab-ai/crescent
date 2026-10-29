@@ -141,6 +141,7 @@ const vi: LocaleMessages = {
       comingUp: "Sắp tới",
       taskReminder: "Công việc",
       noCategory: "Chưa phân loại",
+      emptyDay: "Không có lịch",
     },
     editor: {
       newTitle: "Sự kiện mới",

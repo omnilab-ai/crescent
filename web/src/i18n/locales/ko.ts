@@ -141,6 +141,7 @@ const ko: LocaleMessages = {
       comingUp: "다음 일정",
       taskReminder: "할 일",
       noCategory: "미분류",
+      emptyDay: "예정 없음",
     },
     editor: {
       newTitle: "새 일정",

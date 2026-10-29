@@ -509,6 +509,11 @@ textarea.ce-notes:focus{border-color:rgba(14,165,233,.55);box-shadow:0 0 0 3px r
   .ce-head{padding:14px 15px 12px}
   .ce-foot{padding:12px 15px calc(12px + env(safe-area-inset-bottom));position:sticky;bottom:0}
   .ce-foot .btn,.ce-x{min-height:44px}
+  /* every control in the editor is a finger target on a phone */
+  .ce-x{width:44px}
+  .ce-datebox .dp-trigger{height:44px}
+  .ce-repeat .p{height:44px}
+  .cv-iconbtn{width:44px;height:44px}
   .ce-two{grid-template-columns:1fr;gap:10px}
   .ce-title{font-size:17px}
 }

@@ -141,6 +141,7 @@ const ar: LocaleMessages = {
       comingUp: "قادم",
       taskReminder: "مهمة",
       noCategory: "بلا فئة",
+      emptyDay: "لا شيء مجدول",
     },
     editor: {
       newTitle: "حدث جديد",

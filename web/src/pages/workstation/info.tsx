@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { PageAttachment, PageNode } from "../../types";
+import { useI18n } from "../../i18n";
 import {
-  SECTION_LABEL,
   SECTION_ORDER,
   fileKind,
   formatBytes,
+  sectionLabel,
   type StudioSection,
 } from "./model";
 
@@ -60,12 +61,14 @@ type Props = {
   onOpenLinked: (href: string) => void;
 };
 
-function statusOf(page: PageNode): string {
+type Status = "draft" | "inProgress" | "done";
+
+function statusOf(page: PageNode): Status {
   const blocks = Array.isArray(page.content) ? page.content : [];
-  if (blocks.length === 0) return "Draft";
+  if (blocks.length === 0) return "draft";
   const todos = blocks.filter((b) => b.type === "todo");
-  if (todos.length > 0 && todos.every((b) => b.type === "todo" && b.checked)) return "Done";
-  return "In progress";
+  if (todos.length > 0 && todos.every((b) => b.type === "todo" && b.checked)) return "done";
+  return "inProgress";
 }
 
 export function PageInfo({
@@ -81,6 +84,7 @@ export function PageInfo({
   onPreview,
   onOpenLinked,
 }: Props) {
+  const { t } = useI18n();
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -100,39 +104,39 @@ export function PageInfo({
   return (
     <div className="wk-info-body">
       <section className="wk-info-sec">
-        <span className="wk-info-lbl">This page</span>
+        <span className="wk-info-lbl">{t("ws.thisPage")}</span>
         <div className="wk-info-prop">
-          <span>Collection</span>
+          <span>{t("ws.collection")}</span>
           <select
             value={section}
-            aria-label="Collection"
+            aria-label={t("ws.collection")}
             onChange={(e) => onSection(e.target.value as StudioSection)}
           >
             {SECTION_ORDER.map((s) => (
               <option key={s} value={s}>
-                {SECTION_LABEL[s]}
+                {sectionLabel(s, t)}
               </option>
             ))}
           </select>
         </div>
         <div className="wk-info-prop">
-          <span>Status</span>
-          <span className="wk-info-chip">{statusOf(page)}</span>
+          <span>{t("ws.statusLabel")}</span>
+          <span className="wk-info-chip">{t(`ws.status.${statusOf(page)}`)}</span>
         </div>
         <div className="wk-info-prop">
-          <span>Owner</span>
+          <span>{t("ws.owner")}</span>
           <b title={owner}>{owner}</b>
         </div>
         <div className="wk-info-prop">
-          <span>Tags</span>
+          <span>{t("ws.tags")}</span>
           <span className="wk-info-tags">
             {tags.map((tag) => (
               <span key={tag} className="wk-info-tag">
                 {tag}
                 <button
                   type="button"
-                  aria-label={`Remove tag ${tag}`}
-                  onClick={() => onTags(tags.filter((t) => t !== tag))}
+                  aria-label={t("ws.removeTag", { tag })}
+                  onClick={() => onTags(tags.filter((x) => x !== tag))}
                 >
                   ×
                 </button>
@@ -144,7 +148,7 @@ export function PageInfo({
                 className="wk-info-taginput"
                 value={draft}
                 maxLength={24}
-                aria-label="New tag"
+                aria-label={t("ws.newTag")}
                 onChange={(e) => setDraft(e.target.value)}
                 onBlur={commitTag}
                 onKeyDown={(e) => {
@@ -164,7 +168,7 @@ export function PageInfo({
               />
             ) : (
               <button type="button" className="wk-info-addtag" onClick={() => setAdding(true)}>
-                ＋ tag
+                {t("ws.addTag")}
               </button>
             )}
           </span>
@@ -172,9 +176,9 @@ export function PageInfo({
       </section>
 
       <section className="wk-info-sec">
-        <span className="wk-info-lbl">Files ({files.length})</span>
+        <span className="wk-info-lbl">{t("ws.files", { count: files.length })}</span>
         {files.length === 0 ? (
-          <p className="wk-info-none">No files yet</p>
+          <p className="wk-info-none">{t("ws.noFiles")}</p>
         ) : (
           files.map((att) => (
             <button
@@ -185,7 +189,7 @@ export function PageInfo({
                 e.currentTarget.blur();
                 onPreview(att);
               }}
-              title={`Preview ${att.filename}`}
+              title={t("ws.preview", { name: att.filename })}
             >
               <span className="nm">{att.filename}</span>
               <span className="sz">
@@ -197,9 +201,9 @@ export function PageInfo({
       </section>
 
       <section className="wk-info-sec">
-        <span className="wk-info-lbl">History</span>
+        <span className="wk-info-lbl">{t("ws.history")}</span>
         {history.length === 0 ? (
-          <p className="wk-info-none">No history yet</p>
+          <p className="wk-info-none">{t("ws.noHistory")}</p>
         ) : (
           history.map((row, i) => (
             <div key={`${row.when}-${i}`} className="wk-info-hist">
@@ -211,9 +215,9 @@ export function PageInfo({
       </section>
 
       <section className="wk-info-sec">
-        <span className="wk-info-lbl">Linked cards</span>
+        <span className="wk-info-lbl">{t("ws.linkedCards")}</span>
         {linked.length === 0 ? (
-          <p className="wk-info-none">Nothing linked yet</p>
+          <p className="wk-info-none">{t("ws.nothingLinked")}</p>
         ) : (
           linked.map((row, i) => (
             <button

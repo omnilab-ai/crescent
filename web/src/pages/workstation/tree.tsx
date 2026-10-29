@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageNode } from "../../types";
+import { useI18n } from "../../i18n";
 import {
-  SECTION_LABEL,
   SECTION_ORDER,
   buildResults,
   buildTree,
   isPinned,
+  sectionLabel,
   sectionOf,
   treeCounts,
   type StudioSection,
@@ -123,6 +124,7 @@ export function StudioTree({
   onParent,
   onDelete,
 }: Props) {
+  const { t } = useI18n();
   const [menu, setMenu] = useState<{ pageId: string; top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -146,9 +148,9 @@ export function StudioTree({
   const trimmed = query.trim();
   const groups = trimmed
     ? results
-      ? buildResults(pages, results)
+      ? buildResults(pages, results, t)
       : []
-    : buildTree(pages, tree);
+    : buildTree(pages, tree, t);
   const counts = treeCounts(pages, tree);
 
   const openMenu = (pageId: string, el: HTMLElement) => {
@@ -177,14 +179,14 @@ export function StudioTree({
           <span className="wk-tree-ic">
             {page.icon ? page.icon : <SectionIcon section={section} depth={depth} />}
           </span>
-          <span className="wk-tree-title" title={page.title || "Untitled"}>
-            {page.title || "Untitled"}
+          <span className="wk-tree-title" title={page.title || t("ws.untitled")}>
+            {page.title || t("ws.untitled")}
           </span>
         </button>
         <button
           type="button"
           className="wk-tree-dots"
-          aria-label={`Actions for ${page.title || "Untitled"}`}
+          aria-label={t("ws.actionsFor", { title: page.title || t("ws.untitled") })}
           aria-haspopup="menu"
           onClick={(e) => openMenu(page.id, e.currentTarget)}
         >
@@ -205,24 +207,24 @@ export function StudioTree({
           <input
             type="search"
             value={query}
-            placeholder="Find a page…"
-            aria-label="Find a page"
+            placeholder={t("ws.findPage")}
+            aria-label={t("ws.findPage")}
             onChange={(e) => onQuery(e.target.value)}
           />
         </div>
         <button type="button" className="wk-tree-new" onClick={onNew}>
-          <span aria-hidden="true">＋</span> New page
+          <span aria-hidden="true">＋</span> {t("ws.newPage")}
         </button>
       </div>
 
       <div className="wk-tree-body">
         {pages.length === 0 ? (
           <div className="wk-tree-blank">
-            <b>No pages yet</b>
-            <span>Create the first page to start a document.</span>
+            <b>{t("ws.noPages")}</b>
+            <span>{t("ws.noPagesHint")}</span>
           </div>
         ) : trimmed && groups.length === 0 ? (
-          <p className="wk-tree-note">No pages match “{trimmed}”.</p>
+          <p className="wk-tree-note">{t("ws.noMatch", { q: trimmed })}</p>
         ) : (
           groups.map((group) => (
             <div key={group.key}>
@@ -234,7 +236,9 @@ export function StudioTree({
       </div>
 
       <div className="wk-tree-foot">
-        {counts.pages} {counts.pages === 1 ? "page" : "pages"} · {counts.pinned} pinned
+        {counts.pages === 1
+          ? t("ws.pageCountOne", { pinned: counts.pinned })
+          : t("ws.pageCount", { count: counts.pages, pinned: counts.pinned })}
       </div>
 
       {menu && menuPage
@@ -248,10 +252,10 @@ export function StudioTree({
                   setMenu(null);
                 }}
               >
-                {isPinned(tree, menuPage.id) ? "Unpin from top" : "Pin to top"}
+                {isPinned(tree, menuPage.id) ? t("ws.unpin") : t("ws.pin")}
               </button>
               <div className="wk-tree-menu-sep" />
-              <div className="wk-tree-menu-lbl">Move to</div>
+              <div className="wk-tree-menu-lbl">{t("ws.moveTo")}</div>
               {SECTION_ORDER.filter((s) => s !== sectionOf(tree, menuPage.id)).map((s) => (
                 <button
                   key={s}
@@ -262,11 +266,11 @@ export function StudioTree({
                     setMenu(null);
                   }}
                 >
-                  {SECTION_LABEL[s]}
+                  {sectionLabel(s, t)}
                 </button>
               ))}
               <div className="wk-tree-menu-sep" />
-              <div className="wk-tree-menu-lbl">Nest under</div>
+              <div className="wk-tree-menu-lbl">{t("ws.nestUnder")}</div>
               {tree.parent[menuPage.id] ? (
                 <button
                   type="button"
@@ -276,7 +280,7 @@ export function StudioTree({
                     setMenu(null);
                   }}
                 >
-                  Top level
+                  {t("ws.topLevel")}
                 </button>
               ) : null}
               {pages
@@ -294,7 +298,7 @@ export function StudioTree({
                     }}
                   >
                     {p.id === tree.parent[menuPage.id] ? "✓ " : ""}
-                    {p.title || "Untitled"}
+                    {p.title || t("ws.untitled")}
                   </button>
                 ))}
               <div className="wk-tree-menu-sep" />
@@ -307,7 +311,7 @@ export function StudioTree({
                   onDelete(menuPage.id);
                 }}
               >
-                Delete page
+                {t("ws.deletePage")}
               </button>
             </div>,
             document.body,

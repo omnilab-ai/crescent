@@ -141,6 +141,7 @@ const zhHans: LocaleMessages = {
       comingUp: "接下来",
       taskReminder: "任务",
       noCategory: "未分类",
+      emptyDay: "没有日程",
     },
     editor: {
       newTitle: "新建事件",

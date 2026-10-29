@@ -141,6 +141,7 @@ const hi: LocaleMessages = {
       comingUp: "आगे",
       taskReminder: "कार्य",
       noCategory: "बिना श्रेणी",
+      emptyDay: "कुछ भी निर्धारित नहीं",
     },
     editor: {
       newTitle: "नया ईवेंट",

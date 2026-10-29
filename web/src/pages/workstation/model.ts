@@ -7,11 +7,14 @@ import type { PageAttachment, PageBlock, PageNode } from "../../types";
 
 export type StudioSection = "research" | "datasets" | "archive";
 export const SECTION_ORDER: StudioSection[] = ["research", "datasets", "archive"];
-export const SECTION_LABEL: Record<StudioSection, string> = {
-  research: "Research",
-  datasets: "Datasets",
-  archive: "Archive",
-};
+
+/** The translator `useI18n()` hands out — passed in so this module stays pure. */
+export type Tr = (key: string, params?: Record<string, string | number>) => string;
+
+/** Section names are catalogue strings: the studio reads them through `t`. */
+export function sectionLabel(section: StudioSection, t: Tr): string {
+  return t(`ws.sections.${section}`);
+}
 
 /**
  * Per-user view state for the page tree. The server's page rows are flat, so
@@ -127,7 +130,7 @@ const byPosition = (a: PageNode, b: PageNode) =>
  * parent is pinned or filed elsewhere stands as a root of its own collection, so
  * a row can never appear twice in the tree.
  */
-export function buildTree(pages: PageNode[], tree: StudioTree): TreeGroup[] {
+export function buildTree(pages: PageNode[], tree: StudioTree, t: Tr): TreeGroup[] {
   const ordered = pages.slice().sort(byPosition);
   const byId = new Map(ordered.map((p) => [p.id, p]));
   const groups: TreeGroup[] = [];
@@ -137,7 +140,7 @@ export function buildTree(pages: PageNode[], tree: StudioTree): TreeGroup[] {
     const page = byId.get(id);
     if (page) pinnedRows.push({ page, depth: 0 });
   }
-  if (pinnedRows.length) groups.push({ key: "pinned", label: "Pinned", rows: pinnedRows });
+  if (pinnedRows.length) groups.push({ key: "pinned", label: t("ws.pinned"), rows: pinnedRows });
 
   for (const section of SECTION_ORDER) {
     const inSection = ordered.filter(
@@ -161,20 +164,20 @@ export function buildTree(pages: PageNode[], tree: StudioTree): TreeGroup[] {
         if (tree.parent[child.id] === page.id) rows.push({ page: child, depth: 1 });
       }
     }
-    groups.push({ key: section, label: SECTION_LABEL[section], rows });
+    groups.push({ key: section, label: sectionLabel(section, t), rows });
   }
   return groups;
 }
 
 /** Search results keep the server's ranking and ignore the grouping entirely. */
-export function buildResults(pages: PageNode[], pageIds: string[]): TreeGroup[] {
+export function buildResults(pages: PageNode[], pageIds: string[], t: Tr): TreeGroup[] {
   const byId = new Map(pages.map((p) => [p.id, p]));
   const rows: TreeNode[] = [];
   for (const id of pageIds) {
     const page = byId.get(id);
     if (page) rows.push({ page, depth: 0 });
   }
-  return rows.length ? [{ key: "results", label: "Results", rows }] : [];
+  return rows.length ? [{ key: "results", label: t("ws.results"), rows }] : [];
 }
 
 export function treeCounts(
@@ -200,22 +203,30 @@ export type PaletteType =
 
 export type PaletteItem = { type: PaletteType; name: string; desc: string };
 
-/** The eight rows of the palette, in the design's order and wording. */
-export const PALETTE_ITEMS: PaletteItem[] = [
-  { type: "paragraph", name: "Text", desc: "Just start typing" },
-  { type: "heading", name: "Heading", desc: "Breaks a page into sections" },
-  { type: "todo", name: "To-do", desc: "A checklist with boxes" },
-  { type: "bullet", name: "Bulleted list", desc: "Plain lists of points" },
-  { type: "table", name: "Table", desc: "Rows and columns, editable" },
-  { type: "attachment", name: "File", desc: "Attach a PDF, sheet or image" },
-  { type: "shortcut", name: "Link to…", desc: "A card, event or another page" },
-  { type: "divider", name: "Divider", desc: "A thin line between sections" },
+const PALETTE_ORDER: PaletteType[] = [
+  "paragraph",
+  "heading",
+  "todo",
+  "bullet",
+  "table",
+  "attachment",
+  "shortcut",
+  "divider",
 ];
 
-export function filterPalette(query: string): PaletteItem[] {
+/** The eight rows of the palette, in the design's order, named by the catalogue. */
+export function paletteItems(t: Tr): PaletteItem[] {
+  return PALETTE_ORDER.map((type) => ({
+    type,
+    name: t(`ws.palette.${type}`),
+    desc: t(`ws.palette.${type}Hint`),
+  }));
+}
+
+export function filterPalette(query: string, items: PaletteItem[] = paletteItems(() => "")): PaletteItem[] {
   const q = query.trim().toLowerCase();
-  if (!q) return PALETTE_ITEMS;
-  return PALETTE_ITEMS.filter(
+  if (!q) return items;
+  return items.filter(
     (item) =>
       item.name.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q),
   );
@@ -310,35 +321,44 @@ export function fileKind(att: PageAttachment): string {
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 
+/* Weekday and date fragments follow the interface language, which the i18n
+   module keeps on <html lang>; en-GB is the fallback before it is set. */
+function localeTag(): string {
+  const tag = typeof document !== "undefined" ? document.documentElement.lang : "";
+  return tag || "en-GB";
+}
+
 /**
  * Human distance into the past. Pages are never "in 2 days", so a row whose
  * timestamp lands in the future (clock skew, a server in another zone) reads as
  * "just now" rather than as a countdown.
  */
-export function relativeDay(iso: string): string {
+export function relativeDay(iso: string, t: Tr): string {
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return "";
   const delta = Date.now() - then;
-  if (delta < 90_000) return "just now";
-  if (delta < 60 * MINUTE) return `${Math.max(1, Math.round(delta / MINUTE))} min ago`;
-  if (delta < DAY) return "today";
-  if (delta < 2 * DAY) return "yesterday";
+  if (delta < 90_000) return t("ws.justNow");
+  if (delta < 60 * MINUTE) return t("ws.minutesAgo", { count: Math.max(1, Math.round(delta / MINUTE)) });
+  if (delta < DAY) return t("ws.today");
+  if (delta < 2 * DAY) return t("ws.yesterday");
   if (delta < 7 * DAY) {
-    return new Intl.DateTimeFormat("en-GB", { weekday: "short" }).format(then);
+    return new Intl.DateTimeFormat(localeTag(), { weekday: "short" }).format(then);
   }
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(then);
+  return new Intl.DateTimeFormat(localeTag(), { day: "numeric", month: "short" }).format(then);
 }
 
-export function fileMeta(att: PageAttachment): string {
-  return `${fileKind(att)} · ${formatBytes(att.size)} · added ${relativeDay(att.createdAt)}`;
+export function fileMeta(att: PageAttachment, t: Tr): string {
+  return `${fileKind(att)} · ${formatBytes(att.size)} · ${relativeDay(att.createdAt, t)}`;
 }
 
-export function metaLine(page: PageNode, fileCount: number, owner: string): string {
+export function metaLine(page: PageNode, fileCount: number, owner: string, t: Tr): string {
   const words = wordsOf(page.content);
   const parts = [
-    `Edited ${relativeDay(page.updatedAt)} by ${owner || "you"}`,
-    `${words} ${words === 1 ? "word" : "words"}`,
+    t("ws.metaEdited", { when: relativeDay(page.updatedAt, t), name: owner || t("ws.owner") }),
+    words === 1 ? t("ws.wordsOne") : t("ws.words", { count: words }),
   ];
-  if (fileCount > 0) parts.push(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+  if (fileCount > 0) {
+    parts.push(fileCount === 1 ? t("ws.filesCountOne") : t("ws.filesCount", { count: fileCount }));
+  }
   return parts.join(" · ");
 }

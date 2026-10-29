@@ -141,6 +141,7 @@ const pt: LocaleMessages = {
       comingUp: "A seguir",
       taskReminder: "Tarefa",
       noCategory: "Sem categoria",
+      emptyDay: "Nada agendado",
     },
     editor: {
       newTitle: "Novo evento",
