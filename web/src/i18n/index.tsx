@@ -403,7 +403,20 @@ export interface CalMessages {
     start: string;
     end: string;
     duration: string;
-    category: string;
+    tags: string;
+    tagManage: string;
+    tagNew: string;
+    tagName: string;
+    tagColour: string;
+    tagQuick: string;
+    tagNote: string;
+    tagHint: string;
+    tagSave: string;
+    tagDelete: string;
+    tagDeleteAsk: string;
+    tagNameRequired: string;
+    tagNameTaken: string;
+    tagSaveFailed: string;
     notes: string;
     notesPlaceholder: string;
     moreTitle: string;
@@ -874,7 +887,20 @@ export const EN: Messages = {
       start: "Start",
       end: "End",
       duration: "{{label}} long",
-      category: "Category",
+      tags: "Tags",
+      tagManage: "Manage",
+      tagNew: "＋ New tag",
+      tagName: "Name",
+      tagColour: "Colour",
+      tagQuick: "Quick",
+      tagNote: "Accepts a hex ref (#f59e0b) or an RGB ref (rgb(245, 158, 11)) — either one.",
+      tagHint: "One tag per event. New and edited tags are available to every event.",
+      tagSave: "Save tag",
+      tagDelete: "Delete tag",
+      tagDeleteAsk: "Delete “{{name}}”? Events keep their colour.",
+      tagNameRequired: "Enter a name for this tag.",
+      tagNameTaken: "That name is already used: {{name}}",
+      tagSaveFailed: "That tag could not be saved.",
       notes: "Notes",
       notesPlaceholder: "Context, links, who is coming",
       moreTitle: "Repeat, reminders & timezone",

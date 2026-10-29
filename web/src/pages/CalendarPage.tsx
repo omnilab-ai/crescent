@@ -6,7 +6,8 @@ import {
   useState,
 } from "react";
 import { api } from "../api/client";
-import { EventColorLabels, EventColorPalette, type PaletteEntry } from "../components/EventColorPalette";
+import { type PaletteEntry } from "../components/EventColorPalette";
+import { EventTagsField, type EventTagsLabels } from "../components/EventTags";
 import { useSearchParams } from "react-router-dom";
 import { useI18n } from "../i18n";
 import {
@@ -2107,7 +2108,6 @@ export function CalendarPage() {
     date: t("cal.editor.date"),
     start: t("cal.editor.start"),
     end: t("cal.editor.end"),
-    category: t("cal.editor.category"),
     notes: t("cal.editor.notes"),
     notesPlaceholder: t("cal.editor.notesPlaceholder"),
     moreTitle: t("cal.editor.moreTitle"),
@@ -2127,6 +2127,24 @@ export function CalendarPage() {
     cancel: t("common.cancel"),
     del: t("common.delete"),
     close: t("cal.editor.close"),
+  };
+
+  const tagsLabels: EventTagsLabels = {
+    tags: t("cal.editor.tags"),
+    tagManage: t("cal.editor.tagManage"),
+    tagNew: t("cal.editor.tagNew"),
+    tagName: t("cal.editor.tagName"),
+    tagColour: t("cal.editor.tagColour"),
+    tagQuick: t("cal.editor.tagQuick"),
+    tagNote: t("cal.editor.tagNote"),
+    tagHint: t("cal.editor.tagHint"),
+    tagSave: t("cal.editor.tagSave"),
+    tagDelete: t("cal.editor.tagDelete"),
+    tagDeleteAsk: t("cal.editor.tagDeleteAsk"),
+    tagNameRequired: t("cal.editor.tagNameRequired"),
+    tagNameTaken: t("cal.editor.tagNameTaken"),
+    tagSaveFailed: t("cal.editor.tagSaveFailed"),
+    cancel: t("common.cancel"),
   };
 
   /* the head strip of the editor: date · times · duration */
@@ -2437,7 +2455,18 @@ export function CalendarPage() {
           presentation={view === "week" ? "drawer" : "dialog"}
           mode={draftCtx?.event ? "edit" : "create"}
           draft={draft}
-          palette={palette}
+          tags={
+            <EventTagsField
+              entries={palette}
+              value={draft.color}
+              onChange={(color) => setDraft((prev) => (prev ? { ...prev, color } : prev))}
+              onAdd={addColorEntry}
+              onRename={renameColorEntry}
+              onRecolor={recolorColorEntry}
+              onDelete={deleteColorEntry}
+              labels={tagsLabels}
+            />
+          }
           timezoneHint={`${safeZone(draft.timezone)} · ${zoneOffsetLabel(safeZone(draft.timezone))}`}
           summary={editorSummary}
           dateHint={editorDateHint}
@@ -2447,27 +2476,6 @@ export function CalendarPage() {
           labels={editorLabels}
           saving={saving}
           error={formError}
-          categoryExtra={
-            <div style={{ marginTop: 8 }}>
-              <EventColorPalette
-                value={draft.color}
-                entries={palette}
-                onChange={(hex) => setDraft((prev) => (prev ? { ...prev, color: hex } : prev))}
-              />
-              {/* the owner's labelled colour vocabulary: add / rename /
-                  recolour / delete. It writes prefs.eventColors directly, so
-                  the chips just above and every agent reading
-                  /api/user/event-colors see the change at once. */}
-              <EventColorLabels
-                entries={palette}
-                initialColor={draft.color}
-                onAdd={addColorEntry}
-                onRename={renameColorEntry}
-                onRecolor={recolorColorEntry}
-                onDelete={deleteColorEntry}
-              />
-            </div>
-          }
           onChange={(patchValue) => setDraft((prev) => (prev ? { ...prev, ...patchValue } : prev))}
           onSave={() => void submitDraft()}
           onDelete={draftCtx?.event ? () => void deleteFromDraft() : () => undefined}

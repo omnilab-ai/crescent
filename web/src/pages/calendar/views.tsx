@@ -143,7 +143,6 @@ export interface CalEditorLabels {
   date: string;
   start: string;
   end: string;
-  category: string;
   notes: string;
   notesPlaceholder: string;
   moreTitle: string;
@@ -170,7 +169,8 @@ export interface CalEditorProps {
   presentation: CalEditorPresentation;
   mode: "create" | "edit";
   draft: CalDraft;
-  palette: CalPaletteItem[];
+  /** the whole tags field — header, chips and inline editor — owned by EventTagsField */
+  tags?: ReactNode;
   /** zone chip in the collapsed group, e.g. "Europe/Berlin · UTC+01:00" */
   timezoneHint: string;
   /** head summary: "Wed 28 Oct · 09:00–11:30 · 2h 30m" */
@@ -186,8 +186,6 @@ export interface CalEditorProps {
   labels: CalEditorLabels;
   saving: boolean;
   error: string | null;
-  /** extra controls under the palette (colour management) */
-  categoryExtra?: ReactNode;
   onChange: (patch: Partial<CalDraft>) => void;
   onSave: () => void;
   onDelete: () => void;
@@ -453,6 +451,46 @@ export const CAL_CSS = `
 .ce-pal .c .sw{width:9px;height:9px;border-radius:2.5px;flex:none}
 .ce-pal .c.on{border-color:rgba(14,165,233,.55);background:var(--cv-ice-wash);color:var(--cv-ink);
   box-shadow:0 0 0 1px rgba(14,165,233,.25)}
+/* tags: manage pill, edit affordance, dashed add chip, inline panel */
+.ce-tg-ln{flex:1;height:1px;background:var(--cv-hair)}
+.ce-tg-mini{height:22px;padding:0 9px;border:1px solid var(--cv-hair);border-radius:6px;background:#fff;
+  font-family:var(--cv-mono);font-size:7.5px;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--cv-ink2);cursor:pointer}
+.ce-tg-mini:hover{border-color:rgba(14,165,233,.55);color:var(--cv-ice-deep)}
+.ce-tg-mini.on{background:var(--cv-ice-wash);border-color:rgba(14,165,233,.55);color:var(--cv-ice-deep)}
+.ce-pal .c .x{display:none;margin-left:7px;font-style:normal;font-size:10px;color:var(--cv-ice-deep);line-height:1}
+.ce-pal.editing .c .x{display:inline}
+.ce-pal.editing .c:hover{border-color:rgba(14,165,233,.7)}
+.ce-pal .c.add{border-style:dashed;border-color:rgba(14,165,233,.45);
+  background:var(--cv-ice-wash);color:var(--cv-ice-deep)}
+.ce-tg-editor{margin-top:10px;border:1px solid rgba(14,165,233,.30);border-radius:11px;
+  background:linear-gradient(180deg,#f8fcff,#f2f8fd);padding:10px 11px 9px}
+.ce-tg-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.ce-tg-row .k{font-family:var(--cv-mono);font-size:7.5px;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--cv-ink3);width:50px;flex:none}
+.ce-tg-in{height:30px;border:1px solid var(--cv-hair);border-radius:8px;background:#fff;padding:0 9px;
+  font-family:var(--cv-display);font-size:12.5px;color:var(--cv-ink);outline:none;flex:1 1 auto;min-width:0}
+.ce-tg-in.col{flex:0 1 172px;font-family:var(--cv-mono);font-size:11.5px;letter-spacing:.02em}
+.ce-tg-in:focus{border-color:rgba(14,165,233,.55);box-shadow:0 0 0 3px rgba(14,165,233,.10)}
+.ce-tg-chip{width:26px;height:26px;border-radius:7px;flex:none;
+  box-shadow:inset 0 0 0 1px rgba(15,23,42,.14),0 0 0 2px #fff,0 0 0 3px rgba(15,23,42,.22)}
+.ce-tg-sws{display:flex;gap:6px;flex-wrap:wrap}
+.ce-tg-sw{width:24px;height:24px;border-radius:7px;cursor:pointer;border:0;padding:0;
+  box-shadow:inset 0 0 0 1px rgba(15,23,42,.12)}
+.ce-tg-sw.on{box-shadow:0 0 0 2px #fff,0 0 0 3.5px var(--cv-ink)}
+.ce-tg-note{font-family:var(--cv-mono);font-size:8px;letter-spacing:.03em;color:var(--cv-ink3);
+  margin:0 0 9px 58px}
+.ce-tg-note.bad{color:#b91c1c}
+.ce-tg-err{font-family:var(--cv-mono);font-size:8px;letter-spacing:.03em;color:#b91c1c;
+  margin:0 0 9px 58px}
+.ce-tg-ask{font-family:var(--cv-mono);font-size:8.5px;letter-spacing:.03em;color:#b91c1c;
+  margin:0 0 9px 58px;line-height:1.5}
+.ce-tg-act{display:flex;align-items:center;gap:7px}
+.ce-tg-act .sp{flex:1}
+.ce-tg-act .del{color:#b91c1c;border-color:rgba(239,68,68,.28);background:#fff}
+.ce-tg-act .del:hover{background:#fff5f5}
+.ce-tg-hint{font-family:var(--cv-mono);font-size:7.5px;letter-spacing:.04em;color:var(--cv-ink3);
+  margin-top:7px;line-height:1.5}
 textarea.ce-notes{width:100%;min-height:64px;border:1px solid var(--cv-hair);border-radius:10px;background:#fff;
   padding:9px 10px;font-size:12px;color:var(--cv-ink);resize:none;outline:none;font-family:inherit}
 textarea.ce-notes:focus{border-color:rgba(14,165,233,.55);box-shadow:0 0 0 3px rgba(14,165,233,.10)}
@@ -512,6 +550,16 @@ textarea.ce-notes:focus{border-color:rgba(14,165,233,.55);box-shadow:0 0 0 3px r
   .ce-title{font-size:17px;min-height:44px;padding:6px 0 8px}
   .ce-timebox .in{min-height:44px}
   .ce-zone{min-height:44px}
+  /* tags: the whole tag field is a finger target on a phone */
+  .ce-tg-mini{min-height:44px}
+  .ce-pal .c{min-height:44px}
+  .ce-tg-in{min-height:44px}
+  /* swatches stay in ONE row on a phone (the render's layout): share the
+     available width, stay square, cap at 44px when there is room */
+  .ce-tg-sw{flex:1 1 0;min-width:22px;max-width:44px;height:auto;aspect-ratio:1/1}
+  .ce-tg-chip{width:34px;height:34px}
+  .ce-tg-note,.ce-tg-err,.ce-tg-ask{margin-left:0}
+  .ce-tg-act .btn{min-height:44px}
 }
 `;
 
@@ -944,7 +992,7 @@ export function CalEditor(props: CalEditorProps) {
     presentation,
     mode,
     draft,
-    palette,
+    tags,
     timezoneHint,
     summary,
     dateHint,
@@ -954,7 +1002,6 @@ export function CalEditor(props: CalEditorProps) {
     labels,
     saving,
     error,
-    categoryExtra,
     onChange,
     onSave,
     onDelete,
@@ -1107,29 +1154,8 @@ export function CalEditor(props: CalEditorProps) {
             )}
           </div>
 
-          {/* 4 — category */}
-          <div className="ce-fld">
-            <div className="ce-fl">
-              <span className="lbl">{labels.category}</span>
-            </div>
-            <div className="ce-pal">
-              {palette.map((entry) => {
-                const on = entry.color.toLowerCase() === draft.color.toLowerCase();
-                return (
-                  <button
-                    key={entry.color}
-                    type="button"
-                    className={`c${on ? " on" : ""}`}
-                    onClick={() => onChange({ color: entry.color })}
-                  >
-                    <span className="sw" style={{ background: entry.color }} />
-                    {entry.label}
-                  </button>
-                );
-              })}
-            </div>
-            {categoryExtra}
-          </div>
+          {/* 4 — tags */}
+          {tags}
 
           {/* 5 — notes */}
           <div className="ce-fld">
