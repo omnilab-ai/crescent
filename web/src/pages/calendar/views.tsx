@@ -386,10 +386,7 @@ export const CAL_CSS = `
   .cv-wn{display:none}
   .cv-cell{padding:4px;flex-direction:row;flex-wrap:wrap;gap:3px;align-content:flex-start}
   .cv-cell .cv-d{font-size:9px;width:100%}
-  .cv-chip{width:7px;height:7px;min-height:7px;padding:0;border-radius:2px;background:transparent!important;position:relative}
-  /* the dot is a button: keep the 7px marker but hand the finger a 24px target
-     inside the day cell (the cell below is not clickable, so this overlap is free) */
-  .cv-chip::after{content:"";position:absolute;inset:-4px -3px}
+  .cv-chip{width:7px;height:7px;min-height:7px;padding:0;border-radius:2px;background:transparent!important}
   .cv-chip i{width:7px;height:7px;border-radius:2px}
   .cv-chip span{display:none}
   .cv-more{font-size:7px;padding:0}
