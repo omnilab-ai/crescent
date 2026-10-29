@@ -4061,6 +4061,12 @@ export function KanbanPage() {
         { method: "DELETE" }
       );
       await loadBoards();
+      /* The delete moves this state's cards to Inbox server-side, so the cards
+         in state have to move with them — loadBoards() only refreshes the lane
+         list, which left the moved card rendering under the orphan
+         "Unclassified" lane (its column key no longer exists) until a manual
+         reload. Reload the board rows so the move is visible at once. */
+      await loadBoard(boardId);
       closeStateEditor();
       setStateNotice(
         res.moved > 0
