@@ -217,6 +217,24 @@ const pt: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "Pasta",
+  folderName: "Nome da pasta",
+  create: "Criar",
+  renameFolder: "Renomear pasta",
+  newPageInFolder: "Nova página na pasta",
+  newSubfolder: "Nova subpasta",
+  moveFolderTo: "Mover pasta para…",
+  deleteFolder: "Excluir pasta",
+  deleteFolderConfirm: "“{{name}}” é removido. As páginas e subpastas sobem um nível — nada é excluído.",
+  folderEmpty: "Ainda não há páginas nesta pasta",
+  countPages: "{{count}} páginas",
+  countPagesOne: "1 página",
+  countFolders: "{{count}} pastas",
+  countFoldersOne: "1 pasta",
+  countPinned: "{{count}} fixadas",
+  },
+
 };
 
 export default pt;

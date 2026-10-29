@@ -217,6 +217,24 @@ const ja: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "フォルダ",
+  folderName: "フォルダ名",
+  create: "作成",
+  renameFolder: "フォルダ名を変更",
+  newPageInFolder: "フォルダに新しいページ",
+  newSubfolder: "新しいサブフォルダ",
+  moveFolderTo: "フォルダを移動…",
+  deleteFolder: "フォルダを削除",
+  deleteFolderConfirm: "「{{name}}」を削除します。中のページとサブフォルダは一つ上の階層に移動します。削除されるものはありません。",
+  folderEmpty: "このフォルダにはまだページがありません",
+  countPages: "{{count}} ページ",
+  countPagesOne: "1 ページ",
+  countFolders: "{{count}} フォルダ",
+  countFoldersOne: "1 フォルダ",
+  countPinned: "{{count}} 件を固定",
+  },
+
 };
 
 export default ja;

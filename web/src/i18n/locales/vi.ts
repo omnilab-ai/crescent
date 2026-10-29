@@ -217,6 +217,24 @@ const vi: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "Thư mục",
+  folderName: "Tên thư mục",
+  create: "Tạo",
+  renameFolder: "Đổi tên thư mục",
+  newPageInFolder: "Trang mới trong thư mục",
+  newSubfolder: "Thư mục con mới",
+  moveFolderTo: "Di chuyển thư mục đến…",
+  deleteFolder: "Xóa thư mục",
+  deleteFolderConfirm: "“{{name}}” sẽ bị xóa. Các trang và thư mục con chuyển lên một cấp — không có gì bị xóa.",
+  folderEmpty: "Chưa có trang nào trong thư mục này",
+  countPages: "{{count}} trang",
+  countPagesOne: "1 trang",
+  countFolders: "{{count}} thư mục",
+  countFoldersOne: "1 thư mục",
+  countPinned: "{{count}} đã ghim",
+  },
+
 };
 
 export default vi;

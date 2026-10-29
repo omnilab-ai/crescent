@@ -217,6 +217,24 @@ const ru: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "Папка",
+  folderName: "Имя папки",
+  create: "Создать",
+  renameFolder: "Переименовать папку",
+  newPageInFolder: "Новая страница в папке",
+  newSubfolder: "Новая подпапка",
+  moveFolderTo: "Переместить папку в…",
+  deleteFolder: "Удалить папку",
+  deleteFolderConfirm: "«{{name}}» удалена. Страницы и подпапки поднимутся на уровень выше — ничего не удаляется.",
+  folderEmpty: "В этой папке пока нет страниц",
+  countPages: "{{count}} стр.",
+  countPagesOne: "1 стр.",
+  countFolders: "{{count}} пап.",
+  countFoldersOne: "1 пап.",
+  countPinned: "{{count}} закр.",
+  },
+
 };
 
 export default ru;

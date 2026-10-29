@@ -217,6 +217,24 @@ const ar: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "مجلد",
+  folderName: "اسم المجلد",
+  create: "إنشاء",
+  renameFolder: "إعادة تسمية المجلد",
+  newPageInFolder: "صفحة جديدة في المجلد",
+  newSubfolder: "مجلد فرعي جديد",
+  moveFolderTo: "نقل المجلد إلى…",
+  deleteFolder: "حذف المجلد",
+  deleteFolderConfirm: "سيُزال «{{name}}». ستنتقل صفحاته ومجلداته الفرعية مستوى واحد للأعلى — لن يُحذف شيء.",
+  folderEmpty: "لا توجد صفحات في هذا المجلد بعد",
+  countPages: "{{count}} صفحات",
+  countPagesOne: "صفحة واحدة",
+  countFolders: "{{count}} مجلدات",
+  countFoldersOne: "مجلد واحد",
+  countPinned: "{{count}} مثبتة",
+  },
+
 };
 
 export default ar;

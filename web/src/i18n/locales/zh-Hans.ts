@@ -217,6 +217,24 @@ const zhHans: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "文件夹",
+  folderName: "文件夹名称",
+  create: "创建",
+  renameFolder: "重命名文件夹",
+  newPageInFolder: "在文件夹中新建页面",
+  newSubfolder: "新建子文件夹",
+  moveFolderTo: "移动文件夹到…",
+  deleteFolder: "删除文件夹",
+  deleteFolderConfirm: "“{{name}}”将被移除。其中的页面和子文件夹会上移一级 — 不会删除任何内容。",
+  folderEmpty: "此文件夹中还没有页面",
+  countPages: "{{count}} 个页面",
+  countPagesOne: "1 个页面",
+  countFolders: "{{count}} 个文件夹",
+  countFoldersOne: "1 个文件夹",
+  countPinned: "{{count}} 个置顶",
+  },
+
 };
 
 export default zhHans;

@@ -217,6 +217,24 @@ const fr: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "Dossier",
+  folderName: "Nom du dossier",
+  create: "Créer",
+  renameFolder: "Renommer le dossier",
+  newPageInFolder: "Nouvelle page dans le dossier",
+  newSubfolder: "Nouveau sous-dossier",
+  moveFolderTo: "Déplacer le dossier vers…",
+  deleteFolder: "Supprimer le dossier",
+  deleteFolderConfirm: "« {{name}} » est supprimé. Ses pages et sous-dossiers remontent d'un niveau — rien n'est supprimé.",
+  folderEmpty: "Pas encore de pages dans ce dossier",
+  countPages: "{{count}} pages",
+  countPagesOne: "1 page",
+  countFolders: "{{count}} dossiers",
+  countFoldersOne: "1 dossier",
+  countPinned: "{{count}} épinglées",
+  },
+
 };
 
 export default fr;

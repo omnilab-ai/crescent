@@ -8,6 +8,20 @@ import type { PageAttachment, PageBlock, PageNode } from "../../types";
 export type StudioSection = "research" | "datasets" | "archive";
 export const SECTION_ORDER: StudioSection[] = ["research", "datasets", "archive"];
 
+/* The three seeded collections wear stable ids so a folder the user never
+   touched survives reloads and prefs bags written before folders existed. */
+export const seedFolderId = (section: StudioSection): string => `sec:${section}`;
+
+export function isSeedFolder(id: string): boolean {
+  return SECTION_ORDER.some((s) => seedFolderId(s) === id);
+}
+
+/** "sec:datasets" -> "datasets"; anything else -> null. */
+export function sectionOfSeedFolder(id: string): StudioSection | null {
+  for (const s of SECTION_ORDER) if (seedFolderId(s) === id) return s;
+  return null;
+}
+
 /** The translator `useI18n()` hands out — passed in so this module stays pure. */
 export type Tr = (key: string, params?: Record<string, string | number>) => string;
 
@@ -22,15 +36,21 @@ export function sectionLabel(section: StudioSection, t: Tr): string {
  * shown in the info rail all live in `user_prefs.prefs.wkStudio` — a view, not
  * a document, which is why it never touches the pages table.
  */
+export type StudioFolder = { id: string; name: string; parentId: string | null };
+
 export type StudioTree = {
   pinned: string[];
   section: Record<string, StudioSection>;
   parent: Record<string, string>;
   tags: Record<string, string[]>;
+  /** Array order IS display order; the three seeds sit first. */
+  folders: StudioFolder[];
+  /** Page id -> folder id; absent (or dangling) means the page sits at root. */
+  pageFolder: Record<string, string>;
 };
 
 export function emptyTree(): StudioTree {
-  return { pinned: [], section: {}, parent: {}, tags: {} };
+  return { pinned: [], section: {}, parent: {}, tags: {}, folders: [], pageFolder: {} };
 }
 
 const isSection = (value: unknown): value is StudioSection =>
@@ -66,6 +86,22 @@ export function sanitizeTree(raw: unknown): StudioTree {
       if (!Array.isArray(value)) continue;
       const tags = value.filter((t): t is string => typeof t === "string" && t.trim().length > 0);
       if (tags.length) tree.tags[id] = tags.map((t) => t.trim().slice(0, 24));
+    }
+  }
+  if (Array.isArray(src.folders)) {
+    const seen = new Set<string>();
+    for (const raw of src.folders) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const f = raw as Record<string, unknown>;
+      if (typeof f.id !== "string" || !f.id || seen.has(f.id)) continue;
+      const parentId = typeof f.parentId === "string" && f.parentId && f.parentId !== f.id ? f.parentId : null;
+      seen.add(f.id);
+      tree.folders.push({ id: f.id, name: typeof f.name === "string" ? f.name.trim().slice(0, 48) : "", parentId });
+    }
+  }
+  if (src.pageFolder && typeof src.pageFolder === "object" && !Array.isArray(src.pageFolder)) {
+    for (const [id, value] of Object.entries(src.pageFolder as Record<string, unknown>)) {
+      if (typeof value === "string" && value) tree.pageFolder[id] = value;
     }
   }
   return tree;
@@ -118,53 +154,227 @@ export function setTags(tree: StudioTree, pageId: string, tags: string[]): Studi
   return { ...tree, tags: next };
 }
 
+/* ---------------------------------------------------------------- folders */
+
+/**
+ * A bag written before folders existed gets the three collections as seed
+ * folders, in section order. Once ANY folder exists the tree is considered
+ * folder-native and this is a no-op — a user who deleted every folder keeps
+ * that choice across reloads (the seeds can only die with their pages' views,
+ * never silently resurrect).
+ */
+export function seedFolders(tree: StudioTree): StudioTree {
+  if (tree.folders.length) return tree;
+  return {
+    ...tree,
+    folders: SECTION_ORDER.map((s) => ({ id: seedFolderId(s), name: "", parentId: null })),
+  };
+}
+
+/** Legacy `section` entries file themselves into the matching seed folder. */
+export function backfillPageFolders(tree: StudioTree, pages: PageNode[]): StudioTree {
+  const pageFolder = { ...tree.pageFolder };
+  let touched = false;
+  for (const page of pages) {
+    if (pageFolder[page.id]) continue;
+    pageFolder[page.id] = seedFolderId(sectionOf(tree, page.id));
+    touched = true;
+  }
+  return touched ? { ...tree, pageFolder } : tree;
+}
+
+export function folderById(tree: StudioTree, id: string): StudioFolder | null {
+  return tree.folders.find((f) => f.id === id) ?? null;
+}
+
+/** Dangling mappings (folder deleted, stale bag) resolve to root, never throw. */
+export function folderOf(tree: StudioTree, pageId: string): string | null {
+  const id = tree.pageFolder[pageId];
+  return id && folderById(tree, id) ? id : null;
+}
+
+/** Seeds display their localized section name until the user renames them. */
+export function folderNameOf(folder: StudioFolder, t: Tr): string {
+  const named = folder.name.trim();
+  if (named) return named;
+  const seed = sectionOfSeedFolder(folder.id);
+  return seed ? t(`ws.sections.${seed}`) : t("ws.untitled");
+}
+
+export function setFolder(tree: StudioTree, pageId: string, folderId: string | null): StudioTree {
+  const pageFolder = { ...tree.pageFolder };
+  if (!folderId) delete pageFolder[pageId];
+  else pageFolder[pageId] = folderId;
+  return { ...tree, pageFolder };
+}
+
+export function addFolder(tree: StudioTree, folder: StudioFolder): StudioTree {
+  if (!folder.id || folderById(tree, folder.id)) return tree;
+  return { ...tree, folders: [...tree.folders, { ...folder, name: folder.name.trim().slice(0, 48) }] };
+}
+
+export function renameFolder(tree: StudioTree, id: string, name: string): StudioTree {
+  const clean = name.trim().slice(0, 48);
+  if (!clean) return tree;
+  return { ...tree, folders: tree.folders.map((f) => (f.id === id ? { ...f, name: clean } : f)) };
+}
+
+/** Walks up from a folder to the root; a cycle guard for moveFolder. */
+function folderAncestorChain(tree: StudioTree, id: string): string[] {
+  const chain: string[] = [];
+  let cursor = folderById(tree, id)?.parentId ?? null;
+  const seen = new Set<string>();
+  while (cursor && !seen.has(cursor)) {
+    chain.push(cursor);
+    seen.add(cursor);
+    cursor = folderById(tree, cursor)?.parentId ?? null;
+  }
+  return chain;
+}
+
+/** Refuses a move that would make the folder its own ancestor. */
+export function moveFolder(tree: StudioTree, id: string, parentId: string | null): StudioTree {
+  const folder = folderById(tree, id);
+  if (!folder) return tree;
+  if (!parentId) {
+    if (!folder.parentId) return tree;
+    return { ...tree, folders: tree.folders.map((f) => (f.id === id ? { ...f, parentId: null } : f)) };
+  }
+  if (parentId === id || !folderById(tree, parentId)) return tree;
+  if (folderAncestorChain(tree, id).includes(parentId)) return tree;
+  return { ...tree, folders: tree.folders.map((f) => (f.id === id ? { ...f, parentId } : f)) };
+}
+
+/**
+ * Delete a folder, delete NOTHING else: its pages and its direct subfolders
+ * move up one level — to the deleted folder's parent when it still exists,
+ * to the root otherwise. Pages never die with a folder.
+ */
+export function dissolveFolder(tree: StudioTree, id: string): StudioTree {
+  const folder = folderById(tree, id);
+  if (!folder) return tree;
+  const lift = folder.parentId && folderById(tree, folder.parentId) ? folder.parentId : null;
+
+  const pageFolder = { ...tree.pageFolder };
+  for (const [pageId, fid] of Object.entries(pageFolder)) {
+    if (fid !== id) continue;
+    if (lift) pageFolder[pageId] = lift;
+    else delete pageFolder[pageId];
+  }
+  return {
+    ...tree,
+    folders: tree.folders
+      .filter((f) => f.id !== id)
+      .map((f) => (f.parentId === id ? { ...f, parentId: lift } : f)),
+    pageFolder,
+  };
+}
+
+/** Pages visibly under a folder row: its own plus every recursive subfolder's. */
+export function folderCounts(pages: PageNode[], tree: StudioTree, folderId: string): number {
+  const ids = new Set([folderId]);
+  for (const f of tree.folders) {
+    if (ids.has(f.parentId ?? "")) ids.add(f.id);
+  }
+  // Two passes grow the set to full depth regardless of array order.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of tree.folders) {
+      if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+        ids.add(f.id);
+        grew = true;
+      }
+    }
+  }
+  return pages.filter((p) => {
+    const fid = folderOf(tree, p.id);
+    return fid !== null && ids.has(fid) && !isPinned(tree, p.id);
+  }).length;
+}
+
 export type TreeNode = { page: PageNode; depth: number };
-export type TreeGroup = { key: "pinned" | StudioSection | "results"; label: string; rows: TreeNode[] };
+export type TreeGroup = {
+  key: string;
+  kind: "pinned" | "root" | "folder" | "results";
+  folderId?: string;
+  label: string;
+  rows: TreeNode[];
+  /** Subfolder groups, recursive. */
+  children: TreeGroup[];
+};
 
 const byPosition = (a: PageNode, b: PageNode) =>
   a.position - b.position || a.createdAt.localeCompare(b.createdAt);
 
+/** One level of page-in-page nesting inside a set of sibling pages. */
+function groupRows(
+  members: PageNode[],
+  memberIds: Set<string>,
+  parentIdOf: (page: PageNode) => string | null,
+): TreeNode[] {
+  const rows: TreeNode[] = [];
+  for (const page of members) {
+    const parentId = parentIdOf(page);
+    if (parentId !== null && memberIds.has(parentId)) continue;
+    rows.push({ page, depth: 0 });
+    for (const child of members) {
+      if (parentIdOf(child) === page.id) rows.push({ page: child, depth: 1 });
+    }
+  }
+  return rows;
+}
+
 /**
- * Pinned pages first (in the order they were pinned), then the three
- * collections. Nesting is one level and only inside a collection: a page whose
- * parent is pinned or filed elsewhere stands as a root of its own collection, so
- * a row can never appear twice in the tree.
+ * Pinned first (a plain section, not a folder), then the folders — top level
+ * in creation order, each holding its direct pages with subfolders nested
+ * under it — then any page sitting at root as one plain "Pages" section.
+ * The three fixed sections are gone from the render: `section` survives only
+ * as the info rail's Collection metadata.
  */
 export function buildTree(pages: PageNode[], tree: StudioTree, t: Tr): TreeGroup[] {
   const ordered = pages.slice().sort(byPosition);
-  const byId = new Map(ordered.map((p) => [p.id, p]));
+  const parentIdOf = (page: PageNode): string | null => tree.parent[page.id] ?? null;
   const groups: TreeGroup[] = [];
 
   const pinnedRows: TreeNode[] = [];
   for (const id of tree.pinned) {
-    const page = byId.get(id);
+    const page = ordered.find((p) => p.id === id);
     if (page) pinnedRows.push({ page, depth: 0 });
   }
-  if (pinnedRows.length) groups.push({ key: "pinned", label: t("ws.pinned"), rows: pinnedRows });
+  if (pinnedRows.length) {
+    groups.push({ key: "pinned", kind: "pinned", label: t("ws.pinned"), rows: pinnedRows, children: [] });
+  }
 
-  for (const section of SECTION_ORDER) {
-    const inSection = ordered.filter(
-      (p) => !isPinned(tree, p.id) && sectionOf(tree, p.id) === section,
+  const folderIds = new Set(tree.folders.map((f) => f.id));
+  const childrenOf = (parentId: string | null): StudioFolder[] =>
+    tree.folders.filter((f) => (f.parentId && folderIds.has(f.parentId) ? f.parentId : null) === parentId);
+
+  const buildFolder = (folder: StudioFolder): TreeGroup => {
+    const members = ordered.filter(
+      (p) => !isPinned(tree, p.id) && folderOf(tree, p.id) === folder.id,
     );
-    if (!inSection.length) continue;
-
-    const isChildHere = (page: PageNode): boolean => {
-      const parentId = tree.parent[page.id];
-      if (!parentId) return false;
-      const parent = byId.get(parentId);
-      if (!parent) return false;
-      return !isPinned(tree, parent.id) && sectionOf(tree, parent.id) === section;
+    const memberIds = new Set(members.map((p) => p.id));
+    return {
+      key: folder.id,
+      kind: "folder",
+      folderId: folder.id,
+      label: folderNameOf(folder, t),
+      rows: groupRows(members, memberIds, parentIdOf),
+      children: childrenOf(folder.id).map(buildFolder),
     };
+  };
+  for (const folder of childrenOf(null)) groups.push(buildFolder(folder));
 
-    const rows: TreeNode[] = [];
-    for (const page of inSection) {
-      if (isChildHere(page)) continue;
-      rows.push({ page, depth: 0 });
-      for (const child of inSection) {
-        if (tree.parent[child.id] === page.id) rows.push({ page: child, depth: 1 });
-      }
-    }
-    groups.push({ key: section, label: sectionLabel(section, t), rows });
+  const loose = ordered.filter((p) => !isPinned(tree, p.id) && folderOf(tree, p.id) === null);
+  if (loose.length) {
+    groups.push({
+      key: "root",
+      kind: "root",
+      label: t("ws.pages"),
+      rows: groupRows(loose, new Set(loose.map((p) => p.id)), parentIdOf),
+      children: [],
+    });
   }
   return groups;
 }
@@ -177,17 +387,20 @@ export function buildResults(pages: PageNode[], pageIds: string[], t: Tr): TreeG
     const page = byId.get(id);
     if (page) rows.push({ page, depth: 0 });
   }
-  return rows.length ? [{ key: "results", label: t("ws.results"), rows }] : [];
+  return rows.length
+    ? [{ key: "results", kind: "results", label: t("ws.results"), rows, children: [] }]
+    : [];
 }
 
 export function treeCounts(
   pages: PageNode[],
   tree: StudioTree,
-): { pages: number; pinned: number } {
+): { pages: number; pinned: number; folders: number } {
   const known = new Set(pages.map((p) => p.id));
   return {
     pages: pages.length,
     pinned: tree.pinned.filter((id) => known.has(id)).length,
+    folders: tree.folders.length,
   };
 }
 

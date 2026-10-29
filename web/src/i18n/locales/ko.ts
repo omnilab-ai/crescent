@@ -217,6 +217,24 @@ const ko: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "폴더",
+  folderName: "폴더 이름",
+  create: "만들기",
+  renameFolder: "폴더 이름 바꾸기",
+  newPageInFolder: "폴더에 새 페이지",
+  newSubfolder: "새 하위 폴더",
+  moveFolderTo: "폴더 이동…",
+  deleteFolder: "폴더 삭제",
+  deleteFolderConfirm: "“{{name}}”이(가) 삭제됩니다. 안의 페이지와 하위 폴더는 한 단계 위로 이동합니다. 아무것도 삭제되지 않습니다.",
+  folderEmpty: "아직 이 폴더에 페이지가 없습니다",
+  countPages: "페이지 {{count}}개",
+  countPagesOne: "페이지 1개",
+  countFolders: "폴더 {{count}}개",
+  countFoldersOne: "폴더 1개",
+  countPinned: "고정 {{count}}개",
+  },
+
 };
 
 export default ko;

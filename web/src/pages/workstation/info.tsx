@@ -3,11 +3,10 @@ import type { PageAttachment, PageNode } from "../../types";
 import { LinksSection } from "../../components/LinkChips";
 import { useI18n } from "../../i18n";
 import {
-  SECTION_ORDER,
   fileKind,
+  folderNameOf,
   formatBytes,
-  sectionLabel,
-  type StudioSection,
+  type StudioFolder,
 } from "./model";
 
 /* ==========================================================================
@@ -47,12 +46,13 @@ export const INFO_CSS = `
 
 type Props = {
   page: PageNode;
-  section: StudioSection;
+  folderId: string | null;
+  folders: StudioFolder[];
   tags: string[];
   files: PageAttachment[];
   history: { when: string; what: string }[];
   owner: string;
-  onSection: (section: StudioSection) => void;
+  onFolder: (folderId: string | null) => void;
   onTags: (tags: string[]) => void;
   onPreview: (att: PageAttachment) => void;
   onOpenLinked: (href: string) => void;
@@ -70,12 +70,13 @@ function statusOf(page: PageNode): Status {
 
 export function PageInfo({
   page,
-  section,
+  folderId,
+  folders,
   tags,
   files,
   history,
   owner,
-  onSection,
+  onFolder,
   onTags,
   onPreview,
   onOpenLinked,
@@ -104,13 +105,14 @@ export function PageInfo({
         <div className="wk-info-prop">
           <span>{t("ws.collection")}</span>
           <select
-            value={section}
+            value={folderId ?? ""}
             aria-label={t("ws.collection")}
-            onChange={(e) => onSection(e.target.value as StudioSection)}
+            onChange={(e) => onFolder(e.target.value || null)}
           >
-            {SECTION_ORDER.map((s) => (
-              <option key={s} value={s}>
-                {sectionLabel(s, t)}
+            <option value="">{t("ws.topLevel")}</option>
+            {folders.map((f) => (
+              <option key={f.id} value={f.id}>
+                {folderNameOf(f, t)}
               </option>
             ))}
           </select>

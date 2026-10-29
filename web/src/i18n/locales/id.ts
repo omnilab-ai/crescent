@@ -217,6 +217,24 @@ const id: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "Folder",
+  folderName: "Nama folder",
+  create: "Buat",
+  renameFolder: "Ganti nama folder",
+  newPageInFolder: "Halaman baru di folder",
+  newSubfolder: "Subfolder baru",
+  moveFolderTo: "Pindahkan folder ke…",
+  deleteFolder: "Hapus folder",
+  deleteFolderConfirm: "“{{name}}” dihapus. Halaman dan subfolder naik satu tingkat — tidak ada yang dihapus.",
+  folderEmpty: "Belum ada halaman di folder ini",
+  countPages: "{{count}} halaman",
+  countPagesOne: "1 halaman",
+  countFolders: "{{count}} folder",
+  countFoldersOne: "1 folder",
+  countPinned: "{{count}} disematkan",
+  },
+
 };
 
 export default id;

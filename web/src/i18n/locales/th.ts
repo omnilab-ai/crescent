@@ -217,6 +217,24 @@ const th: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "โฟลเดอร์",
+  folderName: "ชื่อโฟลเดอร์",
+  create: "สร้าง",
+  renameFolder: "เปลี่ยนชื่อโฟลเดอร์",
+  newPageInFolder: "หน้าใหม่ในโฟลเดอร์",
+  newSubfolder: "โฟลเดอร์ย่อยใหม่",
+  moveFolderTo: "ย้ายโฟลเดอร์ไปที่…",
+  deleteFolder: "ลบโฟลเดอร์",
+  deleteFolderConfirm: "“{{name}}” จะถูกลบ หน้าและโฟลเดอร์ย่อยจะเลื่อนขึ้นหนึ่งระดับ — ไม่มีอะไรถูกลบ",
+  folderEmpty: "ยังไม่มีหน้าในโฟลเดอร์นี้",
+  countPages: "{{count}} หน้า",
+  countPagesOne: "1 หน้า",
+  countFolders: "{{count}} โฟลเดอร์",
+  countFoldersOne: "1 โฟลเดอร์",
+  countPinned: "{{count}} ปักหมุด",
+  },
+
 };
 
 export default th;

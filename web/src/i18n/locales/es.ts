@@ -217,6 +217,24 @@ const es: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "Carpeta",
+  folderName: "Nombre de la carpeta",
+  create: "Crear",
+  renameFolder: "Renombrar carpeta",
+  newPageInFolder: "Nueva página en la carpeta",
+  newSubfolder: "Nueva subcarpeta",
+  moveFolderTo: "Mover carpeta a…",
+  deleteFolder: "Eliminar carpeta",
+  deleteFolderConfirm: "«{{name}}» se elimina. Sus páginas y subcarpetas suben un nivel — no se borra nada.",
+  folderEmpty: "Aún no hay páginas en esta carpeta",
+  countPages: "{{count}} páginas",
+  countPagesOne: "1 página",
+  countFolders: "{{count}} carpetas",
+  countFoldersOne: "1 carpeta",
+  countPinned: "{{count}} fijadas",
+  },
+
 };
 
 export default es;

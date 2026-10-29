@@ -477,6 +477,21 @@ export interface WsMessages {
   pageCountOne: string;
   pinned: string;
   results: string;
+  newFolder: string;
+  folderName: string;
+  create: string;
+  renameFolder: string;
+  newPageInFolder: string;
+  newSubfolder: string;
+  moveFolderTo: string;
+  deleteFolder: string;
+  deleteFolderConfirm: string;
+  folderEmpty: string;
+  countPages: string;
+  countPagesOne: string;
+  countFolders: string;
+  countFoldersOne: string;
+  countPinned: string;
   pin: string;
   unpin: string;
   moveTo: string;
@@ -959,6 +974,21 @@ export const EN: Messages = {
     pageCountOne: "1 page · {{pinned}} pinned",
     pinned: "Pinned",
     results: "Results",
+    newFolder: "Folder",
+    folderName: "Folder name",
+    create: "Create",
+    renameFolder: "Rename folder",
+    newPageInFolder: "New page in folder",
+    newSubfolder: "New subfolder",
+    moveFolderTo: "Move folder to…",
+    deleteFolder: "Delete folder",
+    deleteFolderConfirm: "“{{name}}” is removed. Its pages and subfolders move up one level — nothing is deleted.",
+    folderEmpty: "No pages in this folder yet",
+    countPages: "{{count}} pages",
+    countPagesOne: "1 page",
+    countFolders: "{{count}} folders",
+    countFoldersOne: "1 folder",
+    countPinned: "{{count}} pinned",
     pin: "Pin to top",
     unpin: "Unpin from top",
     moveTo: "Move to",

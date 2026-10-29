@@ -12,20 +12,29 @@ import { PageInfo, INFO_CSS } from "./workstation/info";
 import { BlockPalette, PALETTE_CSS } from "./workstation/palette";
 import { StudioTree as StudioTreePanel, TREE_CSS } from "./workstation/tree";
 import {
+  addFolder,
+  backfillPageFolders,
+  dissolveFolder,
   emptyBlock,
   emptyTree,
+  folderById,
+  folderOf,
+  folderNameOf,
   metaLine,
+  moveFolder,
   relativeDay,
+  renameFolder,
   sanitizeTree,
-  sectionLabel,
-  sectionOf,
+  seedFolderId,
+  seedFolders,
+  setFolder,
   setParent,
-  setSection,
   setTags,
   togglePin,
   isPinned,
+  uid,
   type PaletteItem,
-  type StudioSection,
+  type StudioFolder,
   type StudioTree,
 } from "./workstation/model";
 
@@ -51,11 +60,6 @@ ${INFO_CSS}
 ${BLOCK_CSS}
 
 .fc-page.wk-studio { box-sizing: border-box; height: calc(100dvh - 56px); min-height: 0; padding: 20px 22px; gap: 14px; }
-.wk-studio .fc-head { align-items: flex-end; }
-.wk-studio .fc-head-main { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-.wk-caps { display: block; font-family: var(--frost-mono); font-size: 9px; font-weight: 500; letter-spacing: 0.22em; text-transform: uppercase; color: var(--frost-ink-3); margin-bottom: 3px; }
-.wk-studio .fc-title { font-size: 19px; font-weight: 640; letter-spacing: -0.02em; line-height: 1.2; color: var(--frost-ink); }
-.wk-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .wk-btn { height: 30px; padding: 0 11px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--frost-hair); border-radius: 8px; background: #fff; color: var(--frost-ink-2); font-size: 11.8px; font-weight: 500; cursor: pointer; }
 .wk-btn:hover { border-color: var(--frost-ice-deep); color: var(--frost-ink); background: var(--frost-ice-wash); }
 .wk-btn.primary { border-color: transparent; color: #fff; background: linear-gradient(180deg, #0ea5e9, #0284c7); box-shadow: var(--frost-glow); }
@@ -125,7 +129,6 @@ ${BLOCK_CSS}
 /* ---------- phone ---------- */
 @media (max-width: 900px) {
   .fc-page.wk-studio { height: auto; min-height: 100%; padding: 12px 0 0; gap: 10px; }
-  .fc-page.wk-studio .fc-head { padding: 0 14px; }
   .wk-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; }
   .wk-panel-tree, .wk-panel-info { display: none; }
   .wk-panel-editor { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
@@ -189,6 +192,8 @@ export function WorkspacePage() {
   const [preview, setPreview] = useState<PageAttachment | null>(null);
   const [previewOpener, setPreviewOpener] = useState<HTMLElement | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PageNode | null>(null);
+  const [deleteFolderTarget, setDeleteFolderTarget] = useState<StudioFolder | null>(null);
+  const [reveal, setReveal] = useState<{ id: string; at: number } | null>(null);
   const [pageMenuOpen, setPageMenuOpen] = useState(false);
   const pageMenuRef = useRef<HTMLDivElement | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -251,8 +256,18 @@ export function WorkspacePage() {
         if (!alive) return;
         const list = Array.isArray(pagesBody.pages) ? pagesBody.pages : [];
         setPages(list);
-        setTree(sanitizeTree((prefsBody.prefs ?? {}).wkStudio));
+        // folders: [] is unambiguous — it only happens on a bag written before
+        // folders existed (Archive is undeletable, so a folder-native bag can
+        // never empty out). One migration: seed the three collections and map
+        // every legacy section into them. Root-filed pages stay at root: the
+        // backfill never runs again once folders exist.
+        const sanitized = sanitizeTree((prefsBody.prefs ?? {}).wkStudio);
         treeLoaded.current = true;
+        saveTree(
+          sanitized.folders.length === 0
+            ? backfillPageFolders(seedFolders(sanitized), list)
+            : sanitized,
+        );
         const wanted = new URLSearchParams(window.location.search).get("page");
         const first = list.find((p) => p.id === wanted) ?? list[0] ?? null;
         setSelectedId(first ? first.id : null);
@@ -327,13 +342,13 @@ export function WorkspacePage() {
     const timer = window.setTimeout(() => {
       (async () => {
         try {
-          const body = await api<{ results?: Array<{ id?: string }> }>(
+          const body = await api<{ results?: Array<{ id?: string; pageId?: string }> }>(
             `/api/user/pages/search?q=${encodeURIComponent(q)}&limit=20`,
           );
           if (!alive) return;
           setResults(
             (Array.isArray(body.results) ? body.results : [])
-              .map((r) => r.id)
+              .map((r) => r.pageId ?? r.id)
               .filter((id): id is string => typeof id === "string"),
           );
         } catch {
@@ -466,6 +481,30 @@ export function WorkspacePage() {
     }, 500);
   };
 
+  /* ------------------------------------------------------- folder ops */
+
+  const createFolder = (parentId: string | null, name: string) => {
+    const id = uid();
+    saveTree(addFolder(tree, { id, name, parentId }));
+    setReveal({ id: parentId ?? id, at: Date.now() });
+  };
+
+  const renameFolderOp = (folderId: string, name: string) => {
+    const next = renameFolder(tree, folderId, name);
+    if (next !== tree) saveTree(next);
+  };
+
+  const moveFolderOp = (folderId: string, parentId: string | null) => {
+    const next = moveFolder(tree, folderId, parentId);
+    if (next !== tree) saveTree(next);
+  };
+
+  const confirmDeleteFolder = () => {
+    if (!deleteFolderTarget) return;
+    saveTree(dissolveFolder(tree, deleteFolderTarget.id));
+    setDeleteFolderTarget(null);
+  };
+
   /* ------------------------------------------------------------ files */
 
   const uploadFiles = async (pageId: string, blockId: string | null, picked: File[]) => {
@@ -523,7 +562,7 @@ export function WorkspacePage() {
     );
   };
 
-  const createPage = async () => {
+  const createPage = async (folderId?: string | null) => {
     try {
       const body = await api<{ page?: PageNode }>("/api/user/pages", {
         method: "POST",
@@ -532,6 +571,18 @@ export function WorkspacePage() {
       const page = body.page;
       if (!page) return;
       setPages((prev) => [...prev, page]);
+      // File it: an explicit folder wins; otherwise land in the Research seed
+      // (today's default section) when it still exists, else at root.
+      const target =
+        typeof folderId === "string"
+          ? folderId
+          : folderById(tree, seedFolderId("research"))
+            ? seedFolderId("research")
+            : null;
+      if (target && folderById(tree, target)) {
+        saveTree(setFolder(tree, page.id, target));
+        setReveal({ id: target, at: Date.now() });
+      }
       openPage(page.id);
       loadedId.current = null;
       window.setTimeout(() => setTitleEditing(true), 40);
@@ -567,6 +618,16 @@ export function WorkspacePage() {
       saveTree({
         ...tree,
         pinned: tree.pinned.filter((id) => id !== page.id),
+        // Ghosts die with the page: its folder filing, its nest slot as a
+        // child, and any children (they un-nest to their group root).
+        pageFolder: Object.fromEntries(
+          Object.entries(tree.pageFolder).filter(([id]) => id !== page.id),
+        ),
+        parent: Object.fromEntries(
+          Object.entries(tree.parent).filter(
+            ([childId, parentId]) => childId !== page.id && parentId !== page.id,
+          ),
+        ),
       });
     } catch {
       /* leave the row in place */
@@ -606,7 +667,11 @@ export function WorkspacePage() {
   }, [selected, owner, t]);
 
   const parentPage = selected ? pages.find((p) => p.id === tree.parent[selected.id]) ?? null : null;
-  const selectedSection = selected ? sectionOf(tree, selected.id) : "research";
+  const selectedFolderId = selected ? folderOf(tree, selected.id) : null;
+  const selectedFolder = selectedFolderId ? folderById(tree, selectedFolderId) : null;
+  /* The crumb mirrors the tree: a folder name when the page sits in one,
+     otherwise the root group's own label — never the legacy section. */
+  const crumbLabel = selectedFolder ? folderNameOf(selectedFolder, t) : t("ws.pages");
 
   const saveLabel = !selected
     ? ""
@@ -621,19 +686,6 @@ export function WorkspacePage() {
   return (
     <div className="fc-page wk-studio">
       <style>{CSS}</style>
-      <header className="fc-head">
-        <div className="fc-head-main">
-          <div>
-            <span className="wk-caps">{t("ws.caps")}</span>
-            <h1 className="fc-title">{t("ws.title")}</h1>
-          </div>
-        </div>
-        <div className="wk-head-actions">
-          <button type="button" className="wk-btn primary" onClick={() => void createPage()}>
-            <span aria-hidden="true">＋</span> {t("ws.newPage")}
-          </button>
-        </div>
-      </header>
 
       {loadError ? (
         <div className="wk-panel" style={{ padding: 16 }}>
@@ -655,12 +707,21 @@ export function WorkspacePage() {
             onOpen={openPage}
             onNew={() => void createPage()}
             onPin={(id: string) => saveTree(togglePin(tree, id))}
-            onSection={(id, section) => saveTree(setSection(tree, id, section))}
             onParent={(id, parentId) => saveTree(setParent(tree, id, parentId))}
             onDelete={(id) => {
               const page = pages.find((p) => p.id === id);
               if (page) setDeleteTarget(page);
             }}
+            onNewFolder={createFolder}
+            onRenameFolder={renameFolderOp}
+            onMoveFolder={moveFolderOp}
+            onDeleteFolder={(id) => {
+              const folder = folderById(tree, id);
+              if (folder) setDeleteFolderTarget(folder);
+            }}
+            onNewPageInFolder={(folderId) => void createPage(folderId)}
+            onMovePageToFolder={(pageId, folderId) => saveTree(setFolder(tree, pageId, folderId))}
+            reveal={reveal}
           />
         </aside>
 
@@ -752,7 +813,7 @@ export function WorkspacePage() {
             ) : (
               <article className="wk-ed">
                 <div className="wk-crumb">
-                  <span>{sectionLabel(selectedSection, t).toUpperCase()}</span>
+                  <span>{crumbLabel.toUpperCase()}</span>
                   {parentPage ? (
                     <>
                       <span className="sep">›</span>
@@ -919,12 +980,13 @@ export function WorkspacePage() {
           {selected ? (
             <PageInfo
               page={selected}
-              section={selectedSection}
+              folderId={selectedFolderId}
+              folders={tree.folders}
               tags={tree.tags[selected.id] ?? []}
               files={pageFiles}
               history={infoHistory}
               owner={owner}
-              onSection={(section: StudioSection) => saveTree(setSection(tree, selected.id, section))}
+              onFolder={(folderId) => saveTree(setFolder(tree, selected.id, folderId))}
               onTags={(tags) => saveTree(setTags(tree, selected.id, tags))}
               onPreview={(att) => openPreview(att, null)}
               onOpenLinked={navigateHref}
@@ -990,6 +1052,16 @@ export function WorkspacePage() {
           confirmLabel={t("ws.deletePage")}
           onConfirm={() => void deletePage(deleteTarget)}
           onCancel={() => setDeleteTarget(null)}
+        />
+      ) : null}
+
+      {deleteFolderTarget ? (
+        <ConfirmDialog
+          title={t("ws.deleteFolder")}
+          message={t("ws.deleteFolderConfirm", { name: folderNameOf(deleteFolderTarget, t) })}
+          confirmLabel={t("ws.deleteFolder")}
+          onConfirm={confirmDeleteFolder}
+          onCancel={() => setDeleteFolderTarget(null)}
         />
       ) : null}
     </div>

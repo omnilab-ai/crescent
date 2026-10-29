@@ -217,6 +217,24 @@ const hi: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  ws: {
+  newFolder: "फ़ोल्डर",
+  folderName: "फ़ोल्डर का नाम",
+  create: "बनाएं",
+  renameFolder: "फ़ोल्डर का नाम बदलें",
+  newPageInFolder: "फ़ोल्डर में नई पृष्ठ",
+  newSubfolder: "नया उप-फ़ोल्डर",
+  moveFolderTo: "फ़ोल्डर यहाँ ले जाएँ…",
+  deleteFolder: "फ़ोल्डर हटाएं",
+  deleteFolderConfirm: "“{{name}}” हटाया जाएगा। इसके पृष्ठ और उप-फ़ोल्डर एक स्तर ऊपर चले जाएँगे — कुछ भी नहीं हटाया जाता।",
+  folderEmpty: "इस फ़ोल्डर में अभी कोई पृष्ठ नहीं",
+  countPages: "{{count}} पृष्ठ",
+  countPagesOne: "1 पृष्ठ",
+  countFolders: "{{count}} फ़ोल्डर",
+  countFoldersOne: "1 फ़ोल्डर",
+  countPinned: "{{count}} पिन किए गए",
+  },
+
 };
 
 export default hi;
