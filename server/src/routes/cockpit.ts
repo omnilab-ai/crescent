@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { and, asc, desc, ne, gte, lte, lt, or, sql, count, eq, isNull, inArray } from "drizzle-orm";
+import { and, asc, desc, ne, gte, lte, lt, or, sql, count, eq, isNull, inArray, notInArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { activityLog, agents, boards, cards, events, messages, pageAttachments, pages, spaces, userPrefs } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
+import { loadClosedStatusKeys, loadStatusesByBoard } from "../lib/statuses.js";
 import type { AppEnv } from "../lib/types.js";
 
 /**
@@ -96,7 +97,14 @@ cockpitRoutes.get("/cockpit", async (c) => {
   const timeZone = validZone(user.timezone) ?? validZone(c.req.query("tz")) ?? "UTC";
   const day = localDayBounds(now, timeZone);
 
-  const openCards = ne(cards.column, "done");
+  // "Open" is whatever the boards say is open — every terminal state plus the
+  // completion state — not a hardcoded "done" lane. Archived cards are gone
+  // from the board, so they are gone from its aggregates too.
+  const closedKeys = await loadClosedStatusKeys();
+  const openCards = and(isNull(cards.archivedAt), notInArray(cards.column, closedKeys));
+  /* The board's own states, keyed by board id: lane names and accents are
+     user-editable, so the queue must read them rather than guess. */
+  const statusesByBoard = await loadStatusesByBoard();
 
   const [pendingRow] = await db.select({ value: count() }).from(cards).where(openCards);
 
@@ -112,11 +120,12 @@ cockpitRoutes.get("/cockpit", async (c) => {
 
   // Cards finished since local midnight — the queue's ring reads "done vs
   // done + still due", which needs a real completion count rather than a
-  // decorative number.
+  // decorative number. Counted from completed_at (the moment the card entered
+  // a terminal state), not updated_at, which moves for unrelated edits.
   const [doneTodayRow] = await db
     .select({ value: count() })
     .from(cards)
-    .where(and(eq(cards.column, "done"), gte(cards.updatedAt, day.start)));
+    .where(and(isNull(cards.archivedAt), notInArray(cards.column, closedKeys), gte(cards.completedAt, day.start)));
 
   // ---- reminders today: open cards carrying a remind_at inside the day ----
   // The "reminders today" tile merges these with the calendar's reminder-kind
@@ -147,7 +156,7 @@ cockpitRoutes.get("/cockpit", async (c) => {
       n: count(),
     })
     .from(cards)
-    .where(gte(cards.createdAt, weekAgo))
+    .where(and(isNull(cards.archivedAt), gte(cards.createdAt, weekAgo)))
     .groupBy(sql`date_trunc('day', ${cards.createdAt})`)
     .orderBy(sql`date_trunc('day', ${cards.createdAt})`);
 
@@ -388,6 +397,10 @@ cockpitRoutes.get("/cockpit", async (c) => {
     pending_tasks: pendingRow?.value ?? 0,
     board_id: boardRow?.id ?? null,
     kanban_items: kanbanRows,
+    /* The board's states in order (key, label, colour) — the queue's lane pill
+       is data, not a hardcoded lane table. Empty when the account has no
+       board yet. */
+    kanban_statuses: (boardRow?.id ? statusesByBoard.get(boardRow.id) : null) ?? [],
     upcoming_events: eventRows,
     /* The six days before today (plus recurring series reaching into them) as
        raw rows: the client expands them with the flight plan's own recurrence

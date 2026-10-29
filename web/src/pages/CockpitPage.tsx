@@ -1233,6 +1233,7 @@ export function CockpitPage() {
           onChanged={() => {
             void load();
           }}
+          cardStatuses={data?.kanban_statuses ?? []}
         />
       )}
     </div>

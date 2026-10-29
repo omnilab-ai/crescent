@@ -34,34 +34,45 @@ const createBoardSchema = z.object({
   name: z.string().trim().min(1).max(120),
 });
 
-/** The three states every new board starts with. Keys are stable: inbox is the
- *  new-card landing state and done drives recurrence and completion counts. */
+/** The four states every new board starts with. Keys are stable: inbox is the
+ *  new-card landing state and done drives recurrence and completion counts.
+ *  Owner-approved set (2026-10-29) — the three-lane default is retired. */
 const DEFAULT_STATUSES = [
   {
     columnKey: "inbox",
     label: "Inbox",
-    description:
-      "New tasks and tasks requiring user review. Nothing started yet, or the ball is with the user.",
+    description: "New tasks and anything waiting on your review. Nothing started yet.",
     archiveAfterDays: null,
     ring: 0.12,
+    color: "#64748b",
     position: 1,
   },
   {
-    columnKey: "in_progress",
-    label: "In progress",
-    description:
-      "Tasks in flight, or awaiting an update with no actionable items right now.",
+    columnKey: "active",
+    label: "Active",
+    description: "Ready to execute — in flight, or waiting on an update.",
     archiveAfterDays: null,
     ring: 0.62,
+    color: "#0ea5e9",
     position: 2,
+  },
+  {
+    columnKey: "backlog",
+    label: "Backlog",
+    description: "Parked on purpose. Kept visible, not scheduled, nothing promotes it.",
+    archiveAfterDays: null,
+    ring: 0.3,
+    color: "#8b5cf6",
+    position: 3,
   },
   {
     columnKey: "done",
     label: "Done",
-    description: "Task completed with no further actions needed.",
-    archiveAfterDays: 7,
+    description: "Shipped and closed. Removed from the board after the timer below.",
+    archiveAfterDays: 30,
     ring: 1,
-    position: 3,
+    color: "#14b8a6",
+    position: 4,
   },
 ] as const;
 
@@ -69,14 +80,18 @@ const createStatusSchema = z.object({
   label: z.string().trim().min(1).max(80),
   description: z.string().max(2000).nullable().optional(),
   ring: z.number().min(0).max(1).optional(),
-  archiveAfterDays: z.number().int().min(0).max(3650).nullable().optional(),
+  archiveAfterDays: z.number().int().min(1).max(3650).nullable().optional(),
+  /** Hex or RGB ref; normalised to lowercase #rrggbb before it is stored. */
+  color: z.string().trim().min(1).max(40).optional(),
 });
 
 const updateStatusSchema = z.object({
   label: z.string().trim().min(1).max(80).optional(),
   description: z.string().max(2000).nullable().optional(),
   ring: z.number().min(0).max(1).optional(),
-  archiveAfterDays: z.number().int().min(0).max(3650).nullable().optional(),
+  archiveAfterDays: z.number().int().min(1).max(3650).nullable().optional(),
+  /** Hex or RGB ref; normalised to lowercase #rrggbb before it is stored. */
+  color: z.string().trim().min(1).max(40).optional(),
 });
 
 const reorderStatusesSchema = z.object({
@@ -217,11 +232,34 @@ function asCardColumn(key: string): CardColumn {
   return key as CardColumn;
 }
 
+/**
+ * Canonical lowercase `#rrggbb`, or null for anything unparseable. Accepts
+ * `#RGB` / `#RRGGBB` (either case) and `rgb()`/`rgba()` with channels 0-255;
+ * an alpha in `rgba()` is accepted and dropped, because a hex ref cannot carry
+ * one. Deliberately the same grammar as the tag editor's `parseColorRef`
+ * (web/src/components/EventTags.tsx) so every colour field on the product
+ * stores exactly one shape.
+ */
+function parseColorRef(raw: string): string | null {
+  const value = raw.trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/.test(value)) {
+    const [r, g, b] = value.slice(1).split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  if (/^#[0-9a-f]{6}$/.test(value)) return value;
+  const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/.exec(value);
+  if (!rgb) return null;
+  const channels = [rgb[1], rgb[2], rgb[3]].map(Number);
+  if (channels.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return null;
+  return `#${channels.map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`;
+}
+
 function publicStatus(row: BoardStatusRow) {
   return {
     key: row.columnKey,
     label: row.label,
     description: row.description,
+    color: row.color,
     archiveAfterDays: row.archiveAfterDays,
     ring: row.ring,
     position: row.position,
@@ -234,6 +272,7 @@ function defaultStatusRows(boardId: string) {
     columnKey: status.columnKey,
     label: status.label,
     description: status.description,
+    color: status.color,
     archiveAfterDays: status.archiveAfterDays,
     ring: status.ring,
     position: status.position,
@@ -290,6 +329,16 @@ function entryStatusKey(rows: BoardStatusRow[]): string {
 function completionStatusKey(rows: BoardStatusRow[]): string {
   if (rows.some((row) => row.columnKey === "done")) return "done";
   return rows[rows.length - 1]?.columnKey ?? "done";
+}
+
+/**
+ * A state is terminal when its archive timer is on — the Terminal switch in the
+ * state editor maps straight onto archiveAfterDays, and the board's sweep reads
+ * the same column. Deliberately not keyed on "done": the owner can mark any
+ * state terminal, and "done" is just the completion state recurrence uses.
+ */
+function isTerminalStatusKey(rows: BoardStatusRow[], key: string): boolean {
+  return rows.some((row) => row.columnKey === key && row.archiveAfterDays !== null);
 }
 
 function validStatusKeys(rows: BoardStatusRow[]): string {
@@ -574,6 +623,8 @@ function publicCard(
     position: card.position,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
+    /** Last entry into a terminal state; null = never completed. */
+    completedAt: card.completedAt,
     /** Per-user read state (see isUnread): changed since the reader opened it. */
     unread,
     customFields,
@@ -1287,6 +1338,13 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const taken = new Set(statuses.map((row) => row.columnKey));
     const key = uniqueStatusKey(parsed.data.label, taken);
     const position = (statuses[statuses.length - 1]?.position ?? 0) + 1;
+    const color = parsed.data.color !== undefined ? parseColorRef(parsed.data.color) : DEFAULT_STATUSES[0].color;
+    if (!color) {
+      return c.json(
+        { error: "invalid_body", message: "Colour must be a hex ref (#0ea5e9) or an RGB ref (rgb(14, 165, 233))." },
+        400
+      );
+    }
     const [row] = await db
       .insert(boardStatuses)
       .values({
@@ -1294,6 +1352,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         columnKey: key,
         label: parsed.data.label,
         description: parsed.data.description ?? null,
+        color,
         ring: parsed.data.ring ?? 0.2,
         archiveAfterDays: parsed.data.archiveAfterDays ?? null,
         position,
@@ -1317,6 +1376,18 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     if (parsed.data.description !== undefined) patch.description = parsed.data.description;
     if (parsed.data.ring !== undefined) patch.ring = parsed.data.ring;
     if (parsed.data.archiveAfterDays !== undefined) patch.archiveAfterDays = parsed.data.archiveAfterDays;
+    if (parsed.data.color !== undefined) {
+      // An unparseable ref is rejected outright — a broken colour must never
+      // land in the row and paint an unreadable lane.
+      const color = parseColorRef(parsed.data.color);
+      if (!color) {
+        return c.json(
+          { error: "invalid_body", message: "Colour must be a hex ref (#0ea5e9) or an RGB ref (rgb(14, 165, 233))." },
+          400
+        );
+      }
+      patch.color = color;
+    }
     if (Object.keys(patch).length === 1) {
       const [existing] = await db
         .select()
@@ -1830,6 +1901,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       if (body.column !== existing.column) {
         patch.column = asCardColumn(body.column);
         patch.columnEnteredAt = new Date();
+        // Entering a terminal state completes the card, and that moment has to
+        // be recorded separately: `updatedAt` moves for unrelated edits and
+        // would fabricate the board's throughput series. Leaving a terminal
+        // state does not erase it — the completion happened.
+        if (isTerminalStatusKey(statuses, body.column)) patch.completedAt = new Date();
       }
     }
     if (body.priority !== undefined) patch.priority = body.priority;
@@ -1942,6 +2018,9 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     };
     if (column !== existing.column) {
       setValues.columnEnteredAt = new Date();
+      // Drag-and-drop is the same completion signal as a PATCH /column: the
+      // moment of entry is what the board's throughput tile counts.
+      if (isTerminalStatusKey(statuses, column)) setValues.completedAt = new Date();
     }
     const [card] = await db
       .update(cards)

@@ -364,6 +364,13 @@ export const cards = pgTable(
      * 30+ days ago — archive first, purge later, nothing vanishes on the spot.
      */
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /**
+     * When the card last entered a terminal state (one with an archive timer
+     * on). "Completed in the last 7 days" is counted from here — `updated_at`
+     * moves for unrelated edits and would fabricate a throughput series.
+     * NULL = never completed.
+     */
+    completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -787,6 +794,13 @@ export const boardStatuses = pgTable(
      */
     ring: doublePrecision("ring").default(0).notNull(),
     position: doublePrecision("position").default(0).notNull(),
+    /**
+     * Lane accent, normalised lowercase hex (#rrggbb). The editor accepts a
+     * hex or an RGB ref and normalises before it reaches the API, so this
+     * column only ever holds one canonical shape and the client can paint it
+     * straight from the row.
+     */
+    color: text("color").notNull().default("#64748b"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

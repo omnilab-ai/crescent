@@ -16,9 +16,10 @@ import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
 import { useAuth } from "../hooks/useAuth";
 import {
-  CARD_COLUMNS,
+  closedStatusKeys,
   type Agent,
   type Board,
+  type BoardStatus,
   type Card,
   type CardColumn,
   type ViewFilterLogic,
@@ -181,25 +182,15 @@ function PriorityChip({ level, className = "" }: { level: PriorityLevel; classNa
   );
 }
 
-const COLUMN_LABELS: Record<CardColumn, string> = {
-  inbox: "Inbox",
-  backlog: "Backlog",
-  doing: "Doing",
-  review: "Review",
-  done: "Done",
-};
-
-/** mono caption under each lane title — reads as an instrument deck. */
-const COLUMN_CAPS: Record<CardColumn, string> = {
-  inbox: "untriaged · new",
-  backlog: "queued · planned",
-  doing: "active · in flight",
-  review: "awaiting sign-off",
-  done: "this week · shipped",
-};
-
 /** said once when a /kanban?card=<id> link no longer resolves */
 const LINK_CARD_NOTICE = "That card could not be found";
+
+/**
+ * Synthetic lane key for cards whose state no longer exists. It never reaches
+ * the server: it exists only so a race (state deleted while a card sits in it)
+ * shows the card instead of losing it.
+ */
+const ORPHAN_LANE = "__orphan__";
 
 /**
  * The chevron inside a filter / sort rule cell. The select keeps its native
@@ -303,6 +294,41 @@ function dueEndMs(iso: string): number | null {
 function barHeights(values: number[]): number[] {
   const max = Math.max(1, ...values);
   return values.map((v) => (v <= 0 ? 4 : Math.max(9, Math.round((v / max) * 100))));
+}
+
+/** The six preset swatches in the state editor (mockup order). */
+const STATE_SWATCHES = ["#14b8a6", "#8b5cf6", "#f59e0b", "#f43f5e", "#0ea5e9", "#64748b"];
+
+/** Everything the state editor holds between open and Done. */
+type StateDraft = {
+  label: string;
+  description: string;
+  color: string;
+  terminal: boolean;
+  removeAfter: number;
+};
+
+/**
+ * The colour field is free text: a hex ref (#0ea5e9, #0e9) or an RGB ref
+ * (rgb(14, 165, 233)) both parse to the one canonical shape the column holds —
+ * lowercase #rrggbb. Anything else returns null so a broken colour is rejected
+ * before it can reach the row and paint an unreadable lane.
+ */
+function normalizeColorRef(ref: string): string | null {
+  const value = ref.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(value);
+  if (hex) {
+    const digits = hex[1];
+    const full = digits.length === 3 ? digits.split("").map((c) => c + c).join("") : digits;
+    return `#${full}`;
+  }
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(value);
+  if (rgb) {
+    const parts = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    if (parts.some((n) => n > 255)) return null;
+    return `#${parts.map((n) => n.toString(16).padStart(2, "0")).join("")}`;
+  }
+  return null;
 }
 
 /** a view's kind, reading the newer `kind` column first. */
@@ -1055,7 +1081,7 @@ const PAGE_CSS = `
 
 .kb-ticker {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1px;
   border: 1px solid var(--kb-hair);
   border-radius: 8px;
@@ -1080,6 +1106,7 @@ const PAGE_CSS = `
 }
 .kb-tick--due::after { background: linear-gradient(180deg, var(--kb-amber), transparent); }
 .kb-tick--over::after { background: linear-gradient(180deg, var(--kb-rose), transparent); }
+.kb-tick--done::after { background: linear-gradient(180deg, var(--kb-teal), transparent); }
 .kb-tick-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .kb-tick-k {
   font-family: var(--kb-mono);
@@ -1283,15 +1310,11 @@ const PAGE_CSS = `
   border-radius: 2.5px;
   transform: rotate(45deg);
   background: var(--kb-ice);
+  /* the lane's own colour is painted inline from board_statuses.color */
 }
-.kb-col-dot.kb-col-dot--inbox { background: var(--kb-steel); }
-.kb-col-dot.kb-col-dot--backlog { background: var(--kb-ice); }
-.kb-col-dot.kb-col-dot--doing { background: var(--kb-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.16); }
-.kb-col-dot.kb-col-dot--review { background: var(--kb-violet); }
-.kb-col-dot.kb-col-dot--done { background: var(--kb-teal); }
 
 /* the head text is the flex item: it must be allowed to shrink below its
-   min-content width or the nowrap sub-label pushes the header open */
+   min-content width or the nowrap title pushes the header open */
 .kb-col-headtext { min-width: 0; }
 .kb-col-title {
   margin: 0;
@@ -1303,23 +1326,6 @@ const PAGE_CSS = `
   color: var(--kb-ink-2);
   white-space: nowrap;
 }
-/* lane sub-label: single line, ellipsised ('THIS WEEK · SH…') — never wraps,
-   never bleeds past the lane header, never clips mid-glyph */
-.kb-col-cap {
-  display: block;
-  min-width: 0;
-  max-width: 100%;
-  margin-top: 2px;
-  font-family: var(--kb-mono);
-  font-size: 7.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--kb-ink-4);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .kb-col-count {
   margin-left: auto;
   flex: none;
@@ -1389,6 +1395,216 @@ const PAGE_CSS = `
   text-transform: uppercase;
   color: var(--kb-ink-4);
 }
+
+/* ---- state editor: the gear in a column header opens it on that lane ---- */
+.kb-col-gear {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--kb-ink-4);
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+.kb-col-gear svg { width: 11px; height: 11px; }
+.kb-col-gear:hover, .kb-col-gear.is-on { color: var(--kb-ice); }
+.kb-col-gear:focus-visible { outline: 2px solid rgba(14, 165, 233, 0.7); outline-offset: 2px; }
+/* an open editor sits over the neighbouring lane instead of under it */
+.kb-col:has(.kb-state-ed) { z-index: 20; }
+
+.kb-state-ed {
+  position: absolute;
+  top: 46px;
+  left: 8px;
+  right: 8px;
+  max-width: 340px;
+  max-height: calc(100% - 56px);
+  overflow-y: auto;
+  z-index: 45;
+  padding: 12px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 12px;
+  background: var(--kb-panel);
+  box-shadow: 0 18px 40px rgba(15, 32, 52, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.kb-f { display: block; }
+.kb-f-k {
+  display: block;
+  margin-bottom: 3px;
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--kb-ink-3);
+}
+.kb-f-t { font-family: var(--kb-mono); font-size: 10px; color: var(--kb-ink-2); white-space: nowrap; }
+.kb-f-n { display: block; margin-top: 3px; font-size: 10.5px; line-height: 1.4; color: var(--kb-ink-4); }
+.kb-f-err { display: block; margin-top: 3px; font-family: var(--kb-mono); font-size: 9.5px; color: var(--kb-rose); }
+.kb-f-i {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--kb-ink);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.kb-f-i:focus { outline: 2px solid rgba(14, 165, 233, 0.55); outline-offset: 0; }
+.kb-f-i--hex { flex: 1; min-width: 0; font-family: var(--kb-mono); font-size: 10px; }
+.kb-f-i--n { width: 58px; flex: none; text-align: center; font-family: var(--kb-mono); font-size: 10px; }
+.kb-f-i--ta { resize: vertical; min-height: 40px; }
+.kb-f-row { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
+
+.kb-colour { display: flex; align-items: center; gap: 6px; }
+.kb-swatches { display: flex; gap: 4px; flex: none; }
+.kb-swatch {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1px solid rgba(15, 32, 52, 0.16);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.kb-swatch:hover { transform: translateY(-1px); }
+.kb-swatch.is-on { box-shadow: 0 0 0 2px var(--kb-panel), 0 0 0 3px var(--kb-ink); }
+
+.kb-sw-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.kb-sw {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 15px;
+  padding: 0;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 999px;
+  background: var(--kb-panel-2);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.kb-sw > i {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--kb-ink-4);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.kb-sw.is-on { background: var(--kb-ice-bright); border-color: var(--kb-ice-bright); }
+.kb-sw.is-on > i { transform: translateX(13px); background: #fff; }
+
+.kb-state-acts { display: flex; align-items: center; gap: 6px; }
+.kb-acts-spacer { flex: 1; }
+.kb-abtn {
+  appearance: none;
+  padding: 4px 9px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 5px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-2);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.kb-abtn:hover:not(:disabled) { border-color: rgba(14, 165, 233, 0.5); color: var(--kb-ink); }
+.kb-abtn:disabled { opacity: 0.4; cursor: not-allowed; }
+.kb-abtn--danger { color: var(--kb-rose); border-color: rgba(244, 63, 94, 0.4); }
+.kb-abtn--danger:hover:not(:disabled) { border-color: var(--kb-rose); background: rgba(244, 63, 94, 0.06); }
+.kb-state-confirm {
+  padding: 8px 10px;
+  border: 1px dashed rgba(244, 63, 94, 0.45);
+  border-radius: 8px;
+  background: rgba(244, 63, 94, 0.05);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--kb-ink-2);
+}
+.kb-state-confirm code {
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink);
+}
+
+/* the "＋ Add state" column that trails the board */
+.kb-addstate {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  border: 1px dashed var(--kb-hair-strong);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.55);
+}
+.kb-addstate-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px dashed var(--kb-hair-strong);
+  border-radius: 8px;
+  background: var(--kb-panel);
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+.kb-addstate-btn:hover { border-color: rgba(14, 165, 233, 0.5); color: var(--kb-ink); }
+
+/* the count a deletion moved is kept here, not in the panel it removed */
+.kb-state-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(20, 184, 166, 0.35);
+  border-radius: 8px;
+  background: rgba(20, 184, 166, 0.06);
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--kb-ink-2);
+}
+.kb-state-notice-x {
+  appearance: none;
+  margin-left: auto;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--kb-ink-4);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-state-notice-x:hover { color: var(--kb-ink); }
 
 .kb-col-foot { flex: none; padding: 0 10px 10px; }
 .kb-add-card {
@@ -2477,8 +2693,8 @@ const PAGE_CSS = `
   .kb-ribbon { padding: 8px 9px; gap: 8px; }
   .kb-sums { display: none; }
   .kb-search { order: 9; }
-  .kb-ticker { grid-template-columns: 1fr 1fr; }
-  .kb-tick:first-child { grid-column: 1 / -1; }
+  /* four tiles, two per row: equal cells, no tile spanning both columns */
+  .kb-ticker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kb-arcs { display: none; }
   .kb-page .kb-board {
     grid-auto-flow: column;
@@ -3131,6 +3347,56 @@ export function KanbanPage() {
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
 
+  /* ---------- the per-lane state editor (gear in the column header) ---------- */
+  /** key of the lane being edited; null = closed. */
+  const [stateEditor, setStateEditor] = useState<string | null>(null);
+  const [stateDraft, setStateDraft] = useState<StateDraft | null>(null);
+  /** colour-field validation message; the name field validates inline. */
+  const [stateColorError, setStateColorError] = useState<string | null>(null);
+  /** Delete is two-step: the first click only writes the sentence. */
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  /** focus the Name field when the editor was opened by ＋ Add state. */
+  const [stateFocusName, setStateFocusName] = useState(false);
+  /** page-level line, e.g. "3 cards moved to Inbox." — kept out of the panel
+      so the count survives the lane (and its panel) being removed. */
+  const [stateNotice, setStateNotice] = useState<string | null>(null);
+
+  function closeStateEditor() {
+    setStateEditor(null);
+    setStateDraft(null);
+    setStateColorError(null);
+    setDeleteArmed(false);
+    setStateFocusName(false);
+  }
+
+  /** Open the editor on an existing lane, seeded from its row. */
+  function openStateEditor(key: string) {
+    const row = statuses.find((s) => s.key === key);
+    if (!row) return;
+    setStateEditor(key);
+    setStateDraft({
+      label: row.label,
+      description: row.description ?? "",
+      color: row.color,
+      terminal: row.archiveAfterDays !== null,
+      removeAfter: row.archiveAfterDays ?? 7,
+    });
+    setStateColorError(null);
+    setDeleteArmed(false);
+    setStateFocusName(false);
+  }
+
+  /* the editor holds text and number fields, so Esc closes it without saving */
+  useEffect(() => {
+    if (!stateEditor) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeStateEditor();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stateEditor]);
+
   /* view-actions (⋯) menu, search and kind confirm */
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLSpanElement | null>(null);
@@ -3421,6 +3687,30 @@ export function KanbanPage() {
     };
   }, [scrollToCard]);
 
+  /* ---------- the board's own lanes (statuses drive everything) ---------- */
+
+  /** The active board's lanes, in order. Empty until the board has loaded. */
+  const statuses = useMemo<BoardStatus[]>(
+    () => boards.find((b) => b.id === boardId)?.statuses ?? [],
+    [boards, boardId]
+  );
+  /** Lane keys that mean "no longer open work" — terminal states + completion. */
+  const closedKeys = useMemo(() => new Set(closedStatusKeys(statuses)), [statuses]);
+  /** A card whose lane no status owns (its state was deleted under it). */
+  const laneOf = useCallback(
+    (key: CardColumn): BoardStatus | undefined => statuses.find((s) => s.key === key),
+    [statuses]
+  );
+  /**
+   * New cards land in `inbox` when the board has one, otherwise in the first
+   * state — the same rule the server's entryStatusKey() applies. The toolbar's
+   * "+ Add task" must never write a key the board may not have any more.
+   */
+  const entryKey = useMemo(() => {
+    if (statuses.some((s) => s.key === "inbox")) return "inbox";
+    return statuses[0]?.key ?? "inbox";
+  }, [statuses]);
+
   /* ---------- stat strip (meta ticker): open · due 48h · overdue ---------- */
 
   const stats = useMemo(() => {
@@ -3430,7 +3720,7 @@ export function KanbanPage() {
     startOfToday.setHours(0, 0, 0, 0);
     const todayMs = startOfToday.getTime();
 
-    const openCards = visibleCards.filter((c) => c.column !== "done");
+    const openCards = visibleCards.filter((c) => !closedKeys.has(c.column));
     const dueMs = (c: WorkingCard) => (c.dueDate ? dueEndMs(c.dueDate) : null);
 
     const overdueCards = openCards.filter((c) => {
@@ -3484,6 +3774,27 @@ export function KanbanPage() {
         )
       : 0;
 
+    /* done · 7d: completions per day over the last week. completed_at is
+       written when a card first enters a terminal state (and backfilled for
+       cards that were already terminal), so this counts rows that finished —
+       not rows someone merely edited. */
+    const doneBarsRaw = Array.from({ length: 7 }, (_, i) => {
+      const from = todayMs - (6 - i) * day;
+      const to = from + day;
+      return visibleCards.filter((c) => {
+        const raw = c.completedAt;
+        if (!raw) return false;
+        const t = new Date(raw).getTime();
+        return !Number.isNaN(t) && t >= from && t < to;
+      }).length;
+    });
+    const doneWeek = doneBarsRaw.reduce((a, b) => a + b, 0);
+    /* the tile is painted in the completion state's own colour when it has one */
+    const doneStatus =
+      statuses.find((s) => s.key === "done" && s.archiveAfterDays !== null) ??
+      statuses.find((s) => s.archiveAfterDays !== null) ??
+      statuses[statuses.length - 1];
+
     return {
       open: openCards.length,
       openDelta: `wk +${openWeek}`,
@@ -3494,8 +3805,12 @@ export function KanbanPage() {
       overdue: overdueCards.length,
       overDelta: overdueCards.length ? `d -${deepest}` : "clear",
       overBars: barHeights(overBars),
+      done7d: doneWeek,
+      done7dDelta: `wk +${doneWeek}`,
+      doneBars: barHeights(doneBarsRaw),
+      doneColor: doneStatus?.color ?? "#14b8a6",
     };
-  }, [visibleCards]);
+  }, [visibleCards, closedKeys, statuses]);
 
   const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 
@@ -3563,14 +3878,31 @@ export function KanbanPage() {
   const hasActiveSort = (viewConfig.sorts ?? []).some((s) => s.attr);
   const byColumn = useMemo(() => {
     const map = new Map<CardColumn, WorkingCard[]>();
-    for (const col of CARD_COLUMNS) map.set(col, []);
+    for (const s of statuses) map.set(s.key, []);
     for (const card of visibleCards) map.get(card.column)?.push(card);
+    /* A card can outlive its state (a lane was deleted under it, or another
+       tab renamed a key). Dropping it on the floor would lose work silently,
+       so it gets its own lane at the end rather than vanishing. */
+    const orphans = visibleCards.filter((c) => !map.has(c.column));
+    if (orphans.length) map.set(ORPHAN_LANE, orphans);
     if (!hasActiveSort) {
       for (const list of map.values())
         list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
     }
     return map;
-  }, [visibleCards, hasActiveSort]);
+  }, [visibleCards, hasActiveSort, statuses]);
+
+  /** What to render, in board order. An orphan bucket (cards whose state no
+   *  longer exists) rides at the end so nothing is ever silently dropped. */
+  const lanes = useMemo(() => {
+    const list = statuses.map((s) => ({ key: s.key as CardColumn, label: s.label, color: s.color }));
+    if (byColumn.has(ORPHAN_LANE)) list.push({ key: ORPHAN_LANE, label: "Unclassified", color: "#94a3b8" });
+    return list;
+  }, [statuses, byColumn]);
+
+  /** Cards sitting in the state being edited — the delete sentence quotes it
+   *  from the unfiltered board, so it matches the number the endpoint moves. */
+  const stateCardCount = stateEditor ? cards.filter((c) => c.column === stateEditor).length : 0;
 
   async function createBoard(e: FormEvent) {
     e.preventDefault();
@@ -3623,6 +3955,109 @@ export function KanbanPage() {
    */
   function openCreate(column: CardColumn) {
     void createAndPeek(column);
+  }
+
+  /* ---------- state editor writes (all go through /boards/:id/statuses) ---- */
+
+  /** PATCH the row the editor is on. The colour is normalised first, so only
+   *  a canonical #rrggbb ever reaches the column. */
+  async function saveState() {
+    if (!boardId || !stateEditor || !stateDraft) return;
+    const label = stateDraft.label.trim();
+    if (!label) return; // the Name field is already showing its own message
+    const color = normalizeColorRef(stateDraft.color);
+    if (!color) {
+      setStateColorError("Colour must be a hex ref (#0ea5e9) or an RGB ref (rgb(14, 165, 233)).");
+      return;
+    }
+    const archiveAfterDays = stateDraft.terminal
+      ? Math.min(3650, Math.max(1, Math.round(stateDraft.removeAfter) || 1))
+      : null;
+    setStateColorError(null);
+    try {
+      await api(`/api/user/boards/${boardId}/statuses/${encodeURIComponent(stateEditor)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          label,
+          description: stateDraft.description.trim() || null,
+          color,
+          archiveAfterDays,
+        }),
+      });
+      await loadBoards();
+      closeStateEditor();
+    } catch (err) {
+      setStateColorError(err instanceof Error ? err.message : "Failed to save the state.");
+    }
+  }
+
+  /** Move left / Move right: the whole order is sent, as the endpoint wants. */
+  async function moveState(direction: -1 | 1) {
+    if (!boardId || !stateEditor) return;
+    const order = statuses.map((s) => s.key);
+    const index = order.indexOf(stateEditor);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= order.length) return;
+    [order[index], order[target]] = [order[target], order[index]];
+    try {
+      await api(`/api/user/boards/${boardId}/statuses/reorder`, {
+        method: "PATCH",
+        body: JSON.stringify({ order }),
+      });
+      await loadBoards();
+    } catch (err) {
+      setStateColorError(err instanceof Error ? err.message : "Failed to reorder the states.");
+    }
+  }
+
+  /**
+   * Delete with the cards it holds: the endpoint moves them to Inbox first and
+   * answers with how many, which is the number the notice repeats.
+   */
+  async function deleteState() {
+    if (!boardId || !stateEditor) return;
+    const key = stateEditor;
+    try {
+      const res = await api<{ deleted: boolean; moved: number }>(
+        `/api/user/boards/${boardId}/statuses/${encodeURIComponent(key)}?moveTo=inbox`,
+        { method: "DELETE" }
+      );
+      await loadBoards();
+      closeStateEditor();
+      setStateNotice(
+        res.moved > 0
+          ? `${res.moved} card${res.moved === 1 ? "" : "s"} moved to Inbox.`
+          : `State "${key}" deleted.`
+      );
+    } catch (err) {
+      setStateColorError(err instanceof Error ? err.message : "Failed to delete the state.");
+    }
+  }
+
+  /** ＋ Add state: create it (the server slugs a unique key) and open its editor. */
+  async function addState() {
+    if (!boardId) return;
+    try {
+      const res = await api<{ status: BoardStatus }>(`/api/user/boards/${boardId}/statuses`, {
+        method: "POST",
+        body: JSON.stringify({ label: "New state" }),
+      });
+      const row = res.status;
+      setStateEditor(row.key);
+      setStateDraft({
+        label: row.label,
+        description: row.description ?? "",
+        color: row.color,
+        terminal: row.archiveAfterDays !== null,
+        removeAfter: row.archiveAfterDays ?? 7,
+      });
+      setStateColorError(null);
+      setDeleteArmed(false);
+      setStateFocusName(true);
+      await loadBoards();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add the state.");
+    }
   }
 
   /** Drop ?card= without adding a history entry (dock closed, or id gone). */
@@ -3868,7 +4303,7 @@ export function KanbanPage() {
   function blockedTooltip(card: WorkingCard): string {
     const ids = card.blockedBy ?? [];
     if (!ids.length) return "Blocked";
-    const open = new Set(cards.filter((c) => c.column !== "done").map((c) => c.id));
+    const open = new Set(cards.filter((c) => !closedKeys.has(c.column)).map((c) => c.id));
     const count = ids.filter((id) => open.has(id)).length;
     return count > 0 ? `Blocked by ${count} open task${count === 1 ? "" : "s"}` : "Blocked";
   }
@@ -4027,8 +4462,10 @@ export function KanbanPage() {
           </div>
 
           <div className="kb-sums">
+            {/* the stat strip below carries the same three numbers — this row
+                mirrors it, so nothing here names a lane that may not exist */}
             <span className="kb-sum">
-              <b>{byColumn.get("doing")?.length ?? 0}</b> doing
+              <b>{stats.open}</b> open
             </span>
             <span className="kb-sum">
               <b>{stats.due}</b> due 48h
@@ -4261,9 +4698,9 @@ export function KanbanPage() {
                                   )
                                 }
                               >
-                                {CARD_COLUMNS.map((col) => (
-                                  <option key={col} value={col}>
-                                    {COLUMN_LABELS[col]}
+                                {statuses.map((s) => (
+                                  <option key={s.key} value={s.key}>
+                                    {s.label}
                                   </option>
                                 ))}
                               </select>
@@ -4600,7 +5037,7 @@ export function KanbanPage() {
               <button
                 type="button"
                 className="kb-split-main"
-                onClick={() => openCreate("inbox")}
+                onClick={() => openCreate(entryKey)}
               >
                 + Add task
               </button>
@@ -4663,6 +5100,24 @@ export function KanbanPage() {
               ))}
             </div>
           </div>
+          <div className="kb-tick kb-tick--done">
+            <div className="kb-tick-top">
+              <span className="kb-tick-k">Done · 7d</span>
+              <span className="kb-tick-v">{stats.done7d}</span>
+              <span className="kb-tick-d">{stats.done7dDelta}</span>
+            </div>
+            <div className="kb-spark" aria-hidden="true">
+              {stats.doneBars.map((h, i) => (
+                <i
+                  key={i}
+                  style={{
+                    height: `${h}%`,
+                    background: `linear-gradient(180deg, ${stats.doneColor}, ${stats.doneColor}1f)`,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -4670,6 +5125,20 @@ export function KanbanPage() {
         {error && (
           <p className="error-text" role="alert">
             {error}
+          </p>
+        )}
+
+        {stateNotice && (
+          <p className="kb-state-notice" role="status">
+            <span>{stateNotice}</span>
+            <button
+              type="button"
+              className="kb-state-notice-x"
+              onClick={() => setStateNotice(null)}
+              aria-label="Dismiss"
+            >
+              ×
+            </button>
           </p>
         )}
 
@@ -4714,50 +5183,279 @@ export function KanbanPage() {
               <circle cx="360" cy="206" r="2.4" fill="rgba(90,140,190,.36)" />
             </svg>
             <div className="kb-board">
-              {CARD_COLUMNS.map((column) => (
+              {lanes.map((lane) => (
                 <section
-                  key={column}
+                  key={lane.key}
                   className={`kb-col ${
-                    dropColumn === column ? "kb-col--drop" : ""
+                    dropColumn === lane.key ? "kb-col--drop" : ""
                   }`}
                   onDragOver={(e) => {
                     e.preventDefault();
-                    setDropColumn(column);
+                    setDropColumn(lane.key);
                   }}
-                  onDragLeave={() => setDropColumn((c) => (c === column ? null : c))}
+                  onDragLeave={() => setDropColumn((c) => (c === lane.key ? null : c))}
                   onDrop={(e) => {
                     e.preventDefault();
                     setDropColumn(null);
                     const id = e.dataTransfer.getData("text/card-id") || dragCardId;
-                    if (id) void moveCard(id, column);
+                    // The orphan bucket is a rendering device, never a column
+                    // the server knows about — dropping there does nothing.
+                    if (id && lane.key !== ORPHAN_LANE) void moveCard(id, lane.key);
                     setDragCardId(null);
                   }}
                 >
                   <div className="kb-col-head">
                     <span
-                      className={`kb-col-dot kb-col-dot--${column}`}
+                      className="kb-col-dot"
                       aria-hidden="true"
+                      style={{ background: lane.color }}
                     />
                     <div className="kb-col-headtext">
-                      <h2 className="kb-col-title">{COLUMN_LABELS[column]}</h2>
-                      <span className="kb-col-cap">{COLUMN_CAPS[column]}</span>
+                      <h2 className="kb-col-title">{lane.label}</h2>
                     </div>
                     <span className="kb-col-count">
-                      {String(byColumn.get(column)?.length ?? 0).padStart(2, "0")}
+                      {String(byColumn.get(lane.key)?.length ?? 0).padStart(2, "0")}
                     </span>
                     <button
                       type="button"
                       className="kb-col-add"
-                      onClick={() => openCreate(column)}
-                      aria-label={`New card in ${COLUMN_LABELS[column]}`}
-                      title={`New card in ${COLUMN_LABELS[column]}`}
+                      onClick={() => openCreate(lane.key)}
+                      aria-label={`New card in ${lane.label}`}
+                      title={`New card in ${lane.label}`}
                     >
                       +
                     </button>
+                    {lane.key !== ORPHAN_LANE && (
+                      <button
+                        type="button"
+                        className={`kb-col-gear${stateEditor === lane.key ? " is-on" : ""}`}
+                        onClick={() =>
+                          stateEditor === lane.key ? closeStateEditor() : openStateEditor(lane.key)
+                        }
+                        aria-label={`Edit state ${lane.label}`}
+                        aria-expanded={stateEditor === lane.key}
+                        title={`Edit state ${lane.label}`}
+                      >
+                        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+                          <circle cx="8" cy="8" r="2.3" />
+                          <path d="M8 1.7v1.9M8 12.4v1.9M14.3 8h-1.9M3.6 8H1.7M12.45 3.55l-1.35 1.35M4.9 11.1l-1.35 1.35M12.45 12.45l-1.35-1.35M4.9 4.9L3.55 3.55" />
+                        </svg>
+                      </button>
+                    )}
                   </div>
 
+                  {stateEditor === lane.key && stateDraft && (
+                    <div
+                      className="kb-state-ed"
+                      role="group"
+                      aria-label={`Edit state ${lane.label}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="kb-popover-head">
+                        <span className="kb-popover-title">Edit state</span>
+                        <button type="button" className="kb-popover-close" onClick={closeStateEditor}>
+                          esc
+                        </button>
+                      </div>
+
+                      <label className="kb-f">
+                        <span className="kb-f-k">Name</span>
+                        <input
+                          className="kb-f-i"
+                          type="text"
+                          maxLength={80}
+                          value={stateDraft.label}
+                          autoFocus={stateFocusName}
+                          onChange={(e) => setStateDraft({ ...stateDraft, label: e.target.value })}
+                        />
+                        {!stateDraft.label.trim() && (
+                          <span className="kb-f-err" role="alert">
+                            Name cannot be empty.
+                          </span>
+                        )}
+                      </label>
+
+                      <div className="kb-f">
+                        <span className="kb-f-k">Colour</span>
+                        <div className="kb-colour">
+                          <input
+                            className="kb-f-i kb-f-i--hex"
+                            type="text"
+                            spellCheck={false}
+                            aria-label="State colour"
+                            value={stateDraft.color}
+                            onChange={(e) => {
+                              setStateColorError(null);
+                              setStateDraft({ ...stateDraft, color: e.target.value });
+                            }}
+                            onBlur={() => {
+                              const hex = normalizeColorRef(stateDraft.color);
+                              if (hex) {
+                                setStateDraft({ ...stateDraft, color: hex });
+                                setStateColorError(null);
+                              } else {
+                                setStateColorError(
+                                  "Colour must be a hex ref (#0ea5e9) or an RGB ref (rgb(14, 165, 233))."
+                                );
+                              }
+                            }}
+                          />
+                          <div className="kb-swatches" role="group" aria-label="Preset colours">
+                            {STATE_SWATCHES.map((hex) => {
+                              const on = stateDraft.color.trim().toLowerCase() === hex;
+                              return (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  className={`kb-swatch${on ? " is-on" : ""}`}
+                                  style={{ background: hex }}
+                                  aria-label={hex}
+                                  aria-pressed={on}
+                                  onClick={() => {
+                                    setStateColorError(null);
+                                    setStateDraft({ ...stateDraft, color: hex });
+                                  }}
+                                />
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <span className="kb-f-n">
+                          Accepts a hex ref (#0ea5e9) or an RGB ref (rgb(14, 165, 233)).
+                        </span>
+                        {stateColorError && (
+                          <span className="kb-f-err" role="alert">
+                            {stateColorError}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="kb-f">
+                        <span className="kb-f-k">Behaviour</span>
+                        <div className="kb-sw-row">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={stateDraft.terminal}
+                            className={`kb-sw${stateDraft.terminal ? " is-on" : ""}`}
+                            onClick={() =>
+                              setStateDraft({ ...stateDraft, terminal: !stateDraft.terminal })
+                            }
+                          >
+                            <i />
+                          </button>
+                          <span className="kb-f-t">Terminal</span>
+                          {stateDraft.terminal && (
+                            <span className="kb-f-n">cards in this state are finished work</span>
+                          )}
+                        </div>
+                        {stateDraft.terminal && (
+                          <div className="kb-f-row">
+                            <span className="kb-f-t">Remove after</span>
+                            <input
+                              className="kb-f-i kb-f-i--n"
+                              type="number"
+                              min={1}
+                              max={3650}
+                              inputMode="numeric"
+                              value={stateDraft.removeAfter}
+                              onChange={(e) =>
+                                setStateDraft({ ...stateDraft, removeAfter: Number(e.target.value) })
+                              }
+                            />
+                            <span className="kb-f-t">days</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="kb-f">
+                        <span className="kb-f-k">Description</span>
+                        <textarea
+                          className="kb-f-i kb-f-i--ta"
+                          rows={2}
+                          maxLength={2000}
+                          value={stateDraft.description}
+                          onChange={(e) => setStateDraft({ ...stateDraft, description: e.target.value })}
+                        />
+                      </label>
+
+                      {deleteArmed ? (
+                        <>
+                          <div className="kb-state-confirm" role="status">
+                            <code>{lane.key}</code> holds {stateCardCount} card
+                            {stateCardCount === 1 ? "" : "s"}.{" "}
+                            {stateCardCount === 1 ? "It'll" : "They'll"} be moved to Inbox.
+                          </div>
+                          <div className="kb-state-acts">
+                            <button
+                              type="button"
+                              className="kb-abtn"
+                              onClick={() => setDeleteArmed(false)}
+                            >
+                              Cancel
+                            </button>
+                            <span className="kb-acts-spacer" />
+                            <button
+                              type="button"
+                              className="kb-abtn kb-abtn--danger"
+                              onClick={() => void deleteState()}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="kb-state-acts">
+                          <button
+                            type="button"
+                            className="kb-abtn"
+                            disabled={statuses.findIndex((s) => s.key === lane.key) <= 0}
+                            onClick={() => void moveState(-1)}
+                          >
+                            Move left
+                          </button>
+                          <button
+                            type="button"
+                            className="kb-abtn"
+                            disabled={
+                              statuses.findIndex((s) => s.key === lane.key) >= statuses.length - 1
+                            }
+                            onClick={() => void moveState(1)}
+                          >
+                            Move right
+                          </button>
+                          <span className="kb-acts-spacer" />
+                          <button
+                            type="button"
+                            className="kb-abtn kb-abtn--danger"
+                            onClick={() => setDeleteArmed(true)}
+                          >
+                            Delete state
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="kb-popover-foot">
+                        <button type="button" className="btn" onClick={closeStateEditor}>
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={!stateDraft.label.trim()}
+                          onClick={() => void saveState()}
+                        >
+                          Done
+                        </button>
+                      </div>
+                      <span className="kb-f-n">
+                        The task count here is a snapshot: cards move between states as you work.
+                      </span>
+                    </div>
+                  )}
+
                   <div className="kb-col-body">
-                    {(byColumn.get(column) ?? []).map((card) => (
+                    {(byColumn.get(lane.key) ?? []).map((card) => (
                       <article
                         key={card.id}
                         data-card-id={card.id}
@@ -4868,22 +5566,24 @@ export function KanbanPage() {
                           onClick={(e) => e.stopPropagation()}
                         >
                           <span className="kb-move-label">Move</span>
-                          {CARD_COLUMNS.filter((c) => c !== card.column).map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              className="kb-move-btn"
-                              title={`Move to ${COLUMN_LABELS[c]}`}
-                              onClick={() => void moveCard(card.id, c)}
-                            >
-                              {COLUMN_LABELS[c]}
-                            </button>
-                          ))}
+                          {lanes
+                            .filter((l) => l.key !== card.column)
+                            .map((l) => (
+                              <button
+                                key={l.key}
+                                type="button"
+                                className="kb-move-btn"
+                                title={`Move to ${l.label}`}
+                                onClick={() => void moveCard(card.id, l.key)}
+                              >
+                                {l.label}
+                              </button>
+                            ))}
                         </div>
                       </article>
                     ))}
 
-                    {(byColumn.get(column)?.length ?? 0) === 0 && (
+                    {(byColumn.get(lane.key)?.length ?? 0) === 0 && (
                       <div className="kb-col-empty">Nothing here yet</div>
                     )}
                   </div>
@@ -4892,13 +5592,24 @@ export function KanbanPage() {
                     <button
                       type="button"
                       className="kb-add-card"
-                      onClick={() => openCreate(column)}
+                      onClick={() => openCreate(lane.key)}
                     >
                       + Add card
                     </button>
                   </div>
                 </section>
               ))}
+              {statuses.length > 0 && (
+                <div className="kb-addstate">
+                  <button
+                    type="button"
+                    className="kb-addstate-btn"
+                    onClick={() => void addState()}
+                  >
+                    <span aria-hidden="true">＋</span> Add state
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -4947,7 +5658,7 @@ export function KanbanPage() {
                       </span>
                       <span className="kb-mlist-chips">
                         <span className="kb-chip kb-mlist-chip">
-                          {COLUMN_LABELS[card.column]}
+                          {laneOf(card.column)?.label ?? card.column}
                         </span>
                         {(() => {
                           const level = priorityLevelAt(priorityLevels, card.priority);
@@ -5064,9 +5775,9 @@ export function KanbanPage() {
                           className="kb-cell-ss"
                           aria-label="Status"
                           value={card.column}
-                          options={CARD_COLUMNS.map((col) => ({
-                            id: col,
-                            label: COLUMN_LABELS[col],
+                          options={statuses.map((s) => ({
+                            id: s.key,
+                            label: s.label,
                           }))}
                           onChange={(next) => {
                             if (next && next !== card.column) {
@@ -5228,6 +5939,7 @@ export function KanbanPage() {
               prev.map((c) => (c.id === id ? { ...c, unread: false } : c))
             );
           }}
+          cardStatuses={statuses}
         />
       )}
 

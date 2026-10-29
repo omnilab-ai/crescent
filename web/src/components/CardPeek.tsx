@@ -5,12 +5,14 @@ import { useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import type {
   Agent,
+  BoardStatus,
   Card,
   CardColumn,
   CardComment,
   CardLink,
   WorkspacePageRef,
 } from "../types";
+import { closedStatusKeys } from "../types";
 import { SelectSheet } from "./SelectSheet";
 import { useAuth } from "../hooks/useAuth";
 import type { SelectSheetOption } from "./SelectSheet";
@@ -84,28 +86,35 @@ function levelAt(levels: PriorityLevel[], index: number): PriorityLevel | null {
   return levels[at] ?? null;
 }
 
-const COLUMN_LABELS: Record<CardColumn, string> = {
-  inbox: "Inbox",
-  backlog: "Backlog",
-  doing: "Doing",
-  review: "Review",
-  done: "Done",
-};
-const COLUMN_TAG: Record<CardColumn, string> = {
-  inbox: "INBX",
-  backlog: "BKLOG",
-  doing: "DOING",
-  review: "REVIEW",
-  done: "DONE",
-};
-/** Gauge fill per lane — the dial reads as progress through the board. */
-const COLUMN_STAGE: Record<CardColumn, number> = {
-  inbox: 12,
-  backlog: 30,
-  doing: 62,
-  review: 84,
-  done: 100,
-};
+/**
+ * The four states a fresh board is seeded with (server DEFAULT_STATUSES). Only
+ * a fallback for surfaces with no board to read — the peek normally takes
+ * `cardStatuses` from the board it is showing.
+ */
+const FALLBACK_STATUSES: BoardStatus[] = [
+  { key: "inbox", label: "Inbox", description: null, color: "#64748b", archiveAfterDays: null, ring: 0.12, position: 1 },
+  { key: "active", label: "Active", description: null, color: "#0ea5e9", archiveAfterDays: null, ring: 0.62, position: 2 },
+  { key: "backlog", label: "Backlog", description: null, color: "#8b5cf6", archiveAfterDays: null, ring: 0.3, position: 3 },
+  { key: "done", label: "Done", description: null, color: "#14b8a6", archiveAfterDays: 30, ring: 1, position: 4 },
+];
+
+/** The lane a card is in, or a bare fallback when the board hasn't loaded. */
+function statusFor(cardStatuses: BoardStatus[], column: CardColumn): BoardStatus {
+  return (
+    cardStatuses.find((s) => s.key === column) ?? {
+      ...FALLBACK_STATUSES[0],
+      key: column,
+      label: column,
+    }
+  );
+}
+
+/** Compact code for the lane chip, e.g. "In progress" -> "INPROG". Derived
+ *  from the owner's own state name so a renamed lane renames its chip. */
+function statusTag(label: string): string {
+  const tag = label.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  return (tag || "—").slice(0, 6);
+}
 const MONTH_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 const MONTH_TITLE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -158,10 +167,6 @@ const REPEAT_WORD: Record<string, string> = {
   "monthly-weekday": "month",
   yearly: "year",
 };
-const COLUMN_OPTIONS: SelectSheetOption[] = (Object.keys(COLUMN_LABELS) as CardColumn[]).map(
-  (id) => ({ id, label: COLUMN_LABELS[id] })
-);
-
 /** Multi-assignees with the legacy single-value column as the fallback. */
 function effectiveAssignees(card: PeekCard): string[] {
   if (card.assignees && card.assignees.length) return card.assignees;
@@ -459,6 +464,9 @@ export type CardPeekProps = {
   /** Opening a card is reading it: fired once per open so the board can clear
    *  that card's unread glow in place, without waiting for a reload. */
   onRead?: (cardId: string) => void;
+  /** The board's own states — lane names, chips and the gauge all read from
+   *  them rather than a hardcoded five-lane table. */
+  cardStatuses?: BoardStatus[];
 };
 
 const PEEK_CSS = `
@@ -1854,8 +1862,11 @@ const PEEK_CSS = `
 }
 `;
 
-export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPeekProps) {
+export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatuses }: CardPeekProps) {
   const navigate = useNavigate();
+  /** The board's own lanes, in order. Falls back to the default four while a
+   *  surface has no board to read (the preview route). */
+  const laneStatuses = useMemo(() => cardStatuses ?? FALLBACK_STATUSES, [cardStatuses]);
   /* What the "user" assignee id reads as: the signed-in person's own name, or
      "Me" until the profile has one. Display only — the id stays "user". */
   const { user } = useAuth();
@@ -2850,7 +2861,9 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPee
     return {
       id,
       label: target?.title ?? id.slice(0, 8),
-      done: target ? target.column === "done" : false,
+      /* a blocker counts as cleared once its card sits in a closed state —
+         terminal states plus the board's completion state, per the rows */
+      done: target ? closedStatusKeys(laneStatuses).includes(target.column) : false,
       /* an id with no card behind it is a stale relation, not a blocker */
       exists: Boolean(target),
     };
@@ -2938,7 +2951,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPee
   const priorityLevel = card ? levelAt(priorityLevels, card.priority) : null;
   const priorityWeight = priorityLevel?.value ?? 0;
   const load = String(Math.round(priorityWeight * 100) / 100);
-  const gaugePct = card ? COLUMN_STAGE[card.column] : 0;
+  const gaugePct = card ? Math.round(statusFor(laneStatuses, card.column).ring * 100) : 0;
   const gaugeStyle = { ["--pk-pct" as string]: `${gaugePct}%` } as CSSProperties;
 
   return createPortal(
@@ -3317,7 +3330,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPee
                     Updated <b>{stamp(card.updatedAt)}</b>
                   </span>
                   <span>
-                    Lane <b>{COLUMN_LABELS[card.column]}</b>
+                    Lane <b>{statusFor(laneStatuses, card.column).label}</b>
                   </span>
                 </div>
 
@@ -3351,14 +3364,14 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPee
                   <div className="pk-k">Status</div>
                   <div className="pk-dialring">
                     <div className="pk-gauge" style={gaugeStyle} aria-hidden="true">
-                      <b>{COLUMN_TAG[card.column]}</b>
+                      <b>{statusTag(statusFor(laneStatuses, card.column).label)}</b>
                     </div>
                     <div className="pk-dvwrap">
                       <SelectSheet
                         mode="single"
                         value={card.column}
                         onChange={(next) => void patchCard({ column: next })}
-                        options={COLUMN_OPTIONS}
+                        options={laneStatuses.map((s) => ({ id: s.key, label: s.label }))}
                         aria-label="Status"
                       />
                     </div>
@@ -3982,7 +3995,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead }: CardPee
                     >
                       <span className="pk-trow-t">{c.title}</span>
                       <span className="pk-trow-meta">
-                        {c.column === "done" ? "done" : COLUMN_LABELS[c.column]}
+                        {statusFor(laneStatuses, c.column).label}
                       </span>
                       {on && (
                         <svg className="pk-tcheck" viewBox="0 0 24 24" aria-hidden="true">

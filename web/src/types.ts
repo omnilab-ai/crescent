@@ -14,8 +14,50 @@ export const SECTION_LABEL: Record<Section, string> = {
   comms: "Comms",
 };
 
-export const CARD_COLUMNS = ["inbox", "backlog", "doing", "review", "done"] as const;
-export type CardColumn = (typeof CARD_COLUMNS)[number];
+/**
+ * A lane key is no longer a fixed list: every board owns its own states and the
+ * client reads them from `BoardStatus`. The name is kept because the server's
+ * cards.column column is still typed by the legacy union and everything here
+ * keys off it — it is just free text at the edges now.
+ */
+export type CardColumn = string;
+
+/**
+ * One lane of a board, exactly as the API returns it. The state editor owns
+ * every field here: name, colour, description, order and the archive timer
+ * that makes a state terminal.
+ */
+export type BoardStatus = {
+  /** Stable key referenced by cards.column, e.g. "inbox". */
+  key: string;
+  label: string;
+  description: string | null;
+  /** Lowercase #rrggbb — the editor normalises before it ever saves. */
+  color: string;
+  /** Days before a card in this state is archived; null = never. */
+  archiveAfterDays: number | null;
+  /** Mission-brief gauge fill for a card in this state, 0..1. */
+  ring: number;
+  position: number;
+};
+
+/** A state with an archive timer: cards leave the board from here. */
+export function isTerminalStatus(status: BoardStatus): boolean {
+  return status.archiveAfterDays !== null;
+}
+
+/**
+ * The states a card is no longer open work in: every terminal state plus the
+ * board's completion state (a `done` state if there is one, else the last by
+ * position — the same rule the server's completionStatusKey() applies).
+ */
+export function closedStatusKeys(statuses: BoardStatus[]): string[] {
+  const keys = statuses.map((s) => s.key);
+  const completion = keys.includes("done") ? "done" : keys[keys.length - 1];
+  const closed = statuses.filter(isTerminalStatus).map((s) => s.key);
+  if (completion) closed.push(completion);
+  return [...new Set(closed)];
+}
 
 export type TableBlock = { type: "table"; rows: string[][] };
 export type ShortcutBlock = {
@@ -117,6 +159,8 @@ export type Board = {
   name: string;
   createdAt: string;
   cardCount: number;
+  /** The board's lanes, in order. Seeded server-side on first use. */
+  statuses: BoardStatus[];
 };
 
 export type Card = {
@@ -136,6 +180,8 @@ export type Card = {
   position: number;
   createdAt: string;
   updatedAt: string;
+  /** Last time the card entered a terminal state; null = never completed. */
+  completedAt?: string | null;
   /** Custom field values keyed by field id (board detail endpoint). */
   customFields?: Record<string, unknown>;
 };
@@ -168,7 +214,10 @@ export type ScopeMode = "none" | "read" | "write";
 export type CockpitKanbanItem = {
   id: string;
   title: string;
+  /** The card's lane: a stable key from board_statuses, not a fixed list. */
   column: CardColumn;
+  /** That lane's own colour (#rrggbb) — the queue paints the chip from it. */
+  color?: string;
   priority: number;
   due_date: string | null;
   assignee_agent_id: string | null;
@@ -235,6 +284,10 @@ export type CockpitData = {
   /** Where the queue's capture field drops a new card; null if the owner has
    *  no board yet (the field then stays disabled). */
   board_id?: string | null;
+  /** The board's own states — lane names, colours and order. The queue labels
+   *  each row from these rather than from a five-name table the owner can
+   *  outgrow; empty when the account has no board yet. */
+  kanban_statuses?: BoardStatus[];
   /** The account's priority levels, positional (index 0 = "none"). */
   priorities?: PriorityLevelPref[] | null;
   background_image: string | null;

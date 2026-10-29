@@ -22,7 +22,7 @@
  * `space_id` is still NULL because they predate spaces (see `scope` below).
  */
 import { Hono } from "hono";
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { db } from "../db/index.js";
@@ -30,6 +30,7 @@ import { boards, cards, events, notifications, spaces, users } from "../db/schem
 import type { NotificationKind } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { displayName } from "../lib/displayName.js";
+import { loadClosedStatusKeys } from "../lib/statuses.js";
 import type { AppEnv } from "../lib/types.js";
 
 /** Cap on the merged feed; a pop-up never renders more than this. */
@@ -145,7 +146,10 @@ notificationRoutes.get("/notifications", async (c) => {
 
   // Cards due today or tomorrow. date_trunc('day', now()) is the server's
   // local midnight, i.e. the same clock the kanban "Due" column renders with.
-  // 'done' cards are skipped: a finished task is not a reminder.
+  // Finished work is skipped: a card in a closed state (an archive timer on,
+  // or the board's completion state) is not a reminder, whatever its column
+  // happens to be called.
+  const closedKeys = await loadClosedStatusKeys();
   const dueCards = await db
     .select({ id: cards.id, title: cards.title, dueDate: cards.dueDate })
     .from(cards)
@@ -153,7 +157,8 @@ notificationRoutes.get("/notifications", async (c) => {
     .where(
       and(
         scope(boards.spaceId),
-        ne(cards.column, "done"),
+        isNull(cards.archivedAt),
+        notInArray(cards.column, closedKeys),
         sql`${cards.dueDate} >= date_trunc('day', now())`,
         sql`${cards.dueDate} < date_trunc('day', now()) + interval '2 days'`
       )

@@ -26,6 +26,7 @@ import { agentNotifyRoutes } from "./routes/agentNotify.js";
 import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks } from "./routes/links.js";
 import { friendRoutes } from "./routes/friends.js";
 import { ensurePersonalSpacesForAllUsers } from "./lib/spaces.js";
+import { archiveExpiredCards, ARCHIVE_SWEEP_INTERVAL_MS } from "./lib/archiveSweep.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -211,6 +212,28 @@ if (config.nodeEnv !== "test") {
         err instanceof Error ? err.message : err
       );
     });
+
+  // Terminal states carry an archive timer; this interval is what actually
+  // removes a card from the board when its timer runs out. ARCHIVE ONLY — the
+  // hard-delete of long-archived rows is a separate job on purpose, so the two
+  // cannot double-fire (see lib/archiveSweep.ts). Hourly, plus once at boot so
+  // a restart does not leave a stale board up for another hour.
+  const runArchiveSweep = () => {
+    void archiveExpiredCards()
+      .then((archived) => {
+        if (archived > 0) {
+          console.log(`[crescent] archive sweep: ${archived} card(s) archived`);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error(
+          "[crescent] archive sweep failed:",
+          err instanceof Error ? err.message : err
+        );
+      });
+  };
+  runArchiveSweep();
+  setInterval(runArchiveSweep, ARCHIVE_SWEEP_INTERVAL_MS);
 
   serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
     console.log(`[crescent] server listening on http://${config.host}:${info.port}`);

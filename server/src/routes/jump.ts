@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { and, desc, eq, ilike, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, isNull, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { agents, cards, events, pages } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
+import { loadClosedStatusKeys } from "../lib/statuses.js";
 import type { AppEnv } from "../lib/types.js";
 
 /**
@@ -50,12 +51,18 @@ jumpRoutes.get("/jump", async (c) => {
     return c.json({ query: term, results: [] as JumpResult[] });
   }
   const pattern = likePattern(term);
+  // Finished work is not a jump target: closed states come from board_statuses
+  // (the Terminal switch + the completion state), not from a hardcoded lane.
+  const closedKeys = await loadClosedStatusKeys();
+  const openCard = closedKeys.length
+    ? and(notInArray(cards.column, closedKeys), isNull(cards.archivedAt))
+    : isNull(cards.archivedAt);
 
   const [cardRows, eventRows, pageRows, agentRows] = await Promise.all([
     db
       .select({ id: cards.id, title: cards.title, column: cards.column, dueDate: cards.dueDate })
       .from(cards)
-      .where(and(ne(cards.column, "done"), ilike(cards.title, pattern)))
+      .where(and(openCard, ilike(cards.title, pattern)))
       .orderBy(desc(cards.updatedAt))
       .limit(PER_KIND),
     db
