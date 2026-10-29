@@ -1467,6 +1467,16 @@ const PAGE_CSS = `
 .kb-f-row { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
 
 .kb-colour { display: flex; align-items: center; gap: 6px; }
+/* 13e — the 26px preview chip: it paints the last VALID ref from the input,
+   so a half-typed one never reaches it (same rule as the save path). */
+.kb-chipcol {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14), 0 0 0 2px #fff, 0 0 0 3px rgba(15, 23, 42, 0.22);
+}
+.kb-f-n b { color: var(--kb-ice-deep); font-weight: 500; }
 .kb-swatches { display: flex; gap: 4px; flex: none; }
 .kb-swatch {
   appearance: none;
@@ -3366,6 +3376,9 @@ export function KanbanPage() {
   const [stateDraft, setStateDraft] = useState<StateDraft | null>(null);
   /** colour-field validation message; the name field validates inline. */
   const [stateColorError, setStateColorError] = useState<string | null>(null);
+  /** the 26px preview chip's paint — the last VALID ref seen, so an
+      invalid keystroke leaves the chip (and the lane) on the previous colour. */
+  const [stateColorPreview, setStateColorPreview] = useState<string | null>(null);
   /** Delete is two-step: the first click only writes the sentence. */
   const [deleteArmed, setDeleteArmed] = useState(false);
   /** focus the Name field when the editor was opened by ＋ Add state. */
@@ -3378,6 +3391,7 @@ export function KanbanPage() {
     setStateEditor(null);
     setStateDraft(null);
     setStateColorError(null);
+    setStateColorPreview(null);
     setDeleteArmed(false);
     setStateFocusName(false);
   }
@@ -3395,6 +3409,7 @@ export function KanbanPage() {
       removeAfter: row.archiveAfterDays ?? 7,
     });
     setStateColorError(null);
+    setStateColorPreview(normalizeColorRef(row.color));
     setDeleteArmed(false);
     setStateFocusName(false);
   }
@@ -4065,6 +4080,7 @@ export function KanbanPage() {
         removeAfter: row.archiveAfterDays ?? 7,
       });
       setStateColorError(null);
+      setStateColorPreview(normalizeColorRef(row.color));
       setDeleteArmed(false);
       setStateFocusName(true);
       await loadBoards();
@@ -5291,6 +5307,11 @@ export function KanbanPage() {
                       <div className="kb-f">
                         <span className="kb-f-k">Colour</span>
                         <div className="kb-colour">
+                          <span
+                            className="kb-chipcol"
+                            aria-hidden="true"
+                            style={{ background: stateColorPreview ?? "transparent" }}
+                          />
                           <input
                             className="kb-f-i kb-f-i--hex"
                             type="text"
@@ -5299,12 +5320,16 @@ export function KanbanPage() {
                             value={stateDraft.color}
                             onChange={(e) => {
                               setStateColorError(null);
+                              /* paint the chip live, but only when the ref parses */
+                              const live = normalizeColorRef(e.target.value);
+                              if (live) setStateColorPreview(live);
                               setStateDraft({ ...stateDraft, color: e.target.value });
                             }}
                             onBlur={() => {
                               const hex = normalizeColorRef(stateDraft.color);
                               if (hex) {
                                 setStateDraft({ ...stateDraft, color: hex });
+                                setStateColorPreview(hex);
                                 setStateColorError(null);
                               } else {
                                 setStateColorError(
@@ -5326,6 +5351,7 @@ export function KanbanPage() {
                                   aria-pressed={on}
                                   onClick={() => {
                                     setStateColorError(null);
+                                    setStateColorPreview(hex);
                                     setStateDraft({ ...stateDraft, color: hex });
                                   }}
                                 />
@@ -5334,7 +5360,7 @@ export function KanbanPage() {
                           </div>
                         </div>
                         <span className="kb-f-n">
-                          Accepts a hex ref (#0ea5e9) or an RGB ref (rgb(14, 165, 233)).
+                          Accepts a hex ref (<b>#0ea5e9</b>) or an RGB ref (<b>rgb(14, 165, 233)</b>) — either one.
                         </span>
                         {stateColorError && (
                           <span className="kb-f-err" role="alert">
