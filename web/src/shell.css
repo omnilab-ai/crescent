@@ -195,9 +195,6 @@
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 6px;
-  border: 1px solid var(--frost-hair);
-  background: var(--frost-panel-2);
   color: var(--frost-ink-3);
   font-family: var(--frost-mono);
   font-size: 9px;
@@ -215,8 +212,6 @@
 }
 
 .fc-nav-link.active .fc-nav-glyph {
-  border-color: rgba(14, 165, 233, 0.45);
-  background: #e8f6fd;
   color: var(--frost-ice-deep);
 }
 
