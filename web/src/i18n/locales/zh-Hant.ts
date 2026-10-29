@@ -372,6 +372,21 @@ const zhHant: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  state: {
+    ringLabel: "完成度環",
+    ringHelp: "卡片任務簡報中儀表的填滿程度。你建立的狀態從 0% 開始 — 設定它的意義。",
+    holds: "{{state}} 有 {{count}} 張卡片。",
+    holdsOne: "{{state}} 有 {{count}} 張卡片。",
+    moveLabel: "移至",
+    destEntry: "新卡片落入的地方",
+    delHelp: "卡片的文字、連結和留言都會保留 — 只是少了一條泳道。在你選擇目的地之前，什麼都不會移動。",
+    onlyState: "這是看板唯一的狀態 — 請先建立另一個。",
+    deleteState: "刪除狀態",
+    movedCards: "{{count}} 張卡片已移至 {{state}}。",
+    movedOne: "{{count}} 張卡片已移至 {{state}}。",
+    stateDeleted: "狀態「{{state}}」已刪除。",
+    editorHint: "刪除狀態會詢問卡片移往何處 — 順序會立即套用。",
+  },
 };
 
 export default zhHant;

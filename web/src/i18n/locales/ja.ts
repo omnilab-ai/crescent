@@ -235,6 +235,21 @@ const ja: LocaleMessages = {
   countPinned: "{{count}} 件を固定",
   },
 
+  state: {
+    ringLabel: "完了リング",
+    ringHelp: "カードのミッションブリーフでゲージがどのくらい埋まって見えるか。新規作成したステートは 0% から始まります — このステートの意味を設定してください。",
+    holds: "{{state}} に {{count}} 枚のカードがあります。",
+    holdsOne: "{{state}} に {{count}} 枚のカードがあります。",
+    moveLabel: "移動先",
+    destEntry: "新しいカードが届く場所",
+    delHelp: "カードのテキスト・リンク・コメントは保持されます — 列が消えるだけです。移動先を選ぶまで何も動きません。",
+    onlyState: "これはボード唯一のステートです — まず別のステートを作成してください。",
+    deleteState: "ステートを削除",
+    movedCards: "{{count}} 枚のカードを {{state}} に移動しました。",
+    movedOne: "{{count}} 枚のカードを {{state}} に移動しました。",
+    stateDeleted: "ステート「{{state}}」を削除しました。",
+    editorHint: "ステートを削除するとカードの移動先を尋ねます — 並び順はすぐに適用されます。",
+  },
 };
 
 export default ja;

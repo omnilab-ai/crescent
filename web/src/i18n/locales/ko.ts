@@ -235,6 +235,21 @@ const ko: LocaleMessages = {
   countPinned: "고정 {{count}}개",
   },
 
+  state: {
+    ringLabel: "완료 링",
+    ringHelp: "카드의 미션 브리프에서 게이지가 얼마나 차 보이는지. 새로 만든 상태는 0%에서 시작합니다 — 이 상태가 무엇을 뜻하는지 정하세요.",
+    holds: "{{state}}에 카드가 {{count}}장 있습니다.",
+    holdsOne: "{{state}}에 카드가 {{count}}장 있습니다.",
+    moveLabel: "이동할 곳",
+    destEntry: "새 카드가 들어오는 곳",
+    delHelp: "카드의 텍스트, 링크, 댓글은 그대로입니다 — 사라지는 건 열뿐입니다. 목적지를 고르기 전에는 아무것도 이동하지 않습니다.",
+    onlyState: "이것이 보드의 유일한 상태입니다 — 먼저 다른 상태를 만드세요.",
+    deleteState: "상태 삭제",
+    movedCards: "카드 {{count}}장이 {{state}}(으)로 이동했습니다.",
+    movedOne: "카드 {{count}}장이 {{state}}(으)로 이동했습니다.",
+    stateDeleted: "상태 “{{state}}”를 삭제했습니다.",
+    editorHint: "상태를 삭제하면 카드의 이동 위치를 묻습니다 — 순서는 즉시 적용됩니다.",
+  },
 };
 
 export default ko;

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -6,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
@@ -16,6 +18,7 @@ import { LinkChip } from "../components/LinkChips";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
 import { useAuth } from "../hooks/useAuth";
+import { useI18n } from "../i18n";
 import {
   closedStatusKeys,
   type Agent,
@@ -300,13 +303,19 @@ function barHeights(values: number[]): number[] {
 /** The six preset swatches in the state editor (mockup order). */
 const STATE_SWATCHES = ["#14b8a6", "#8b5cf6", "#f59e0b", "#f43f5e", "#0ea5e9", "#64748b"];
 
-/** Everything the state editor holds between open and Done. */
+/** The completion ring's circumference: 2πr with the preview's r=13 → 81.68. */
+const RING_C = 2 * Math.PI * 13;
+
+/** Everything the state editor holds between open and Done. `ring` is the
+    completion gauge as a PERCENT (0–100, step 5 in the control); the wire
+    value is ring/100, which is the 0..1 range the API stores. */
 type StateDraft = {
   label: string;
   description: string;
   color: string;
   terminal: boolean;
   removeAfter: number;
+  ring: number;
 };
 
 /**
@@ -330,6 +339,29 @@ function normalizeColorRef(ref: string): string | null {
     return `#${parts.map((n) => n.toString(16).padStart(2, "0")).join("")}`;
   }
   return null;
+}
+
+/**
+ * Interpolate `{{param}}` slots as JSX, so the dynamic parts of a sentence (a
+ * state's label, a card count) can carry emphasis WITHOUT HTML in the
+ * catalogue: the locale files stay plain text, and translators stay free to
+ * reorder the sentence around the placeholders.
+ */
+function interpolateNodes(template: string, params: Record<string, ReactNode>): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = /\{\{([\w.]+)\}\}/g;
+  let last = 0;
+  let i = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(template))) {
+    if (m.index > last) out.push(template.slice(last, m.index));
+    const value = params[m[1]];
+    out.push(value === undefined ? m[0] : <Fragment key={`p${i}`}>{value}</Fragment>);
+    last = m.index + m[0].length;
+    i += 1;
+  }
+  if (last < template.length) out.push(template.slice(last));
+  return out;
 }
 
 /** a view's kind, reading the newer `kind` column first. */
@@ -1463,6 +1495,25 @@ const PAGE_CSS = `
 .kb-f-i--hex { flex: 1; min-width: 0; font-family: var(--kb-mono); font-size: 10px; }
 .kb-f-i--n { width: 58px; flex: none; text-align: center; font-family: var(--kb-mono); font-size: 10px; }
 .kb-f-i--ta { resize: vertical; min-height: 40px; }
+
+/* 17a — the completion ring row: donut preview, slider, mono readout */
+.kb-ring { display: flex; align-items: center; gap: 10px; }
+.kb-ring-donut { flex: none; display: block; }
+.kb-ring-range { flex: 1; min-width: 0; height: 22px; cursor: pointer; }
+.kb-ring-pct {
+  flex: none;
+  min-width: 40px;
+  text-align: right;
+  font-family: var(--kb-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--kb-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 760px) {
+  /* a comfortable drag target under a finger */
+  .kb-ring-range { height: 44px; }
+}
 .kb-f-row { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
 
 .kb-colour { display: flex; align-items: center; gap: 6px; }
@@ -1538,23 +1589,21 @@ const PAGE_CSS = `
 .kb-abtn:disabled { opacity: 0.4; cursor: not-allowed; }
 .kb-abtn--danger { color: var(--kb-rose); border-color: rgba(244, 63, 94, 0.4); }
 .kb-abtn--danger:hover:not(:disabled) { border-color: var(--kb-rose); background: rgba(244, 63, 94, 0.06); }
-.kb-state-confirm {
-  padding: 8px 10px;
-  border: 1px dashed rgba(244, 63, 94, 0.45);
-  border-radius: 8px;
-  background: rgba(244, 63, 94, 0.05);
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--kb-ink-2);
-}
-.kb-state-confirm code {
+/* 17b — the delete-state dialog: the sentence, the title treatment, the
+   only-state note. (The old inline confirm lived here; it moved to a modal.) */
+.kb-del-sentence { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--kb-ink); }
+.kb-del-sentence strong { font-weight: 700; }
+/* the render's title: small, red, uppercase — overrides the modal's h2 */
+.kb-del .modal-header h2 {
   font-family: var(--kb-mono);
-  font-size: 10px;
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--kb-panel-2);
-  color: var(--kb-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--kb-rose);
 }
+.kb-del .kb-f { margin-top: 4px; }
+.kb-del .kb-del-empty { margin-top: 0; }
 
 /* the "＋ Add state" column that trails the board */
 .kb-addstate {
@@ -2948,6 +2997,7 @@ function saveKanbanPrefs(next: KanbanPrefs): void {
 export function KanbanPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const { t } = useI18n();
   /* What the "user" assignee id reads as: the signed-in person's own name, or
      "Me" while the profile has no name yet. Display only — every filter, search
      and comparison keeps comparing the raw id "user". */
@@ -3401,11 +3451,17 @@ export function KanbanPage() {
   /** the 26px preview chip's paint — the last VALID ref seen, so an
       invalid keystroke leaves the chip (and the lane) on the previous colour. */
   const [stateColorPreview, setStateColorPreview] = useState<string | null>(null);
-  /** Delete is two-step: the first click only writes the sentence. */
+  /** Delete opens a confirm dialog (stage 17): the first click only opens it. */
   const [deleteArmed, setDeleteArmed] = useState(false);
+  /** The destination the dialog is set to — always the board's own entry rule
+      applied to the states that SURVIVE the delete, recomputed when the dialog
+      opens. The request only ever sends this value; nothing is assumed. */
+  const [deleteMoveKey, setDeleteMoveKey] = useState("");
+  /** A failed delete speaks inside the dialog, where the click happened. */
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   /** focus the Name field when the editor was opened by ＋ Add state. */
   const [stateFocusName, setStateFocusName] = useState(false);
-  /** page-level line, e.g. "3 cards moved to Inbox." — kept out of the panel
+  /** page-level line, e.g. "3 cards moved to Done." — kept out of the panel
       so the count survives the lane (and its panel) being removed. */
   const [stateNotice, setStateNotice] = useState<string | null>(null);
 
@@ -3415,6 +3471,8 @@ export function KanbanPage() {
     setStateColorError(null);
     setStateColorPreview(null);
     setDeleteArmed(false);
+    setDeleteMoveKey("");
+    setDeleteError(null);
     setStateFocusName(false);
   }
 
@@ -3429,23 +3487,31 @@ export function KanbanPage() {
       color: row.color,
       terminal: row.archiveAfterDays !== null,
       removeAfter: row.archiveAfterDays ?? 7,
+      ring: Math.round((row.ring ?? 0) * 100),
     });
     setStateColorError(null);
     setStateColorPreview(normalizeColorRef(row.color));
     setDeleteArmed(false);
+    setDeleteMoveKey("");
+    setDeleteError(null);
     setStateFocusName(false);
   }
 
-  /* the editor holds text and number fields, so Esc closes it without saving */
+  /* the editor holds text and number fields, so Esc closes it without saving —
+     but while the delete dialog is open, Esc belongs to the dialog first: its
+     own listener closes it, and the editor only closes on the NEXT press. */
   useEffect(() => {
     if (!stateEditor) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeStateEditor();
+      if (e.key === "Escape") {
+        if (deleteArmed) return;
+        closeStateEditor();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stateEditor]);
+  }, [stateEditor, deleteArmed]);
 
   /* view-actions (⋯) menu, search and kind confirm */
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
@@ -3964,6 +4030,19 @@ export function KanbanPage() {
    *  from the unfiltered board, so it matches the number the endpoint moves. */
   const stateCardCount = stateEditor ? cards.filter((c) => c.column === stateEditor).length : 0;
 
+  /** The states the delete dialog may offer: every state except the one being
+      deleted. An empty list means this is the board's only state — the dialog
+      then says so and refuses to delete, with no hidden fallback. */
+  const deleteOptions = statuses.filter((s) => s.key !== stateEditor);
+  /** The dialog's starting destination: the SAME rule the board uses for new
+      cards (`entryKey` — inbox if one exists, else the first lane by
+      position), applied to the states that survive the delete. Computed at
+      runtime, never a literal, so a board without an Inbox can still be
+      deleted from. */
+  const deleteDefaultKey = deleteOptions.some((s) => s.key === entryKey)
+    ? entryKey
+    : (deleteOptions[0]?.key ?? "");
+
   async function createBoard(e: FormEvent) {
     e.preventDefault();
     if (!newBoardName.trim()) return;
@@ -4042,6 +4121,9 @@ export function KanbanPage() {
           description: stateDraft.description.trim() || null,
           color,
           archiveAfterDays,
+          /* The completion gauge saves with everything else: percent on the
+             wire, converted to the API's 0..1 range (stage 17). */
+          ring: Math.max(0, Math.min(100, Math.round(stateDraft.ring))) / 100,
         }),
       });
       await loadBoards();
@@ -4071,42 +4153,56 @@ export function KanbanPage() {
   }
 
   /**
-   * Delete with the cards it holds: the endpoint moves them to Inbox first and
-   * answers with how many, which is the number the notice repeats.
+   * Delete with the cards it holds: the destination is the one the dialog was
+   * set to (deleteMoveKey) — chosen by the person deleting, never assumed —
+   * and the endpoint answers with how many moved, which is the number the
+   * notice repeats. A failure speaks inside the dialog, not in the colour
+   * field behind it.
    */
   async function deleteState() {
     if (!boardId || !stateEditor) return;
     const key = stateEditor;
+    const dest = statuses.find((s) => s.key === deleteMoveKey);
+    /* No chosen destination = no request: the dialog's button is disabled
+       when there is nothing to offer, and the server stays the backstop for
+       anything else (unknown key, board's last state, cards stranded). */
+    if (!dest) return;
     try {
       const res = await api<{ deleted: boolean; moved: number }>(
-        `/api/user/boards/${boardId}/statuses/${encodeURIComponent(key)}?moveTo=inbox`,
+        `/api/user/boards/${boardId}/statuses/${encodeURIComponent(key)}?moveTo=${encodeURIComponent(dest.key)}`,
         { method: "DELETE" }
       );
       await loadBoards();
-      /* The delete moves this state's cards to Inbox server-side, so the cards
-         in state have to move with them — loadBoards() only refreshes the lane
-         list, which left the moved card rendering under the orphan
-         "Unclassified" lane (its column key no longer exists) until a manual
-         reload. Reload the board rows so the move is visible at once. */
+      /* The delete moves this state's cards to the CHOSEN state server-side,
+         so the cards in state have to move with them — loadBoards() only
+         refreshes the lane list, which left the moved card rendering under the
+         orphan "Unclassified" lane (its column key no longer exists) until a
+         manual reload. Reload the board rows so the move is visible at once. */
       await loadBoard(boardId);
       closeStateEditor();
       setStateNotice(
         res.moved > 0
-          ? `${res.moved} card${res.moved === 1 ? "" : "s"} moved to Inbox.`
-          : `State "${key}" deleted.`
+          ? t(res.moved === 1 ? "state.movedOne" : "state.movedCards", {
+              count: res.moved,
+              state: dest.label,
+            })
+          : t("state.stateDeleted", { state: dest.label })
       );
     } catch (err) {
-      setStateColorError(err instanceof Error ? err.message : "Failed to delete the state.");
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete the state.");
     }
   }
 
-  /** ＋ Add state: create it (the server slugs a unique key) and open its editor. */
+  /** ＋ Add state: create it (the server slugs a unique key) and open its
+      editor with the completion ring SHOWN at its actual start value — the
+      row sends ring: 0 explicitly, so the editor's "starts at 0%" is what the
+      API stores instead of whatever default the endpoint would pick. */
   async function addState() {
     if (!boardId) return;
     try {
       const res = await api<{ status: BoardStatus }>(`/api/user/boards/${boardId}/statuses`, {
         method: "POST",
-        body: JSON.stringify({ label: "New state" }),
+        body: JSON.stringify({ label: "New state", ring: 0 }),
       });
       const row = res.status;
       setStateEditor(row.key);
@@ -4116,10 +4212,13 @@ export function KanbanPage() {
         color: row.color,
         terminal: row.archiveAfterDays !== null,
         removeAfter: row.archiveAfterDays ?? 7,
+        ring: Math.round((row.ring ?? 0) * 100),
       });
       setStateColorError(null);
       setStateColorPreview(normalizeColorRef(row.color));
       setDeleteArmed(false);
+      setDeleteMoveKey("");
+      setDeleteError(null);
       setStateFocusName(true);
       await loadBoards();
     } catch (err) {
@@ -5393,6 +5492,55 @@ export function KanbanPage() {
                         )}
                       </div>
 
+                      <label className="kb-f">
+                        <span className="kb-f-k">{t("state.ringLabel")}</span>
+                        <span className="kb-ring">
+                          <svg
+                            className="kb-ring-donut"
+                            viewBox="0 0 32 32"
+                            width="30"
+                            height="30"
+                            aria-hidden="true"
+                          >
+                            {/* track, then the fill arc — r=13, C=81.68, rotated
+                                so 0% starts at 12 o'clock like the card gauge */}
+                            <circle
+                              cx="16"
+                              cy="16"
+                              r="13"
+                              fill="none"
+                              stroke="var(--kb-hair-strong)"
+                              strokeWidth="4"
+                            />
+                            <circle
+                              cx="16"
+                              cy="16"
+                              r="13"
+                              fill="none"
+                              stroke={stateColorPreview ?? "var(--kb-ice)"}
+                              strokeWidth="4"
+                              strokeLinecap="round"
+                              strokeDasharray={`${(stateDraft.ring / 100) * RING_C} ${RING_C}`}
+                              transform="rotate(-90 16 16)"
+                            />
+                          </svg>
+                          <input
+                            className="kb-ring-range"
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={stateDraft.ring}
+                            style={{ accentColor: stateColorPreview ?? undefined }}
+                            onChange={(e) =>
+                              setStateDraft({ ...stateDraft, ring: Number(e.target.value) })
+                            }
+                          />
+                          <span className="kb-ring-pct">{stateDraft.ring}%</span>
+                        </span>
+                        <span className="kb-f-n">{t("state.ringHelp")}</span>
+                      </label>
+
                       <div className="kb-f">
                         <span className="kb-f-k">Behaviour</span>
                         <div className="kb-sw-row">
@@ -5442,61 +5590,40 @@ export function KanbanPage() {
                         />
                       </label>
 
-                      {deleteArmed ? (
-                        <>
-                          <div className="kb-state-confirm" role="status">
-                            <code>{lane.key}</code> holds {stateCardCount} card
-                            {stateCardCount === 1 ? "" : "s"}.{" "}
-                            {stateCardCount === 1 ? "It'll" : "They'll"} be moved to Inbox.
-                          </div>
-                          <div className="kb-state-acts">
-                            <button
-                              type="button"
-                              className="kb-abtn"
-                              onClick={() => setDeleteArmed(false)}
-                            >
-                              Cancel
-                            </button>
-                            <span className="kb-acts-spacer" />
-                            <button
-                              type="button"
-                              className="kb-abtn kb-abtn--danger"
-                              onClick={() => void deleteState()}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="kb-state-acts">
-                          <button
-                            type="button"
-                            className="kb-abtn"
-                            disabled={statuses.findIndex((s) => s.key === lane.key) <= 0}
-                            onClick={() => void moveState(-1)}
-                          >
-                            Move left
-                          </button>
-                          <button
-                            type="button"
-                            className="kb-abtn"
-                            disabled={
-                              statuses.findIndex((s) => s.key === lane.key) >= statuses.length - 1
-                            }
-                            onClick={() => void moveState(1)}
-                          >
-                            Move right
-                          </button>
-                          <span className="kb-acts-spacer" />
-                          <button
-                            type="button"
-                            className="kb-abtn kb-abtn--danger"
-                            onClick={() => setDeleteArmed(true)}
-                          >
-                            Delete state
-                          </button>
-                        </div>
-                      )}
+                      <div className="kb-state-acts">
+                        <button
+                          type="button"
+                          className="kb-abtn"
+                          disabled={statuses.findIndex((s) => s.key === lane.key) <= 0}
+                          onClick={() => void moveState(-1)}
+                        >
+                          Move left
+                        </button>
+                        <button
+                          type="button"
+                          className="kb-abtn"
+                          disabled={
+                            statuses.findIndex((s) => s.key === lane.key) >= statuses.length - 1
+                          }
+                          onClick={() => void moveState(1)}
+                        >
+                          Move right
+                        </button>
+                        <span className="kb-acts-spacer" />
+                        <button
+                          type="button"
+                          className="kb-abtn kb-abtn--danger"
+                          onClick={() => {
+                            /* Open the dialog pre-set to the runtime default;
+                               the request only ever carries what's chosen. */
+                            setDeleteMoveKey(deleteDefaultKey);
+                            setDeleteError(null);
+                            setDeleteArmed(true);
+                          }}
+                        >
+                          Delete state
+                        </button>
+                      </div>
 
                       <div className="kb-popover-foot">
                         <button type="button" className="btn" onClick={closeStateEditor}>
@@ -5512,7 +5639,7 @@ export function KanbanPage() {
                         </button>
                       </div>
                       <span className="kb-f-n">
-                        The task count here is a snapshot: cards move between states as you work.
+                        {t("state.editorHint")}
                       </span>
                     </div>
                   )}
@@ -6111,6 +6238,69 @@ export function KanbanPage() {
           onConfirm={() => void confirmDelete()}
           onCancel={() => setDeleteTarget(null)}
         />
+      )}
+
+      {/* Stage 17 — deleting a STATE: the destination is chosen right here,
+          never assumed. Lives at the root because the editor popover may
+          carry a backdrop-filter, which would trap a fixed dialog inside it. */}
+      {deleteArmed && stateEditor && (
+        <div className="kb-del">
+          <Modal title={t("state.deleteState")} onClose={() => setDeleteArmed(false)}>
+            <p className="kb-del-sentence">
+              {interpolateNodes(t(stateCardCount === 1 ? "state.holdsOne" : "state.holds"), {
+                state: (
+                  <strong>{statuses.find((s) => s.key === stateEditor)?.label ?? stateEditor}</strong>
+                ),
+                count: <strong>{stateCardCount}</strong>,
+              })}
+            </p>
+            {deleteOptions.length === 0 ? (
+              /* Only state on the board: nothing to offer, nothing to move —
+                 say so, and the Delete button below stays disabled. */
+              <p className="kb-f-n kb-del-empty" role="status">
+                {t("state.onlyState")}
+              </p>
+            ) : (
+              <>
+                <label className="kb-f">
+                  <span className="kb-f-k">{t("state.moveLabel")}</span>
+                  <select
+                    className="kb-f-i"
+                    value={deleteMoveKey}
+                    onChange={(e) => setDeleteMoveKey(e.target.value)}
+                  >
+                    {deleteOptions.map((s) => (
+                      <option key={s.key} value={s.key}>
+                        {s.key === deleteDefaultKey
+                          ? `${s.label} — ${t("state.destEntry")}`
+                          : s.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="kb-f-n">{t("state.delHelp")}</span>
+              </>
+            )}
+            {deleteError && (
+              <span className="kb-f-err" role="alert">
+                {deleteError}
+              </span>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setDeleteArmed(false)}>
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deleteOptions.length === 0 || !deleteMoveKey}
+                onClick={() => void deleteState()}
+              >
+                {t("state.deleteState")}
+              </button>
+            </div>
+          </Modal>
+        </div>
       )}
 
       {/* A ?card= id that no longer resolves — one quiet line, said once. It is

@@ -235,6 +235,21 @@ const es: LocaleMessages = {
   countPinned: "{{count}} fijadas",
   },
 
+  state: {
+    ringLabel: "Anillo de finalización",
+    ringHelp: "Cuánto se llena el indicador en la misión breve de una tarjeta. Un estado nuevo empieza en 0 %: define qué significa.",
+    holds: "{{state}} tiene {{count}} tarjetas.",
+    holdsOne: "{{state}} tiene {{count}} tarjeta.",
+    moveLabel: "Mover a",
+    destEntry: "donde aterrizan las tarjetas nuevas",
+    delHelp: "Las tarjetas conservan su texto, enlaces y comentarios; solo desaparece la columna. No se mueve nada hasta que elijas un destino.",
+    onlyState: "Este es el único estado del tablero; crea otro primero.",
+    deleteState: "Eliminar estado",
+    movedCards: "{{count}} tarjetas movidas a {{state}}.",
+    movedOne: "{{count}} tarjeta movida a {{state}}.",
+    stateDeleted: "Estado «{{state}}» eliminado.",
+    editorHint: "Eliminar un estado pregunta a dónde van sus tarjetas — el orden se aplica al instante.",
+  },
 };
 
 export default es;

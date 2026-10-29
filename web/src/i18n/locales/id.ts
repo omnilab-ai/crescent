@@ -235,6 +235,21 @@ const id: LocaleMessages = {
   countPinned: "{{count}} disematkan",
   },
 
+  state: {
+    ringLabel: "Cincin penyelesaian",
+    ringHelp: "Seberapa penuh pengukuran terbaca di ringkasan misi sebuah kartu. State baru mulai dari 0% — tentukan artinya.",
+    holds: "{{state}} berisi {{count}} kartu.",
+    holdsOne: "{{state}} berisi {{count}} kartu.",
+    moveLabel: "Pindahkan ke",
+    destEntry: "tempat kartu baru mendarat",
+    delHelp: "Kartu tetap menyimpan teks, tautan, dan komentar — hanya kolomnya yang hilang. Tidak ada yang berpindah sampai kamu memilih tujuan.",
+    onlyState: "Ini satu-satunya state di papan — buat yang lain dulu.",
+    deleteState: "Hapus state",
+    movedCards: "{{count}} kartu dipindahkan ke {{state}}.",
+    movedOne: "{{count}} kartu dipindahkan ke {{state}}.",
+    stateDeleted: "State “{{state}}” dihapus.",
+    editorHint: "Menghapus state menanyakan ke mana kartunya pergi — urutan langsung diterapkan.",
+  },
 };
 
 export default id;

@@ -235,6 +235,21 @@ const ar: LocaleMessages = {
   countPinned: "{{count}} مثبتة",
   },
 
+  state: {
+    ringLabel: "حلقة الإنجاز",
+    ringHelp: "مدى امتلاء المؤشر في ملخص المهمة الخاص بالبطاقة. الحالة الجديدة تبدأ من 0% — اجعل لهذا معنى.",
+    holds: "في {{state}} {{count}} بطاقة.",
+    holdsOne: "في {{state}} {{count}} بطاقة.",
+    moveLabel: "انقل إلى",
+    destEntry: "حيث تصل البطاقات الجديدة",
+    delHelp: "تبقى النصوص والروابط والتعليقات كما هي — يختفي المسار فقط. لن يتحرك شيء حتى تختار الوجهة.",
+    onlyState: "هذه هي الحالة الوحيدة في اللوحة — أنشئ غيرها أولاً.",
+    deleteState: "حذف الحالة",
+    movedCards: "نُقلت {{count}} بطاقة إلى {{state}}.",
+    movedOne: "نُقلت {{count}} بطاقة إلى {{state}}.",
+    stateDeleted: "حُذفت الحالة «{{state}}».",
+    editorHint: "حذف حالة يسأل أين تذهب بطاقاتها — يُطبَّق الترتيب فوراً.",
+  },
 };
 
 export default ar;

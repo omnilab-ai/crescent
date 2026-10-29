@@ -235,6 +235,21 @@ const fr: LocaleMessages = {
   countPinned: "{{count}} épinglées",
   },
 
+  state: {
+    ringLabel: "Anneau de progression",
+    ringHelp: "À quel point la jauge se remplit dans le brief de mission d'une carte. Un état que vous créez commence à 0 % — définissez ce qu'il signifie.",
+    holds: "{{state}} contient {{count}} cartes.",
+    holdsOne: "{{state}} contient {{count}} carte.",
+    moveLabel: "Déplacer vers",
+    destEntry: "où atterrissent les nouvelles cartes",
+    delHelp: "Les cartes gardent leur texte, leurs liens et leurs commentaires — seule la colonne disparaît. Rien ne bouge tant que vous n'avez pas choisi de destination.",
+    onlyState: "C'est le seul état du tableau — créez-en un autre d'abord.",
+    deleteState: "Supprimer l'état",
+    movedCards: "{{count}} cartes déplacées vers {{state}}.",
+    movedOne: "{{count}} carte déplacée vers {{state}}.",
+    stateDeleted: "État « {{state}} » supprimé.",
+    editorHint: "La suppression d'un état demande où envoyer ses cartes — l'ordre s'applique immédiatement.",
+  },
 };
 
 export default fr;

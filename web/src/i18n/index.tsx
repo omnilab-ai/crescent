@@ -618,6 +618,22 @@ export interface WsMessages {
   };
 }
 
+export interface StateMessages {
+  ringLabel: string;
+  ringHelp: string;
+  holds: string;
+  holdsOne: string;
+  moveLabel: string;
+  destEntry: string;
+  delHelp: string;
+  onlyState: string;
+  deleteState: string;
+  movedCards: string;
+  movedOne: string;
+  stateDeleted: string;
+  editorHint: string;
+}
+
 export interface Messages {
   nav: NavMessages;
   common: CommonMessages;
@@ -627,6 +643,7 @@ export interface Messages {
   cal: CalMessages;
   ws: WsMessages;
   links: LinksMessages;
+  state: StateMessages;
 }
 
 /** Recursive partial: a locale only has to carry the keys it really translates. */
@@ -1135,6 +1152,26 @@ export const EN: Messages = {
     urlLabel: "Label",
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
+  },
+  /* Mission board — the state editor's completion ring and the delete-state
+     destination dialog (stage 17). The delete strings never assume Inbox:
+     `{{state}}` always carries whichever state the runtime rule chose. */
+  state: {
+    ringLabel: "Completion ring",
+    ringHelp:
+      "How full the gauge reads in a card's Mission brief. A state you create starts at 0% — set what this one means.",
+    holds: "{{state}} holds {{count}} cards.",
+    holdsOne: "{{state}} holds {{count}} card.",
+    moveLabel: "Move them to",
+    destEntry: "where new cards land",
+    delHelp:
+      "Cards keep their text, links and comments — only the lane disappears. Nothing moves until you pick a destination.",
+    onlyState: "This is the board's only state — create another first.",
+    deleteState: "Delete state",
+    movedCards: "{{count}} cards moved to {{state}}.",
+    movedOne: "{{count}} card moved to {{state}}.",
+    stateDeleted: "State “{{state}}” deleted.",
+    editorHint: "Deleting a state asks where its cards go — order is applied immediately.",
   },
 };
 

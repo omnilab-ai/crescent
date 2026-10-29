@@ -235,6 +235,21 @@ const pt: LocaleMessages = {
   countPinned: "{{count}} fixadas",
   },
 
+  state: {
+    ringLabel: "Anel de conclusão",
+    ringHelp: "O quanto o medidor aparece cheio no briefing da missão de um cartão. Um estado novo começa em 0 % — defina o que ele significa.",
+    holds: "{{state}} tem {{count}} cartões.",
+    holdsOne: "{{state}} tem {{count}} cartão.",
+    moveLabel: "Mover para",
+    destEntry: "onde os cartões novos chegam",
+    delHelp: "Os cartões mantêm texto, links e comentários — apenas a coluna some. Nada se move até você escolher um destino.",
+    onlyState: "Este é o único estado do quadro — crie outro primeiro.",
+    deleteState: "Excluir estado",
+    movedCards: "{{count}} cartões movidos para {{state}}.",
+    movedOne: "{{count}} cartão movido para {{state}}.",
+    stateDeleted: "Estado «{{state}}» excluído.",
+    editorHint: "Excluir um estado pergunta para onde os cartões vão — a ordem é aplicada na hora.",
+  },
 };
 
 export default pt;

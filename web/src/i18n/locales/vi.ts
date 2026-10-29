@@ -235,6 +235,21 @@ const vi: LocaleMessages = {
   countPinned: "{{count}} đã ghim",
   },
 
+  state: {
+    ringLabel: "Vòng hoàn thành",
+    ringHelp: "Đồng hồ hiển thị đầy đến đâu trong bản tóm tắt nhiệm vụ của thẻ. Trạng thái mới tạo bắt đầu ở 0% — hãy đặt ý nghĩa cho nó.",
+    holds: "{{state}} có {{count}} thẻ.",
+    holdsOne: "{{state}} có {{count}} thẻ.",
+    moveLabel: "Chuyển tới",
+    destEntry: "nơi thẻ mới đến",
+    delHelp: "Thẻ giữ nguyên nội dung, liên kết và nhận xét — chỉ cột biến mất. Chưa có gì bị chuyển cho đến khi bạn chọn đích đến.",
+    onlyState: "Đây là trạng thái duy nhất của bảng — hãy tạo trạng thái khác trước.",
+    deleteState: "Xóa trạng thái",
+    movedCards: "{{count}} thẻ đã chuyển tới {{state}}.",
+    movedOne: "{{count}} thẻ đã chuyển tới {{state}}.",
+    stateDeleted: "Đã xóa trạng thái “{{state}}”.",
+    editorHint: "Xóa trạng thái sẽ hỏi thẻ đi đâu — thứ tự được áp dụng ngay.",
+  },
 };
 
 export default vi;

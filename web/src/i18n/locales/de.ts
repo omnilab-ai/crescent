@@ -372,6 +372,21 @@ const de: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  state: {
+    ringLabel: "Abschlussring",
+    ringHelp: "Wie voll die Anzeige in der Mission-Brief-Karte einer Aufgabe wirkt. Ein neu erstellter Status startet bei 0 % — lege fest, was er bedeutet.",
+    holds: "{{state}} enthält {{count}} Karten.",
+    holdsOne: "{{state}} enthält {{count}} Karte.",
+    moveLabel: "Verschieben nach",
+    destEntry: "wo neue Karten landen",
+    delHelp: "Karten behalten ihren Text, ihre Links und Kommentare — nur die Spalte verschwindet. Nichts wird verschoben, bis du ein Ziel wählst.",
+    onlyState: "Das ist der einzige Status des Boards — erstelle zuerst einen anderen.",
+    deleteState: "Status löschen",
+    movedCards: "{{count}} Karten nach {{state}} verschoben.",
+    movedOne: "{{count}} Karte nach {{state}} verschoben.",
+    stateDeleted: "Status „{{state}}“ gelöscht.",
+    editorHint: "Beim Löschen eines Status wird gefragt, wohin seine Karten sollen — die Reihenfolge greift sofort.",
+  },
 };
 
 export default de;

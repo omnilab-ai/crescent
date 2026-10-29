@@ -235,6 +235,21 @@ const zhHans: LocaleMessages = {
   countPinned: "{{count}} 个置顶",
   },
 
+  state: {
+    ringLabel: "完成度环",
+    ringHelp: "卡片任务简报中仪表的填满程度。你建立的状态从 0% 开始 — 设定它的意义。",
+    holds: "{{state}} 有 {{count}} 张卡片。",
+    holdsOne: "{{state}} 有 {{count}} 张卡片。",
+    moveLabel: "移至",
+    destEntry: "新卡片落入的地方",
+    delHelp: "卡片的文字、链接和评论都会保留 — 只是少了一条泳道。在你选择目的地之前，什么都不会移动。",
+    onlyState: "这是看板唯一的状态 — 请先建立另一个。",
+    deleteState: "删除状态",
+    movedCards: "{{count}} 张卡片已移至 {{state}}。",
+    movedOne: "{{count}} 张卡片已移至 {{state}}。",
+    stateDeleted: "状态「{{state}}」已删除。",
+    editorHint: "删除状态会询问卡片移往何处 — 顺序会立即应用。",
+  },
 };
 
 export default zhHans;
