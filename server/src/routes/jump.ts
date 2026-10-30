@@ -3,7 +3,7 @@ import { and, desc, eq, ilike, isNull, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { agents, cards, events, pages } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
-import { loadClosedStatusKeys } from "../lib/statuses.js";
+import { loadClosedStatusKeys, loadStatusesByBoard } from "../lib/statuses.js";
 import type { AppEnv } from "../lib/types.js";
 
 /**
@@ -33,6 +33,10 @@ export type JumpResult = {
   title: string;
   /** Raw, machine-ish detail the client formats: a column key, an ISO stamp. */
   meta: string | null;
+  /** Card hits only: the owning board's OWN state row for `meta` — its label
+   *  and colour, resolved here so the palette never guesses from a key table. */
+  metaLabel?: string | null;
+  metaColor?: string | null;
   /** Where the row goes. */
   route: string;
 };
@@ -60,7 +64,13 @@ jumpRoutes.get("/jump", async (c) => {
 
   const [cardRows, eventRows, pageRows, agentRows] = await Promise.all([
     db
-      .select({ id: cards.id, title: cards.title, column: cards.column, dueDate: cards.dueDate })
+      .select({
+        id: cards.id,
+        title: cards.title,
+        column: cards.column,
+        boardId: cards.boardId,
+        dueDate: cards.dueDate,
+      })
       .from(cards)
       .where(and(openCard, ilike(cards.title, pattern)))
       .orderBy(desc(cards.updatedAt))
@@ -85,14 +95,25 @@ jumpRoutes.get("/jump", async (c) => {
       .limit(PER_KIND),
   ]);
 
+  /* A card's pill must speak the board's own state — same source the cockpit
+     queue reads. One extra query, only when cards actually matched. */
+  const statesByBoard = cardRows.length ? await loadStatusesByBoard() : null;
+
   const results: JumpResult[] = [
-    ...cardRows.map((row) => ({
-      kind: "card" as const,
-      id: row.id,
-      title: row.title,
-      meta: row.column,
-      route: `/kanban?card=${row.id}`,
-    })),
+    ...cardRows.map((row) => {
+      const state = statesByBoard
+        ?.get(row.boardId)
+        ?.find((status) => status.key === row.column);
+      return {
+        kind: "card" as const,
+        id: row.id,
+        title: row.title,
+        meta: row.column,
+        metaLabel: state?.label ?? null,
+        metaColor: state?.color ?? null,
+        route: `/kanban?card=${row.id}`,
+      };
+    }),
     ...eventRows.map((row) => ({
       kind: "event" as const,
       id: row.id,

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { useI18n } from "../i18n";
+import { isHexColour, tintChipStyle } from "../lib/pillTint";
 
 /* ---------------------------------------------------------------------------
    ⌘K — "Jump to card, event, page or agent".
@@ -21,6 +22,10 @@ export type JumpResult = {
   id: string;
   title: string;
   meta: string | null;
+  /** Card hits: the board's OWN state label/colour for `meta`; the i18n key
+   *  table is only the fallback for a key no state row claims. */
+  metaLabel?: string | null;
+  metaColor?: string | null;
   route: string;
 };
 
@@ -118,10 +123,11 @@ export function JumpPalette({ open, onClose }: { open: boolean; onClose: () => v
   };
 
   /* A card's meta is its column key; an event's is an ISO start. Format the
-     first inline (translated), pass the second to the locale formatter. */
+     first from the board's OWN state row (i18n key table only as fallback),
+     pass the second to the locale formatter. */
   const metaFor = (hit: JumpResult): string | null => {
     if (!hit.meta) return null;
-    if (hit.kind === "card") return t(`cockpit.column.${hit.meta}`);
+    if (hit.kind === "card") return hit.metaLabel ?? t(`cockpit.column.${hit.meta}`);
     const at = new Date(hit.meta);
     if (Number.isNaN(at.getTime())) return null;
     return hit.kind === "event"
@@ -179,7 +185,18 @@ export function JumpPalette({ open, onClose }: { open: boolean; onClose: () => v
                 >
                   <span className={`jp-kind jp-kind--${hit.kind}`}>{kindLabel[hit.kind]}</span>
                   <span className="jp-title">{hit.title}</span>
-                  {metaFor(hit) && <span className="jp-meta">{metaFor(hit)}</span>}
+                  {metaFor(hit) && (
+                    <span
+                      className="jp-meta"
+                      style={
+                        hit.metaColor && isHexColour(hit.metaColor)
+                          ? { ...tintChipStyle(hit.metaColor, 0.32), padding: "1px 4px", borderRadius: 4 }
+                          : undefined
+                      }
+                    >
+                      {metaFor(hit)}
+                    </span>
+                  )}
                 </button>
               </li>
             ))}

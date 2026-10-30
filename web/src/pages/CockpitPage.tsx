@@ -14,7 +14,9 @@ import {
   type RecurringEventLike,
 } from "../lib/recurrence";
 import { levelAt, resolvePriorityLevels, type PriorityLevel } from "../lib/priorities";
+import { isHexColour, tintChipStyle } from "../lib/pillTint";
 import type {
+  BoardStatus,
   CockpitData,
   CockpitEvent,
   CockpitKanbanItem,
@@ -989,6 +991,7 @@ export function CockpitPage() {
             <QueuePanel
               cards={queueCards}
               levels={levels}
+              statuses={data?.kanban_statuses ?? []}
               openCount={totals?.open_cards ?? cards.length}
               ringPct={ringPct}
               now={now}
@@ -1433,6 +1436,7 @@ function NowRule({ now, tz }: { now: Date; tz?: string }) {
 function QueuePanel({
   cards,
   levels,
+  statuses,
   openCount,
   ringPct,
   now,
@@ -1450,6 +1454,10 @@ function QueuePanel({
 }: {
   cards: CockpitKanbanItem[];
   levels: PriorityLevel[];
+  /** The board's own states (key, label, colour) — the queue's pills read
+   *  these, never a fixed key table, so a renamed or recoloured state shows
+   *  as the owner wrote it. */
+  statuses: BoardStatus[];
   openCount: number;
   ringPct: number;
   now: Date;
@@ -1468,6 +1476,13 @@ function QueuePanel({
   const { t } = useI18n();
   const radius = 15;
   const circumference = 2 * Math.PI * radius;
+
+  /* Lane key -> the board's own row: one lookup per pill, rebuilt only when
+     the payload's states change. */
+  const statusByKey = useMemo(
+    () => new Map(statuses.map((status) => [status.key, status])),
+    [statuses]
+  );
 
   return (
     <section className="ck-panel ck-queue" aria-label={t("cockpit.myQueue")}>
@@ -1497,6 +1512,10 @@ function QueuePanel({
       ) : (
         <ul className="ck-q-list">
           {cards.map((card) => {
+            /* The pill reads the board's OWN state row: its label, its colour.
+               A key no row claims (state deleted under the card) falls back to
+               the i18n table further down. */
+            const state = statusByKey.get(card.column);
             const due = card.due_date ? new Date(card.due_date) : null;
             let dueText = "";
             if (due && !Number.isNaN(due.getTime())) {
@@ -1533,8 +1552,11 @@ function QueuePanel({
                   />
                   <span className="ck-q-body">
                     <span className="ck-q-top">
-                      <span className={`ck-q-pill ck-q-pill--${card.column}`}>
-                        {t(`cockpit.column.${card.column}`)}
+                      <span
+                        className={`ck-q-pill ck-q-pill--${card.column}`}
+                        style={state && isHexColour(state.color) ? tintChipStyle(state.color) : undefined}
+                      >
+                        {state?.label ?? t(`cockpit.column.${card.column}`)}
                       </span>
                       {showLevel && (
                         <span className="ck-q-p" style={{ color: level!.color }}>
