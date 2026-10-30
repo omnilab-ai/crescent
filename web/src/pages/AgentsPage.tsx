@@ -1211,6 +1211,12 @@ export function AgentsPage() {
     }
   }
 
+  /** Connect-header rename path: same route, same state patch as the row. */
+  async function renameMcpAgent(name: string): Promise<void> {
+    if (!mcpTarget?.agent) return;
+    await renameAgent(mcpTarget.agent.id, name);
+  }
+
   async function revokeAgent() {
     if (!revokeTarget) return;
     setBusy(true);
@@ -1818,6 +1824,7 @@ export function AgentsPage() {
             setMcpTarget(null);
             openCreate();
           }}
+          onRename={mcpTarget.agent ? renameMcpAgent : undefined}
         />
       )}
 

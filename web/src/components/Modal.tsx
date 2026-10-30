@@ -5,12 +5,18 @@ type ModalProps = {
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  /**
+   * Optional replacement for the header's <h2>, for dialogs whose title gains
+   * extra header controls (the connect kit's inline rename). `title` still
+   * drives the dialog's aria-label either way.
+   */
+  titleSlot?: ReactNode;
 };
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function Modal({ title, onClose, children, wide }: ModalProps) {
+export function Modal({ title, onClose, children, wide, titleSlot }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   /** element that had focus before the dialog opened, restored on close */
   const restoreRef = useRef<HTMLElement | null>(null);
@@ -83,7 +89,7 @@ export function Modal({ title, onClose, children, wide }: ModalProps) {
         tabIndex={-1}
       >
         <div className="modal-header">
-          <h2>{title}</h2>
+          {titleSlot ?? <h2>{title}</h2>}
           <button className="icon-btn" onClick={onClose} aria-label="Close">
             ×
           </button>
