@@ -634,6 +634,36 @@ export interface StateMessages {
   editorHint: string;
 }
 
+export interface SheetMessages {
+  filterTitle: string;
+  sortTitle: string;
+  esc: string;
+  match: string;
+  all: string;
+  any: string;
+  ofThese: string;
+  and: string;
+  or: string;
+  addRule: string;
+  addGroup: string;
+  addSort: string;
+  clear: string;
+  apply: string;
+  presets: string;
+  asc: string;
+  desc: string;
+  removeRule: string;
+  removeGroup: string;
+  removeSort: string;
+  moveUp: string;
+  moveDown: string;
+  combineAria: string;
+  summaryEmpty: string;
+  presetPriorityDue: string;
+  presetDuePriority: string;
+  presetNewest: string;
+}
+
 export interface Messages {
   nav: NavMessages;
   common: CommonMessages;
@@ -644,6 +674,7 @@ export interface Messages {
   ws: WsMessages;
   links: LinksMessages;
   state: StateMessages;
+  sheet: SheetMessages;
 }
 
 /** Recursive partial: a locale only has to carry the keys it really translates. */
@@ -1172,6 +1203,36 @@ export const EN: Messages = {
     movedOne: "{{count}} card moved to {{state}}.",
     stateDeleted: "State “{{state}}” deleted.",
     editorHint: "Deleting a state asks where its cards go — order is applied immediately.",
+  },
+  /* Mission board — the filter and sort settings sheets (stage 18). */
+  sheet: {
+    filterTitle: "Filter · this tab",
+    sortTitle: "Sort · this tab",
+    esc: "esc",
+    match: "Match",
+    all: "ALL",
+    any: "ANY",
+    ofThese: "of these",
+    and: "AND",
+    or: "OR",
+    addRule: "+ rule",
+    addGroup: "+ group",
+    addSort: "+ Add sort rule",
+    clear: "Clear",
+    apply: "Apply",
+    presets: "Presets",
+    asc: "asc",
+    desc: "desc",
+    removeRule: "Remove rule",
+    removeGroup: "Remove group",
+    removeSort: "Remove sort rule",
+    moveUp: "Move up",
+    moveDown: "Move down",
+    combineAria: "Combine filter rules with",
+    summaryEmpty: "No rules yet — every card shows",
+    presetPriorityDue: "Priority → Due",
+    presetDuePriority: "Due → Priority",
+    presetNewest: "Newest first",
   },
 };
 

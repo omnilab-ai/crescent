@@ -199,14 +199,31 @@ const viewSortSchema = z.object({
   dir: z.enum(["asc", "desc"]),
 });
 
+/** One node of a saved view's filter tree. Recursive, with no depth cap. */
+type ViewFilterGroupJson = {
+  mode?: "and" | "or";
+  rules?: { attr: string; op: string; value?: string | null }[];
+  groups?: ViewFilterGroupJson[];
+};
+
+const viewFilterGroupSchema: z.ZodType<ViewFilterGroupJson> = z.lazy(() =>
+  z.object({
+    mode: z.enum(["and", "or"]).optional(),
+    rules: z.array(viewFilterSchema).max(100).optional(),
+    groups: z.array(viewFilterGroupSchema).max(100).optional(),
+  })
+);
+
 const viewConfigSchema = z
   .object({
     column: z.string().trim().min(1).max(40).optional(),
     sort: z.enum(["position", "priority", "due", "created"]).optional(),
-    filters: z.array(viewFilterSchema).max(20).optional(),
-    sorts: z.array(viewSortSchema).max(2).optional(),
+    filters: z.array(viewFilterSchema).max(100).optional(),
+    sorts: z.array(viewSortSchema).max(50).optional(),
     /** how filters combine; omitted means "and" (the historic behaviour) */
     filterLogic: z.enum(["and", "or"]).optional(),
+    /** the root group's sub-groups; absent on every pre-groups config */
+    filterGroups: z.array(viewFilterGroupSchema).optional(),
   })
   .optional();
 
@@ -486,6 +503,79 @@ function viewFiltersPass(
   return logic === "or"
     ? filters.some((rule) => viewRulePasses(unread, rule))
     : filters.every((rule) => viewRulePasses(unread, rule));
+}
+
+/**
+ * A saved view's whole filter tree, evaluated against one card. Empty groups
+ * are neutral (they pass). Every rule the server cannot read still passes
+ * (`viewRulePasses` returns true for non-`unread` attrs), so a grouped view can
+ * never hide a card the client would show — and an Unread rule nested inside a
+ * group filters here exactly like a root-level one.
+ */
+function viewGroupPasses(
+  unread: boolean,
+  rules: ViewFilterRule[] | undefined,
+  groups: ViewFilterGroupJson[] | undefined,
+  logic: "and" | "or"
+): boolean {
+  const parts = [
+    ...(rules ?? []).map((rule) => viewRulePasses(unread, rule)),
+    ...(groups ?? []).map((group) =>
+      viewGroupPasses(unread, group.rules, group.groups, group.mode === "or" ? "or" : "and")
+    ),
+  ];
+  if (!parts.length) return true;
+  return logic === "or" ? parts.some(Boolean) : parts.every(Boolean);
+}
+
+/** A saved-view filter tree as it is only ever read for tag scrubbing. */
+type ScrubFilterRule = { attr?: string; value?: string | null };
+type ScrubFilterGroup = {
+  mode?: "and" | "or";
+  rules?: ScrubFilterRule[];
+  groups?: ScrubFilterGroup[];
+};
+
+function ruleNamesTag(rule: ScrubFilterRule | null | undefined, tag: string): boolean {
+  return (
+    typeof rule?.attr === "string" &&
+    /^(tags?|labels?)$/i.test(rule.attr) &&
+    rule?.value === tag
+  );
+}
+
+/** Drop tag-shaped rules naming `tag` from a group and every nested group. */
+function scrubTagFromGroup(
+  group: ScrubFilterGroup,
+  tag: string
+): { group: ScrubFilterGroup; changed: boolean } {
+  let changed = false;
+  let rules = group.rules;
+  if (Array.isArray(rules)) {
+    const kept = rules.filter((rule) => !ruleNamesTag(rule, tag));
+    if (kept.length !== rules.length) {
+      changed = true;
+      rules = kept;
+    }
+  }
+  let groups = group.groups;
+  if (Array.isArray(groups)) {
+    const next = groups.map((sub) => {
+      const scrubbed = scrubTagFromGroup(sub, tag);
+      if (scrubbed.changed) changed = true;
+      return scrubbed.group;
+    });
+    if (changed) groups = next;
+  }
+  if (!changed) return { group, changed: false };
+  return {
+    group: {
+      ...group,
+      ...(rules !== undefined ? { rules } : {}),
+      ...(groups !== undefined ? { groups } : {}),
+    },
+    changed: true,
+  };
 }
 
 /** One parsed API-level filter request, or the error to answer with instead. */
@@ -1259,6 +1349,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     //                   and no client, evaluated here and strict about it
     // With neither, the payload is every card, exactly as before.
     let filters: ViewFilterRule[] = [];
+    let filterGroups: ViewFilterGroupJson[] = [];
     let filterLogic: "and" | "or" = "and";
     const requestedViewId = c.req.query("view");
     const rawFilters = c.req.query("filters");
@@ -1290,9 +1381,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       }
       const cfg = requested.config as {
         filters?: ViewFilterRule[];
+        filterGroups?: ViewFilterGroupJson[];
         filterLogic?: "and" | "or";
       } | null;
       filters = cfg?.filters ?? [];
+      filterGroups = cfg?.filterGroups ?? [];
       filterLogic = cfg?.filterLogic === "or" ? "or" : "and";
     }
     // ONE query, with the reader's card_reads row LEFT JOINed in: read state
@@ -1313,7 +1406,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .orderBy(cards.position);
     const visible = cardRows
       .map((row) => ({ ...row, unread: isUnread(row.card, row.lastOpenedAt, userId) }))
-      .filter((row) => viewFiltersPass(row.unread, filters, filterLogic));
+      .filter((row) =>
+        requestedViewId
+          ? viewGroupPasses(row.unread, filters, filterGroups, filterLogic)
+          : viewFiltersPass(row.unread, filters, filterLogic)
+      );
     const visibleCards = visible.map((row) => row.card);
     const names = await loadAssigneeNamesForCards(visibleCards);
     const blockedIds = await loadBlockedCardIds(visibleCards);
@@ -1736,21 +1833,43 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const viewRows = await db.select().from(boardViews).where(eq(boardViews.boardId, boardId));
     let viewsScrubbed = 0;
     for (const row of viewRows) {
-      const cfg = row.config as { filters?: { attr?: string; value?: string }[] } | null;
-      const filters = cfg?.filters;
-      if (!Array.isArray(filters) || !filters.length) continue;
-      const kept = filters.filter(
-        (rule) =>
-          !(
-            typeof rule?.attr === "string" &&
-            /^(tags?|labels?)$/i.test(rule.attr) &&
-            rule?.value === tag
-          )
-      );
-      if (kept.length === filters.length) continue;
+      const cfg = row.config as {
+        filters?: ScrubFilterRule[];
+        filterGroups?: ScrubFilterGroup[];
+      } | null;
+      if (!cfg) continue;
+      let filters = cfg.filters;
+      let filterGroups = cfg.filterGroups;
+      let changed = false;
+      if (Array.isArray(filters)) {
+        const kept = filters.filter((rule) => !ruleNamesTag(rule, tag));
+        if (kept.length !== filters.length) {
+          filters = kept;
+          changed = true;
+        }
+      }
+      if (Array.isArray(filterGroups)) {
+        let groupsChanged = false;
+        const next = filterGroups.map((group) => {
+          const scrubbed = scrubTagFromGroup(group, tag);
+          if (scrubbed.changed) groupsChanged = true;
+          return scrubbed.group;
+        });
+        if (groupsChanged) {
+          filterGroups = next;
+          changed = true;
+        }
+      }
+      if (!changed) continue;
       await db
         .update(boardViews)
-        .set({ config: { ...(cfg as object), filters: kept } as never })
+        .set({
+          config: {
+            ...(cfg as object),
+            ...(filters !== undefined ? { filters } : {}),
+            ...(filterGroups !== undefined ? { filterGroups } : {}),
+          } as never,
+        })
         .where(eq(boardViews.id, row.id));
       viewsScrubbed++;
     }

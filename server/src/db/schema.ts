@@ -418,6 +418,18 @@ export const cardFieldValues = pgTable(
 );
 
 /**
+ * A saved view's filter rules can nest. The root group is the historic
+ * `{ filters, filterLogic }` pair; `filterGroups` holds only its sub-groups,
+ * so a config written before groups existed still reads exactly as before.
+ * Recursive by design — there is no depth cap anywhere.
+ */
+type ViewFilterGroupJson = {
+  mode?: "and" | "or";
+  rules?: { attr: string; op: string; value?: string | null }[];
+  groups?: ViewFilterGroupJson[];
+};
+
+/**
  * Tabs over the same board: every view is a saved board configuration (which
  * column to group by, how to sort). The cards are shared, the view config is
  * not — same idea as a Notion database with several views.
@@ -435,10 +447,14 @@ export const boardViews = pgTable("board_views", {
     .$type<{
       column?: string;
       sort?: "position" | "priority" | "due" | "created";
-      /** AND-combined filter rules the client applies client-side. */
+      /** Root filter rules the client applies client-side. */
       filters?: { attr: string; op: string; value?: string | null }[];
-      /** Up to two client-side sort rules. */
+      /** Root group's sub-groups; recursive, no depth cap. */
+      filterGroups?: ViewFilterGroupJson[];
+      /** Client-side sort rules, applied in order. */
       sorts?: { attr: string; dir: "asc" | "desc" }[];
+      /** How the root group's children combine; omitted means "and". */
+      filterLogic?: "and" | "or";
     }>()
     .default(sql`'{}'::jsonb`)
     .notNull(),
