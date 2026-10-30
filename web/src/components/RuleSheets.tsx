@@ -344,6 +344,13 @@ const RULES_SHEET_CSS = `
   padding: 12px 18px 15px;
   border-top: 1px solid var(--kb-hair);
 }
+/* the global .btn is width:100% (mobile form default) — inside the sheet's
+   one-row footer the buttons must sit side by side, per the renders */
+.kb-config-foot .btn,
+.kb-config-foot .kb-sheet-add {
+  width: auto;
+  flex: 0 0 auto;
+}
 .kb-sheet-add {
   appearance: none;
   padding: 6px 11px;
