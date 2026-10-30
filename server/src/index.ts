@@ -182,6 +182,19 @@ app.onError((err, c) => {
   );
 });
 
+/**
+ * Boot-sweep failures used to be logged as `err.message` only — and for a
+ * DrizzleQueryError that message is just the SQL plus its params, so the real
+ * Postgres complaint (the part that tells you *why*) never reached the log.
+ * Prefer the `cause` (the PostgresError) and keep the failing SQL behind it.
+ */
+function describeSweepError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: unknown }).cause;
+  if (cause instanceof Error) return `${cause.message} | ${err.message}`;
+  return err.message;
+}
+
 if (config.nodeEnv !== "test") {
   // Personal spaces are structural: every user needs one before any board,
   // event or page can be filed under it. Idempotent, never fatal.
@@ -194,7 +207,7 @@ if (config.nodeEnv !== "test") {
     .catch((err: unknown) => {
       console.error(
         "[crescent] personal space sweep failed:",
-        err instanceof Error ? err.message : err
+        describeSweepError(err)
       );
     });
 
@@ -203,14 +216,12 @@ if (config.nodeEnv !== "test") {
   // tasks that reference it. Never fatal, never destructive.
   void backfillPageCardLinks()
     .then((inserted) => {
-      if (inserted > 0) {
-        console.log(`[crescent] backfilled ${inserted} card<->page link(s)`);
-      }
+      console.log(`[crescent] links backfill: ok (${inserted} row(s) migrated)`);
     })
     .catch((err: unknown) => {
       console.error(
         "[crescent] links backfill failed:",
-        err instanceof Error ? err.message : err
+        describeSweepError(err)
       );
     });
 
@@ -228,7 +239,7 @@ if (config.nodeEnv !== "test") {
     .catch((err: unknown) => {
       console.error(
         "[crescent] completed_at backfill failed:",
-        err instanceof Error ? err.message : err
+        describeSweepError(err)
       );
     });
 
@@ -236,12 +247,16 @@ if (config.nodeEnv !== "test") {
   // that forgot its cleanup (or raw SQL) leaves rows pointing at nothing.
   // Every reader filters those out anyway; this sweep is the broom. Never
   // fatal.
-  void cleanupOrphanLinks().catch((err: unknown) => {
-    console.error(
-      "[crescent] links orphan sweep failed:",
-      err instanceof Error ? err.message : err
-    );
-  });
+  void cleanupOrphanLinks()
+    .then((swept) => {
+      console.log(`[crescent] links orphan sweep: ok (${swept} row(s) removed)`);
+    })
+    .catch((err: unknown) => {
+      console.error(
+        "[crescent] links orphan sweep failed:",
+        describeSweepError(err)
+      );
+    });
 
   // Terminal states carry an archive timer; this interval is what actually
   // removes a card from the board when its timer runs out. ARCHIVE ONLY — the
@@ -251,14 +266,12 @@ if (config.nodeEnv !== "test") {
   const runArchiveSweep = () => {
     void archiveExpiredCards()
       .then((archived) => {
-        if (archived > 0) {
-          console.log(`[crescent] archive sweep: ${archived} card(s) archived`);
-        }
+        console.log(`[crescent] archive sweep: ok (${archived} card(s) archived)`);
       })
       .catch((err: unknown) => {
         console.error(
           "[crescent] archive sweep failed:",
-          err instanceof Error ? err.message : err
+          describeSweepError(err)
         );
       });
   };

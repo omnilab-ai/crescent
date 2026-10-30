@@ -33,10 +33,17 @@ export const ARCHIVE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 /** Returns how many cards were archived; 0 is the normal answer. */
 export async function archiveExpiredCards(now: Date = new Date()): Promise<number> {
+  // Params go through drizzle's raw `sql` straight into postgres.js, which
+  // only serialises string/Buffer parameters — a live `Date` object throws
+  // `The "string" argument must be of type string or an instance of Buffer …
+  // Received an instance of Date` before the query ever reaches PG. An ISO
+  // string is what `$n::timestamptz` wants anyway: unambiguous, UTC, and it
+  // cannot drift between the two `$n` uses below.
+  const iso = now.toISOString();
   const rows = (await db.execute(sql`
     WITH archived AS (
       UPDATE cards
-         SET archived_at = ${now}::timestamptz
+         SET archived_at = ${iso}::timestamptz
        WHERE archived_at IS NULL
          AND EXISTS (
                SELECT 1
@@ -44,7 +51,7 @@ export async function archiveExpiredCards(now: Date = new Date()): Promise<numbe
                 WHERE s.board_id = cards.board_id
                   AND s.column_key = cards.column
                   AND s.archive_after_days IS NOT NULL
-                  AND cards.column_entered_at + make_interval(days => s.archive_after_days) < ${now}::timestamptz
+                  AND cards.column_entered_at + make_interval(days => s.archive_after_days) < ${iso}::timestamptz
              )
       RETURNING cards.id
     ), gone AS (

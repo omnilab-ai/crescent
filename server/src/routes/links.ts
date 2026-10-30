@@ -309,6 +309,10 @@ export async function backfillPageCardLinks(): Promise<number> {
   // Remove the source rows for anything that now lives in `links`, so the two
   // stores never hold the same relation twice (the card peek would show it
   // twice, and a delete from one side would strand the other copy).
+  // NOTE: `links.b_id` is uuid and `substring()` returns text, so the raw
+  // comparison must cast — `uuid = text` has no operator in PG. The regex
+  // above already proves the substring is a uuid (hex only, `~*` accepts upper
+  // case too, and PG's uuid input does as well), so the cast cannot throw.
   await db.execute(sql`
     delete from card_links cl
      where cl.kind in ('page', 'workspace')
@@ -316,7 +320,7 @@ export async function backfillPageCardLinks(): Promise<number> {
        and exists (
          select 1 from links l
           where l.a_type = 'card' and l.a_id = cl.card_id
-            and l.b_type = 'page' and l.b_id = substring(cl.href, 6)
+            and l.b_type = 'page' and l.b_id = substring(cl.href, 6)::uuid
        )
   `);
 
@@ -330,15 +334,19 @@ export async function backfillPageCardLinks(): Promise<number> {
  * that resolves for nobody is dead weight, so sweep it once at boot.
  */
 export async function cleanupOrphanLinks(): Promise<number> {
+  // Every id column here is uuid (links.a_id/b_id and cards/pages/events.id),
+  // so compare them directly: `text = uuid` has no operator in PG, which is
+  // exactly what made the old `id::text = l.a_id` form fail on every boot.
+  // uuid = uuid also keeps the PK lookup indexed, unlike casting both sides.
   const result = (await db.execute(sql`
     with orphaned as (
       select l.id from links l
-       where (l.a_type = 'card'   and not exists (select 1 from cards   c where c.id::text = l.a_id))
-          or (l.b_type = 'card'   and not exists (select 1 from cards   c where c.id::text = l.b_id))
-          or (l.a_type = 'page'   and not exists (select 1 from pages   p where p.id::text = l.a_id))
-          or (l.b_type = 'page'   and not exists (select 1 from pages   p where p.id::text = l.b_id))
-          or (l.a_type = 'event'  and not exists (select 1 from events  e where e.id::text = l.a_id))
-          or (l.b_type = 'event'  and not exists (select 1 from events  e where e.id::text = l.b_id))
+       where (l.a_type = 'card'   and not exists (select 1 from cards   c where c.id = l.a_id))
+          or (l.b_type = 'card'   and not exists (select 1 from cards   c where c.id = l.b_id))
+          or (l.a_type = 'page'   and not exists (select 1 from pages   p where p.id = l.a_id))
+          or (l.b_type = 'page'   and not exists (select 1 from pages   p where p.id = l.b_id))
+          or (l.a_type = 'event'  and not exists (select 1 from events  e where e.id = l.a_id))
+          or (l.b_type = 'event'  and not exists (select 1 from events  e where e.id = l.b_id))
       limit 1000
     ), gone as (
       delete from links where id in (select id from orphaned) returning id
