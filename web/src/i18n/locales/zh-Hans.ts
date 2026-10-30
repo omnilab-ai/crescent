@@ -74,6 +74,18 @@ const zhHans: LocaleMessages = {
     emailFallback: "你的邮箱",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "队列筛选 — 此处显示的内容",
+    queueSortAria: "队列排序 — 优先级顺序",
+    queueShows: "显示：",
+    queueSorts: "排序：",
+    queueShowsAll: "所有卡片",
+    queueSortsNone: "看板顺序",
+    queueAttrStatus: "状态",
+    queueAttrPriority: "优先级",
+    queueAttrDue: "截止",
+    queueAttrTitle: "标题",
+    queueSaveError: "规则未保存 — 队列仍使用之前的规则。",
     pendingTasks: "待办任务",
     upcoming: "即将开始",
     noEvents: "暂无安排",
@@ -278,6 +290,10 @@ const zhHans: LocaleMessages = {
     presetPriorityDue: "优先级 → 截止日期",
     presetDuePriority: "截止日期 → 优先级",
     presetNewest: "最新优先",
+    queueFilterTitle: "队列 · 此处显示的内容",
+    queueSortTitle: "队列 · 优先级顺序",
+    queueFilterNote: "仅适用于此组件 — 看板保留自己的规则。",
+    queueSortNote: "队列按此顺序列出前 4 张卡片 — “3 个进行中”统计全部。",
   },
 };
 

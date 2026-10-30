@@ -74,6 +74,18 @@ const es: LocaleMessages = {
     emailFallback: "tu correo",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Filtro de cola — qué se muestra aquí",
+    queueSortAria: "Orden de cola — orden de prioridad",
+    queueShows: "muestra:",
+    queueSorts: "ordena:",
+    queueShowsAll: "todas las tarjetas",
+    queueSortsNone: "orden del tablero",
+    queueAttrStatus: "Estado",
+    queueAttrPriority: "Prioridad",
+    queueAttrDue: "Vence",
+    queueAttrTitle: "Título",
+    queueSaveError: "Reglas no guardadas — la cola mantiene sus reglas anteriores.",
     pendingTasks: "Tareas pendientes",
     upcoming: "Próximamente",
     noEvents: "Nada programado",
@@ -278,6 +290,10 @@ const es: LocaleMessages = {
     presetPriorityDue: "Prioridad → Vencimiento",
     presetDuePriority: "Vencimiento → Prioridad",
     presetNewest: "Más recientes primero",
+    queueFilterTitle: "Cola · qué se muestra aquí",
+    queueSortTitle: "Cola · orden de prioridad",
+    queueFilterNote: "Se aplica solo a este widget — el tablero mantiene sus propias reglas.",
+    queueSortNote: "La cola lista las primeras 4 tarjetas en este orden — «3 abiertas» las cuenta todas.",
   },
 };
 

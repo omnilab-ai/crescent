@@ -74,6 +74,18 @@ const de: LocaleMessages = {
     emailFallback: "Ihre E-Mail",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Warteschlangen-Filter — was hier erscheint",
+    queueSortAria: "Warteschlangen-Sortierung — Prioritätenreihenfolge",
+    queueShows: "zeigt:",
+    queueSorts: "sortiert:",
+    queueShowsAll: "alle Karten",
+    queueSortsNone: "Board-Reihenfolge",
+    queueAttrStatus: "Status",
+    queueAttrPriority: "Priorität",
+    queueAttrDue: "Fällig",
+    queueAttrTitle: "Titel",
+    queueSaveError: "Regeln nicht gespeichert — die Warteschlange behält ihre bisherigen Regeln.",
     pendingTasks: "Offene Aufgaben",
     upcoming: "Anstehend",
     noEvents: "Nichts geplant",
@@ -415,6 +427,10 @@ const de: LocaleMessages = {
     presetPriorityDue: "Priorität → Fällig",
     presetDuePriority: "Fällig → Priorität",
     presetNewest: "Neueste zuerst",
+    queueFilterTitle: "Warteschlange · was hier erscheint",
+    queueSortTitle: "Warteschlange · Prioritätenreihenfolge",
+    queueFilterNote: "Gilt nur für dieses Widget — das Board behält seine eigenen Regeln.",
+    queueSortNote: "Die Warteschlange zeigt die ersten 4 Karten in dieser Reihenfolge — „3 offen“ zählt sie alle.",
   },
 };
 

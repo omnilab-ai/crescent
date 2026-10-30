@@ -74,6 +74,18 @@ const th: LocaleMessages = {
     emailFallback: "อีเมลของคุณ",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "ตัวกรองคิว — สิ่งที่แสดงที่นี่",
+    queueSortAria: "การจัดเรียงคิว — ลำดับความสำคัญ",
+    queueShows: "แสดง:",
+    queueSorts: "จัดเรียง:",
+    queueShowsAll: "การ์ดทั้งหมด",
+    queueSortsNone: "ลำดับบอร์ด",
+    queueAttrStatus: "สถานะ",
+    queueAttrPriority: "ความสำคัญ",
+    queueAttrDue: "กำหนดส่ง",
+    queueAttrTitle: "ชื่อ",
+    queueSaveError: "ไม่ได้บันทึกกฎ — คิวยังคงใช้กฎเดิม",
     pendingTasks: "งานที่ค้างอยู่",
     upcoming: "กำลังจะมาถึง",
     noEvents: "ยังไม่มีกำหนดการ",
@@ -278,6 +290,10 @@ const th: LocaleMessages = {
     presetPriorityDue: "ลำดับความสำคัญ → กำหนดส่ง",
     presetDuePriority: "กำหนดส่ง → ลำดับความสำคัญ",
     presetNewest: "ใหม่ที่สุดก่อน",
+    queueFilterTitle: "คิว · สิ่งที่แสดงที่นี่",
+    queueSortTitle: "คิว · ลำดับความสำคัญ",
+    queueFilterNote: "มีผลกับวิดเจตนี้เท่านั้น — บอร์ดยังคงใช้กฎของตัวเอง",
+    queueSortNote: "คิวแสดงการ์ด 4 ใบแรกตามลำดับนี้ — '3 เปิด' นับการ์ดทั้งหมด",
   },
 };
 

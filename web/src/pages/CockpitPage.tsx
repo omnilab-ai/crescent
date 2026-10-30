@@ -15,6 +15,19 @@ import {
 } from "../lib/recurrence";
 import { levelAt, resolvePriorityLevels, type PriorityLevel } from "../lib/priorities";
 import { isHexColour, tintChipStyle } from "../lib/pillTint";
+import { FilterRulesSheet, SortRulesSheet } from "../components/RuleSheets";
+import {
+  applyFilters,
+  applySorts,
+  filterSummarySegments,
+  formatDue,
+  priorityLevelAt,
+  priorityRuleDraft,
+  priorityRuleWeight,
+  type FiltAttr,
+  type ViewConfigBag,
+  type ViewFilter,
+} from "../lib/rules";
 import type {
   BoardStatus,
   CockpitData,
@@ -339,6 +352,69 @@ function findFreeSpot(existing: { x: number; y: number }[]): { x: number; y: num
 }
 
 /* ---------------------------------------------------------------------------
+   The queue's own rules live in the same per-user prefs bag every other page
+   uses (GET/PATCH /api/user/prefs), under one key: `queueRules`. Nothing here
+   writes them unless the owner actually opens a sheet and applies a change —
+   until then the queue runs defaultQueueRules(), which is today's shipped
+   behaviour expressed as data.
+   --------------------------------------------------------------------------- */
+
+/** prefs.queueRules → a view config. Anything unreadable is "not saved". */
+function readQueueRules(raw: unknown): ViewConfigBag | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const cfg = raw as ViewConfigBag;
+  return {
+    filters: Array.isArray(cfg.filters) ? cfg.filters : [],
+    filterGroups: Array.isArray(cfg.filterGroups) ? cfg.filterGroups : [],
+    filterLogic: cfg.filterLogic === "or" ? "or" : "and",
+    sorts: Array.isArray(cfg.sorts) ? cfg.sorts : [],
+  };
+}
+
+/**
+ * The states a card is no longer open in, read off the rows the cockpit
+ * actually sends (key / label / colour — the board page's richer statuses are
+ * a different endpoint). Same two rules the board applies: a state with an
+ * archive timer, plus the completion one (`done`, else the last by position).
+ *
+ * A missing archiveAfterDays is NOT a missing terminal flag here — the cockpit
+ * rows never carry it, and `undefined !== null` is true, so the shared
+ * closedStatusKeys() would call every state on the board finished and filter
+ * the queue down to nothing.
+ */
+function queueClosedKeys(statuses: BoardStatus[]): string[] {
+  const rows = statuses as (BoardStatus & { archiveAfterDays?: number | null })[];
+  const keys = rows.map((row) => String(row.key));
+  const completion = keys.includes("done") ? "done" : keys[keys.length - 1] ?? "";
+  const closed = rows.filter((row) => row.archiveAfterDays != null).map((row) => String(row.key));
+  if (completion) closed.push(completion);
+  return [...new Set(closed)];
+}
+
+/**
+ * What the queue showed before it was configurable: every card the server
+ * sends (the payload already excludes every finished state), ordered by
+ * priority weight and then by the next due stamp.
+ *
+ * The filter restates the server's rule as data — "not finished", one `is_not`
+ * per closed state, ANDed — so the default always names real states instead of
+ * assuming a lane is called "done", and so Clearing the filters is a deliberate
+ * act rather than the status quo.
+ */
+function defaultQueueRules(statuses: BoardStatus[]): ViewConfigBag {
+  const finished = queueClosedKeys(statuses);
+  return {
+    filters: finished.map((key) => ({ attr: "column", op: "is_not", value: key })),
+    filterGroups: [],
+    filterLogic: "and",
+    sorts: [
+      { attr: "priority", dir: "desc" },
+      { attr: "dueDate", dir: "asc" },
+    ],
+  };
+}
+
+/* ---------------------------------------------------------------------------
    Page
    ------------------------------------------------------------------------- */
 
@@ -560,18 +636,126 @@ export function CockpitPage() {
 
   const cards = useMemo<CockpitKanbanItem[]>(() => data?.kanban_items ?? [], [data]);
   const levels = useMemo<PriorityLevel[]>(() => resolvePriorityLevels(data?.priorities), [data]);
+  const statuses = useMemo<BoardStatus[]>(() => data?.kanban_statuses ?? [], [data]);
 
-  /* The board sorts by raw index; the deck sorts by the level's WEIGHT (a
+  /* ---------- the queue's own rules (stage 22b) ---------- */
+
+  /* null = this user has never saved any, so the queue runs the defaults.
+     Read once on mount; a prefs row we cannot read just reads as "none". */
+  const [queueRules, setQueueRules] = useState<ViewConfigBag | null>(null);
+  const [queueRulesError, setQueueRulesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs");
+        if (!cancelled) setQueueRules(readQueueRules(res?.prefs?.queueRules));
+      } catch {
+        /* No prefs row yet (or no endpoint): the defaults ARE today's queue. */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const defaultRules = useMemo(() => defaultQueueRules(statuses), [statuses]);
+  const queueConfig = queueRules ?? defaultRules;
+
+  /* The sheets only learn what a field is from the attrs handed to them. These
+     four are what a queue card carries; `column` options come from the board's
+     real states, so renaming a state moves both the pills and the rules. */
+  const queueAttrs = useMemo<FiltAttr<CockpitKanbanItem>[]>(() => {
+    const seen = new Set<string>();
+    const priorities = levels
+      .filter((level) => {
+        const key = String(level.value);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((level) => ({ value: String(level.value), label: level.label }));
+    return [
+      {
+        code: "column",
+        label: t("cockpit.queueAttrStatus"),
+        kind: "column",
+        get: (card) => card.column,
+        options: statuses.map((status) => ({ value: status.key, label: status.label })),
+      },
+      {
+        code: "priority",
+        label: t("cockpit.queueAttrPriority"),
+        kind: "priority",
+        get: (card) => card.priority,
+        /* A card's priority is a POSITIONAL index into the account's levels,
+           and a priority RULE is stored as the level's WEIGHT — never its
+           index, so a renamed or re-weighted level still matches the same
+           cards. Read the card side through levelAt directly: priorityWeight()
+           in lib/rules reads any raw ≤ 1 as a legacy pre-13 weight, which
+           would rank "Low" (index 1) as if it had none. */
+        weightOf: (raw) => levelAt(levels, Number(raw))?.value ?? 0,
+        ruleWeightOf: (raw) => priorityRuleWeight(levels, raw),
+        isNoneOf: (raw) => priorityLevelAt(levels, raw) === null,
+        options: priorities,
+        optionValueOf: (raw) => priorityRuleDraft(levels, raw),
+      },
+      {
+        code: "dueDate",
+        label: t("cockpit.queueAttrDue"),
+        kind: "date",
+        cardKey: "dueDate",
+        get: (card) => card.due_date,
+      },
+      {
+        code: "title",
+        label: t("cockpit.queueAttrTitle"),
+        kind: "text",
+        get: (card) => card.title,
+      },
+    ];
+  }, [levels, statuses, t]);
+
+  /* Applying a sheet is the only write: merge into whatever config is in
+     effect and send the WHOLE thing back to this user's prefs row (the route
+     merges the bag key, so other prefs are untouched). A failed save leaves
+     the previous rules on screen and says so, instead of pretending it stuck. */
+  async function patchQueueRules(patch: Partial<ViewConfigBag>) {
+    const next: ViewConfigBag = {
+      filters: patch.filters ?? queueConfig.filters ?? [],
+      filterGroups: patch.filterGroups ?? queueConfig.filterGroups ?? [],
+      filterLogic: patch.filterLogic ?? queueConfig.filterLogic ?? "and",
+      sorts: patch.sorts ?? queueConfig.sorts ?? [],
+    };
+    setQueueRulesError(null);
+    try {
+      const res = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs", {
+        method: "PATCH",
+        body: JSON.stringify({ queueRules: next }),
+      });
+      setQueueRules(readQueueRules(res?.prefs?.queueRules) ?? next);
+    } catch {
+      setQueueRulesError(t("cockpit.queueSaveError"));
+    }
+  }
+
+  /* The board sorts by raw index; the queue sorts by the level's WEIGHT (a
      renamed or re-weighted level must not reorder the queue by accident), then
-     by the next due stamp. */
-  const queueCards = useMemo<CockpitKanbanItem[]>(() => {
-    const weight = (index: number) => levels[index]?.value ?? 0;
-    const dueAt = (card: CockpitKanbanItem) =>
-      card.due_date ? Date.parse(card.due_date) : Number.POSITIVE_INFINITY;
-    return [...cards]
-      .sort((a, b) => weight(b.priority) - weight(a.priority) || dueAt(a) - dueAt(b))
-      .slice(0, QUEUE_ROWS);
-  }, [cards, levels]);
+     by the next due stamp — which is exactly what the default sorts say, with
+     the payload's own order as the tie-break (the same stability the hand-
+     rolled sort fell back to). applySorts runs EVERY saved rule — no cap — and
+     only then does the panel take the first QUEUE_ROWS; the open count above
+     it still counts every open card, which is what the sheet's note promises. */
+  const queueCards = useMemo<CockpitKanbanItem[]>(
+    () =>
+      applySorts(
+        applyFilters(cards, queueConfig, queueAttrs),
+        queueConfig.sorts ?? [],
+        queueAttrs
+      ).slice(0, QUEUE_ROWS),
+    [cards, queueConfig, queueAttrs]
+  );
   const doneToday = totals?.done_today ?? 0;
   const dueToday = totals?.due_today ?? 0;
   const ringPct =
@@ -991,7 +1175,11 @@ export function CockpitPage() {
             <QueuePanel
               cards={queueCards}
               levels={levels}
-              statuses={data?.kanban_statuses ?? []}
+              statuses={statuses}
+              config={queueConfig}
+              attrs={queueAttrs}
+              rulesError={queueRulesError}
+              onRulesChange={patchQueueRules}
               openCount={totals?.open_cards ?? cards.length}
               ringPct={ringPct}
               now={now}
@@ -1435,6 +1623,10 @@ function QueuePanel({
   cards,
   levels,
   statuses,
+  config,
+  attrs,
+  rulesError,
+  onRulesChange,
   openCount,
   ringPct,
   now,
@@ -1456,6 +1648,14 @@ function QueuePanel({
    *  these, never a fixed key table, so a renamed or recoloured state shows
    *  as the owner wrote it. */
   statuses: BoardStatus[];
+  /** The saved rules in effect (this user's `queueRules`, or the defaults). */
+  config: ViewConfigBag;
+  /** What the sheets are told a field is — status, priority, due, title. */
+  attrs: FiltAttr<CockpitKanbanItem>[];
+  /** Set when the last save failed, so the strip never lies about persistence. */
+  rulesError: string | null;
+  /** Merge a change into the config and persist it per-user. */
+  onRulesChange: (patch: Partial<ViewConfigBag>) => void;
   openCount: number;
   ringPct: number;
   now: Date;
@@ -1475,6 +1675,9 @@ function QueuePanel({
   const radius = 15;
   const circumference = 2 * Math.PI * radius;
 
+  /* Which sheet, if any, is open over this widget. */
+  const [sheet, setSheet] = useState<"filter" | "sort" | null>(null);
+
   /* Lane key -> the board's own row: one lookup per pill, rebuilt only when
      the payload's states change. */
   const statusByKey = useMemo(
@@ -1482,12 +1685,95 @@ function QueuePanel({
     [statuses]
   );
 
+  /* The same value formatter the sheet uses for its rule rows, so the chip's
+     wording is literally what the sheet shows — derived from the saved rules,
+     never typed by hand. */
+  function ruleValue(rule: ViewFilter): string {
+    const raw = rule.value ?? "";
+    const attr = attrs.find((candidate) => candidate.code === rule.attr);
+    if (!attr) return raw;
+    if (attr.kind === "date" || attr.kind === "datetime") return raw ? formatDue(raw) : "";
+    const option = attr.options?.find((candidate) => candidate.value === raw);
+    if (option) return option.label;
+    return attr.labelOf ? attr.labelOf(raw) : raw;
+  }
+
+  /* "shows: …" — every complete rule in the saved filter, in the owner's own
+     labels. Nothing saved (or nothing that survives a state rename) reads as
+     "every card", which is also the truth. */
+  const showsText =
+    filterSummarySegments(
+      {
+        mode: config.filterLogic === "or" ? "or" : "and",
+        rules: config.filters ?? [],
+        groups: config.filterGroups ?? [],
+      },
+      attrs,
+      ruleValue,
+      t
+    )
+      .map((segment) => segment.text)
+      .join("")
+      .trim() || t("cockpit.queueShowsAll");
+
+  /* "sorts: …" — rule 1, rule 2, rule 3… The queue runs every saved rule; only
+     the rendering knows how to say its direction. */
+  const sortsText =
+    (config.sorts ?? [])
+      .filter((rule) => rule.attr)
+      .map(
+        (rule) =>
+          `${attrs.find((candidate) => candidate.code === rule.attr)?.label ?? rule.attr} ${
+            rule.dir === "desc" ? t("sheet.desc") : t("sheet.asc")
+          }`
+      )
+      .join(" · ") || t("cockpit.queueSortsNone");
+
   return (
     <section className="ck-panel ck-queue" aria-label={t("cockpit.myQueue")}>
       <header className="ck-panel-head">
         <span className="ck-panel-title">{t("cockpit.myQueue")}</span>
         <button type="button" className="ck-panel-meta ck-panel-meta--button" onClick={onOpenBoard}>
           {t("cockpit.openCount", { count: openCount })}
+        </button>
+        {/* What shows here / priority order — the same sheets the board opens. */}
+        <button
+          type="button"
+          className="ck-q-btn"
+          aria-label={t("cockpit.queueFilterAria")}
+          aria-pressed={sheet === "filter"}
+          onClick={() => setSheet(sheet === "filter" ? null : "filter")}
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            aria-hidden="true"
+          >
+            <path d="M2 3h12l-4.6 5.4V13L6.6 11.6V8.4z" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="ck-q-btn"
+          aria-label={t("cockpit.queueSortAria")}
+          aria-pressed={sheet === "sort"}
+          onClick={() => setSheet(sheet === "sort" ? null : "sort")}
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            aria-hidden="true"
+          >
+            <path d="M4 3v10M4 13l-2.2-2.4M4 13l2.2-2.4M11 13V3M11 3l-2.2 2.4M11 3l2.2 2.4" />
+          </svg>
         </button>
         {/* Done today vs (done today + still due): a real completion ratio. */}
         <span className="ck-ring" role="img" aria-label={`${ringPct}%`}>
@@ -1504,6 +1790,57 @@ function QueuePanel({
           <span className="ck-ring-pct">{ringPct}%</span>
         </span>
       </header>
+
+      {/* The rule strip: one chip per sheet, each showing its live summary. */}
+      <div className="ck-q-rules">
+        <button type="button" className="ck-q-chip" onClick={() => setSheet("filter")}>
+          {t("cockpit.queueShows")} <b>{showsText}</b>
+        </button>
+        <button type="button" className="ck-q-chip" onClick={() => setSheet("sort")}>
+          {t("cockpit.queueSorts")} <b>{sortsText}</b>
+        </button>
+      </div>
+      {rulesError && (
+        <p className="ck-inline-error" role="alert">
+          {rulesError}
+        </p>
+      )}
+
+      {sheet === "filter" && (
+        <FilterRulesSheet
+          title={t("sheet.queueFilterTitle")}
+          note={t("sheet.queueFilterNote")}
+          config={config}
+          attrs={attrs}
+          humanValue={ruleValue}
+          onApply={(next) => {
+            onRulesChange(next);
+            setSheet(null);
+          }}
+          onClear={() => {
+            onRulesChange({ filters: [], filterGroups: [], filterLogic: "and" });
+            setSheet(null);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet === "sort" && (
+        <SortRulesSheet
+          title={t("sheet.queueSortTitle")}
+          note={t("sheet.queueSortNote")}
+          sorts={config.sorts ?? []}
+          attrs={attrs}
+          onApply={(sorts) => {
+            onRulesChange({ sorts });
+            setSheet(null);
+          }}
+          onClear={() => {
+            onRulesChange({ sorts: [] });
+            setSheet(null);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      )}
 
       {cards.length === 0 ? (
         <p className="ck-empty">{t("cockpit.boardNothing")}</p>
@@ -2547,6 +2884,65 @@ const COCKPIT_CSS = `
   color: var(--frost-ink-2);
 }
 
+/* ---- the queue's rule controls (stage 22b) ------------------------------ */
+
+.ck-q-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--frost-hair);
+  border-radius: 8px;
+  background: var(--frost-panel-flat);
+  color: var(--frost-ink-3);
+  cursor: pointer;
+}
+
+.ck-q-btn:hover,
+.ck-q-btn[aria-pressed="true"] {
+  color: var(--frost-ice-deep);
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-ice-wash);
+}
+
+.ck-q-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--frost-hair-soft);
+  background: var(--frost-glass);
+}
+
+.ck-q-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 2px 8px;
+  border: 1px dashed rgba(15, 23, 42, 0.18);
+  border-radius: 999px;
+  background: var(--frost-panel-flat);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--frost-ink-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.ck-q-chip b {
+  font-weight: 600;
+  color: var(--frost-ice-deep);
+}
+
+.ck-q-chip:hover {
+  border-color: rgba(14, 165, 233, 0.5);
+  background: var(--frost-ice-wash);
+}
+
 .ck-q-list {
   list-style: none;
   margin: 0;
@@ -2923,6 +3319,12 @@ const COCKPIT_CSS = `
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+
+  /* the two rule buttons are the same tap targets as the rest of the deck */
+  .ck-q-btn {
+    width: 44px;
+    height: 44px;
   }
 
   .ck-capture {

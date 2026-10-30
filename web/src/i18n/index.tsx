@@ -329,6 +329,18 @@ export interface CockpitMessages {
   overdueBy: string;
   dueOn: string;
   unassigned: string;
+  /* ---- the queue's own filter / priority-order controls (stage 22b) ---- */
+  queueFilterAria: string;
+  queueSortAria: string;
+  queueShows: string;
+  queueSorts: string;
+  queueShowsAll: string;
+  queueSortsNone: string;
+  queueAttrStatus: string;
+  queueAttrPriority: string;
+  queueAttrDue: string;
+  queueAttrTitle: string;
+  queueSaveError: string;
   /** Telemetry widget. */
   telemetry: string;
   window24h: string;
@@ -662,6 +674,11 @@ export interface SheetMessages {
   presetPriorityDue: string;
   presetDuePriority: string;
   presetNewest: string;
+  /** The cockpit queue's own sheets — same module, queue-specific titles. */
+  queueFilterTitle: string;
+  queueSortTitle: string;
+  queueFilterNote: string;
+  queueSortNote: string;
 }
 
 export interface Messages {
@@ -905,6 +922,18 @@ export const EN: Messages = {
     overdueBy: "Overdue {{duration}}",
     dueOn: "Due {{date}}",
     unassigned: "unassigned",
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Queue filter — what shows here",
+    queueSortAria: "Queue sort — priority order",
+    queueShows: "shows:",
+    queueSorts: "sorts:",
+    queueShowsAll: "every card",
+    queueSortsNone: "board order",
+    queueAttrStatus: "Status",
+    queueAttrPriority: "Priority",
+    queueAttrDue: "Due",
+    queueAttrTitle: "Title",
+    queueSaveError: "Rules not saved — the queue kept the rules it already had.",
     telemetry: "Telemetry",
     window24h: "24h",
     agentCalls: "{{count}} calls",
@@ -1233,6 +1262,10 @@ export const EN: Messages = {
     presetPriorityDue: "Priority → Due",
     presetDuePriority: "Due → Priority",
     presetNewest: "Newest first",
+    queueFilterTitle: "Queue · what shows here",
+    queueSortTitle: "Queue · priority order",
+    queueFilterNote: "Applies to this widget only — the board keeps its own rules.",
+    queueSortNote: "The queue lists the first 4 cards in this order — '3 open' counts them all.",
   },
 };
 

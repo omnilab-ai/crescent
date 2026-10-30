@@ -74,6 +74,18 @@ const ko: LocaleMessages = {
     emailFallback: "이메일",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "큐 필터 — 여기에 표시되는 항목",
+    queueSortAria: "큐 정렬 — 우선순위 순서",
+    queueShows: "표시:",
+    queueSorts: "정렬:",
+    queueShowsAll: "모든 카드",
+    queueSortsNone: "보드 순서",
+    queueAttrStatus: "상태",
+    queueAttrPriority: "우선순위",
+    queueAttrDue: "마감",
+    queueAttrTitle: "제목",
+    queueSaveError: "규칙을 저장하지 못했습니다 — 큐는 기존 규칙을 유지합니다.",
     pendingTasks: "대기 중인 작업",
     upcoming: "예정된 일정",
     noEvents: "예정된 항목이 없습니다",
@@ -278,6 +290,10 @@ const ko: LocaleMessages = {
     presetPriorityDue: "우선순위 → 마감",
     presetDuePriority: "마감 → 우선순위",
     presetNewest: "최신순",
+    queueFilterTitle: "큐 · 여기에 표시되는 항목",
+    queueSortTitle: "큐 · 우선순위 순서",
+    queueFilterNote: "이 위젯에만 적용됩니다 — 보드는 자체 규칙을 유지합니다.",
+    queueSortNote: "큐는 이 순서로 처음 4장의 카드를 나열합니다 — '3개 열림'은 모두 셉니다.",
   },
 };
 

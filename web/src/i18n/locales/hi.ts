@@ -74,6 +74,18 @@ const hi: LocaleMessages = {
     emailFallback: "आपका ईमेल",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "कतार फ़िल्टर — यहाँ क्या दिखता है",
+    queueSortAria: "कतार क्रमबद्धता — प्राथमिकता क्रम",
+    queueShows: "दिखाता है:",
+    queueSorts: "क्रमबद्ध करता है:",
+    queueShowsAll: "हर कार्ड",
+    queueSortsNone: "बोर्ड क्रम",
+    queueAttrStatus: "स्थिति",
+    queueAttrPriority: "प्राथमिकता",
+    queueAttrDue: "नियत तिथि",
+    queueAttrTitle: "शीर्षक",
+    queueSaveError: "नियम सहेजे नहीं गए — कतार ने अपने पुराने नियम बनाए रखे।",
     pendingTasks: "लंबित कार्य",
     upcoming: "आगामी",
     noEvents: "कुछ भी निर्धारित नहीं है",
@@ -278,6 +290,10 @@ const hi: LocaleMessages = {
     presetPriorityDue: "प्राथमिकता → देय",
     presetDuePriority: "देय → प्राथमिकता",
     presetNewest: "नवीनतम पहले",
+    queueFilterTitle: "कतार · यहाँ क्या दिखता है",
+    queueSortTitle: "कतार · प्राथमिकता क्रम",
+    queueFilterNote: "केवल इस विजेट पर लागू — बोर्ड अपने नियम अलग रखता है।",
+    queueSortNote: "कतार इस क्रम में पहले 4 कार्ड दिखाती है — '3 खुले' सभी को गिनते हैं।",
   },
 };
 

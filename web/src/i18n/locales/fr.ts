@@ -74,6 +74,18 @@ const fr: LocaleMessages = {
     emailFallback: "votre e-mail",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Filtre de la file — ce qui s'affiche ici",
+    queueSortAria: "Tri de la file — ordre de priorité",
+    queueShows: "affiche :",
+    queueSorts: "trie :",
+    queueShowsAll: "toutes les cartes",
+    queueSortsNone: "ordre du tableau",
+    queueAttrStatus: "Statut",
+    queueAttrPriority: "Priorité",
+    queueAttrDue: "Échéance",
+    queueAttrTitle: "Titre",
+    queueSaveError: "Règles non enregistrées — la file conserve ses règles précédentes.",
     pendingTasks: "Tâches en attente",
     upcoming: "À venir",
     noEvents: "Rien de planifié",
@@ -278,6 +290,10 @@ const fr: LocaleMessages = {
     presetPriorityDue: "Priorité → Échéance",
     presetDuePriority: "Échéance → Priorité",
     presetNewest: "Plus récentes d'abord",
+    queueFilterTitle: "File · ce qui s'affiche ici",
+    queueSortTitle: "File · ordre de priorité",
+    queueFilterNote: "S'applique uniquement à ce widget — le tableau garde ses propres règles.",
+    queueSortNote: "La file liste les 4 premières cartes dans cet ordre — « 3 ouvertes » les compte toutes.",
   },
 };
 

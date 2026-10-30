@@ -74,6 +74,18 @@ const ja: LocaleMessages = {
     emailFallback: "メールアドレス",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "キューのフィルター — ここに表示されるもの",
+    queueSortAria: "キューの並べ替え — 優先順位",
+    queueShows: "表示:",
+    queueSorts: "並べ替え:",
+    queueShowsAll: "すべてのカード",
+    queueSortsNone: "ボードの順序",
+    queueAttrStatus: "ステータス",
+    queueAttrPriority: "優先度",
+    queueAttrDue: "期限",
+    queueAttrTitle: "タイトル",
+    queueSaveError: "ルールを保存できませんでした — キューは従来のルールを維持します。",
     pendingTasks: "未完了のタスク",
     upcoming: "今後の予定",
     noEvents: "予定はありません",
@@ -278,6 +290,10 @@ const ja: LocaleMessages = {
     presetPriorityDue: "優先度 → 期限",
     presetDuePriority: "期限 → 優先度",
     presetNewest: "新しい順",
+    queueFilterTitle: "キュー · ここに表示されるもの",
+    queueSortTitle: "キュー · 優先順位",
+    queueFilterNote: "このウィジェットのみに適用 — ボードは独自のルールを保持します。",
+    queueSortNote: "キューはこの順序で先頭4件のカードを表示します — 「3件未完了」はすべてを数えます。",
   },
 };
 

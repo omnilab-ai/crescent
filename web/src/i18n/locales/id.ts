@@ -74,6 +74,18 @@ const id: LocaleMessages = {
     emailFallback: "email Anda",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Filter antrean — apa yang muncul di sini",
+    queueSortAria: "Urutan antrean — urutan prioritas",
+    queueShows: "menampilkan:",
+    queueSorts: "mengurutkan:",
+    queueShowsAll: "semua kartu",
+    queueSortsNone: "urutan papan",
+    queueAttrStatus: "Status",
+    queueAttrPriority: "Prioritas",
+    queueAttrDue: "Tenggat",
+    queueAttrTitle: "Judul",
+    queueSaveError: "Aturan tidak tersimpan — antrean mempertahankan aturan sebelumnya.",
     pendingTasks: "Tugas tertunda",
     upcoming: "Akan datang",
     noEvents: "Belum ada jadwal",
@@ -278,6 +290,10 @@ const id: LocaleMessages = {
     presetPriorityDue: "Prioritas → Jatuh tempo",
     presetDuePriority: "Jatuh tempo → Prioritas",
     presetNewest: "Terbaru dulu",
+    queueFilterTitle: "Antrean · apa yang muncul di sini",
+    queueSortTitle: "Antrean · urutan prioritas",
+    queueFilterNote: "Berlaku hanya untuk widget ini — papan mempertahankan aturannya sendiri.",
+    queueSortNote: "Antrean menampilkan 4 kartu pertama dengan urutan ini — '3 terbuka' menghitung semuanya.",
   },
 };
 

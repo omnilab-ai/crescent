@@ -74,6 +74,18 @@ const ar: LocaleMessages = {
     emailFallback: "بريدك الإلكتروني",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "فلتر الطابور — ما الذي يظهر هنا",
+    queueSortAria: "ترتيب الطابور — ترتيب الأولوية",
+    queueShows: "يعرض:",
+    queueSorts: "يرتب:",
+    queueShowsAll: "كل بطاقة",
+    queueSortsNone: "ترتيب اللوحة",
+    queueAttrStatus: "الحالة",
+    queueAttrPriority: "الأولوية",
+    queueAttrDue: "الاستحقاق",
+    queueAttrTitle: "العنوان",
+    queueSaveError: "لم تُحفظ القواعد — احتفظ الطابور بقواعده السابقة.",
     pendingTasks: "المهام المعلّقة",
     upcoming: "القادم",
     noEvents: "لا شيء مجدول",
@@ -278,6 +290,10 @@ const ar: LocaleMessages = {
     presetPriorityDue: "الأولوية → الاستحقاق",
     presetDuePriority: "الاستحقاق → الأولوية",
     presetNewest: "الأحدث أولاً",
+    queueFilterTitle: "الطابور · ما الذي يظهر هنا",
+    queueSortTitle: "الطابور · ترتيب الأولوية",
+    queueFilterNote: "يطبق على هذه الوحدة فقط — تحتفظ اللوحة بقواعدها الخاصة.",
+    queueSortNote: "يعرض الطابور أول 4 بطاقات بهذا الترتيب — «3 مفتوحة» يحصي جميعها.",
   },
 };
 

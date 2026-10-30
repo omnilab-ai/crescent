@@ -74,6 +74,18 @@ const pt: LocaleMessages = {
     emailFallback: "seu e-mail",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Filtro da fila — o que aparece aqui",
+    queueSortAria: "Ordem da fila — ordem de prioridade",
+    queueShows: "mostra:",
+    queueSorts: "ordena:",
+    queueShowsAll: "todos os cartões",
+    queueSortsNone: "ordem do quadro",
+    queueAttrStatus: "Estado",
+    queueAttrPriority: "Prioridade",
+    queueAttrDue: "Prazo",
+    queueAttrTitle: "Título",
+    queueSaveError: "Regras não guardadas — a fila mantém as regras anteriores.",
     pendingTasks: "Tarefas pendentes",
     upcoming: "Próximos",
     noEvents: "Nada agendado",
@@ -278,6 +290,10 @@ const pt: LocaleMessages = {
     presetPriorityDue: "Prioridade → Prazo",
     presetDuePriority: "Prazo → Prioridade",
     presetNewest: "Mais recentes primeiro",
+    queueFilterTitle: "Fila · o que aparece aqui",
+    queueSortTitle: "Fila · ordem de prioridade",
+    queueFilterNote: "Aplica-se apenas a este widget — o quadro mantém as suas próprias regras.",
+    queueSortNote: "A fila lista os primeiros 4 cartões nesta ordem — «3 abertos» contam todos.",
   },
 };
 

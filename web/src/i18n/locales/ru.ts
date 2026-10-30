@@ -74,6 +74,18 @@ const ru: LocaleMessages = {
     emailFallback: "ваша почта",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Фильтр очереди — что здесь показывается",
+    queueSortAria: "Сортировка очереди — порядок приоритета",
+    queueShows: "показывает:",
+    queueSorts: "сортирует:",
+    queueShowsAll: "все карточки",
+    queueSortsNone: "порядок доски",
+    queueAttrStatus: "Статус",
+    queueAttrPriority: "Приоритет",
+    queueAttrDue: "Срок",
+    queueAttrTitle: "Название",
+    queueSaveError: "Правила не сохранены — очередь оставила прежние правила.",
     pendingTasks: "Незавершённые задачи",
     upcoming: "Скоро",
     noEvents: "Ничего не запланировано",
@@ -278,6 +290,10 @@ const ru: LocaleMessages = {
     presetPriorityDue: "Приоритет → Срок",
     presetDuePriority: "Срок → Приоритет",
     presetNewest: "Сначала новые",
+    queueFilterTitle: "Очередь · что здесь показывается",
+    queueSortTitle: "Очередь · порядок приоритета",
+    queueFilterNote: "Действует только для этого виджета — доска сохраняет свои собственные правила.",
+    queueSortNote: "Очередь показывает первые 4 карточки в этом порядке — «3 открыты» считают их все.",
   },
 };
 

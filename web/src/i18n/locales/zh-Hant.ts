@@ -74,6 +74,18 @@ const zhHant: LocaleMessages = {
     emailFallback: "你的電子郵件",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "佇列篩選 — 這裡顯示的內容",
+    queueSortAria: "佇列排序 — 優先級順序",
+    queueShows: "顯示：",
+    queueSorts: "排序：",
+    queueShowsAll: "所有卡片",
+    queueSortsNone: "看板順序",
+    queueAttrStatus: "狀態",
+    queueAttrPriority: "優先級",
+    queueAttrDue: "截止",
+    queueAttrTitle: "標題",
+    queueSaveError: "規則未儲存 — 佇列仍使用之前的規則。",
     pendingTasks: "待辦任務",
     upcoming: "即將開始",
     noEvents: "沒有已排程項目",
@@ -415,6 +427,10 @@ const zhHant: LocaleMessages = {
     presetPriorityDue: "優先級 → 到期日",
     presetDuePriority: "到期日 → 優先級",
     presetNewest: "最新優先",
+    queueFilterTitle: "佇列 · 這裡顯示的內容",
+    queueSortTitle: "佇列 · 優先級順序",
+    queueFilterNote: "僅適用於此元件 — 看板保留自己的規則。",
+    queueSortNote: "佇列依此順序列出前 4 張卡片 — 「3 個進行中」統計全部。",
   },
 };
 

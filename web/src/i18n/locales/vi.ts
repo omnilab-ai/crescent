@@ -74,6 +74,18 @@ const vi: LocaleMessages = {
     emailFallback: "email của bạn",
   },
   cockpit: {
+    /* ---- the queue's rule controls (stage 22b) ---- */
+    queueFilterAria: "Bộ lọc hàng đợi — những gì hiển thị ở đây",
+    queueSortAria: "Sắp xếp hàng đợi — thứ tự ưu tiên",
+    queueShows: "hiển thị:",
+    queueSorts: "sắp xếp:",
+    queueShowsAll: "mọi thẻ",
+    queueSortsNone: "thứ tự bảng",
+    queueAttrStatus: "Trạng thái",
+    queueAttrPriority: "Ưu tiên",
+    queueAttrDue: "Hạn",
+    queueAttrTitle: "Tiêu đề",
+    queueSaveError: "Không lưu được quy tắc — hàng đợi vẫn giữ quy tắc cũ.",
     pendingTasks: "Việc còn chờ",
     upcoming: "Sắp tới",
     noEvents: "Chưa có lịch nào",
@@ -278,6 +290,10 @@ const vi: LocaleMessages = {
     presetPriorityDue: "Ưu tiên → Hạn",
     presetDuePriority: "Hạn → Ưu tiên",
     presetNewest: "Mới nhất trước",
+    queueFilterTitle: "Hàng đợi · những gì hiển thị ở đây",
+    queueSortTitle: "Hàng đợi · thứ tự ưu tiên",
+    queueFilterNote: "Chỉ áp dụng cho tiện ích này — bảng vẫn giữ quy tắc riêng.",
+    queueSortNote: "Hàng đợi liệt kê 4 thẻ đầu tiên theo thứ tự này — '3 đang mở' đếm tất cả.",
   },
 };
 
