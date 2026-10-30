@@ -1591,6 +1591,15 @@ const PAGE_CSS = `
 .kb-abtn--danger:hover:not(:disabled) { border-color: var(--kb-rose); background: rgba(244, 63, 94, 0.06); }
 /* 17b — the delete-state dialog: the sentence, the title treatment, the
    only-state note. (The old inline confirm lived here; it moved to a modal.) */
+/* the wrapper holds only a position:fixed overlay, so it needs its own
+   viewport-sized box — a 0-height box reads as hidden to tooling.
+   position:fixed makes it a stacking context, so it must claim the SAME
+   level the backdrop would have on its own (z 50) or the dialog lands
+   under the board's lifted lanes (z 20) and cards swallow its clicks.
+   pointer-events does NOT reset itself below the wrapper, so the backdrop
+   re-enables it: that keeps the wrapper inert and the dialog clickable. */
+.kb-del { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+.kb-del .modal-backdrop { pointer-events: auto; }
 .kb-del-sentence { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--kb-ink); }
 .kb-del-sentence strong { font-weight: 700; }
 /* the render's title: small, red, uppercase — overrides the modal's h2 */
@@ -4163,6 +4172,8 @@ export function KanbanPage() {
     if (!boardId || !stateEditor) return;
     const key = stateEditor;
     const dest = statuses.find((s) => s.key === deleteMoveKey);
+    /* the deleted state's own label, captured while it still exists */
+    const sourceLabel = statuses.find((s) => s.key === key)?.label ?? key;
     /* No chosen destination = no request: the dialog's button is disabled
        when there is nothing to offer, and the server stays the backstop for
        anything else (unknown key, board's last state, cards stranded). */
@@ -4186,7 +4197,9 @@ export function KanbanPage() {
               count: res.moved,
               state: dest.label,
             })
-          : t("state.stateDeleted", { state: dest.label })
+          /* nothing moved: the notice names the state that WAS deleted (the
+             old copy named the destination, which read backwards) */
+          : t("state.stateDeleted", { state: sourceLabel })
       );
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "Failed to delete the state.");
