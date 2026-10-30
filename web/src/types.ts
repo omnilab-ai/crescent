@@ -1,4 +1,14 @@
-export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin", "comms"] as const;
+/**
+ * Scope sections the agents registry OFFERS (picker, access glyphs, labels).
+ *
+ * `comms` was retired from the offer: the comms module is gone from the UI, so
+ * the registry no longer lets anyone grant it. The server still accepts it —
+ * `/api/agent/notifications` is guarded by it (agent → owner notifications),
+ * and existing keys hold grants — so rows keep coming back on `agent.scopes`
+ * (typed as `Section | "comms"` on ScopeFlags) and AgentsPage carries them
+ * through verbatim on save instead of offering or drawing them.
+ */
+export const SECTIONS = ["kanban", "calendar", "vault", "docs", "admin"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 /**
@@ -11,7 +21,6 @@ export const SECTION_LABEL: Record<Section, string> = {
   vault: "Vault",
   docs: "Docs",
   admin: "Admin",
-  comms: "Comms",
 };
 
 /**
@@ -143,7 +152,16 @@ export type ProfileUpdate = {
   locale?: string;
 };
 
-export type ScopeFlags = { section: Section; canRead: boolean; canWrite: boolean };
+/**
+ * A scope grant exactly as the API returns it. `comms` is no longer offered
+ * (see SECTIONS) but the server still stores and honours it, so a row can come
+ * back carrying it — the registry must read it without offering it.
+ */
+export type ScopeFlags = {
+  section: Section | "comms";
+  canRead: boolean;
+  canWrite: boolean;
+};
 
 export type Agent = {
   id: string;

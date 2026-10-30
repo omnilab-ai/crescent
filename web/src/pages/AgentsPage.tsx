@@ -800,11 +800,17 @@ const SECTION_ICONS: Record<Section, { d: string[]; dot?: [number, number, numbe
   vault: { d: ["M5 11h14v9H5z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"], dot: [12, 15.5, 1.4] },
   // shield
   admin: { d: ["M12 3l7 3v6c0 4.2-2.9 7.4-7 9-4.1-1.6-7-4.8-7-9V6z", "M9 12l2 2 4-4"] },
-  // speech panes
-  comms: { d: ["M4 6h16v9H9l-4 4V6z", "M8 10h8", "M8 12.5h5"] },
   // calendar
   calendar: { d: ["M4 7h16v13H4z", "M4 11h16", "M8.5 4v3", "M15.5 4v3"] },
 };
+
+/**
+ * Narrow a grant's section to the ones this registry offers. The retired
+ * `comms` grant still arrives on `agent.scopes`; it is never editable here and
+ * never drawn, only carried through unchanged when the other scopes are saved.
+ */
+const isOfferedSection = (section: Section | "comms"): section is Section =>
+  (SECTIONS as readonly string[]).includes(section);
 
 function ScopeIcon({ section, mode }: { section: Section; mode: ScopeMode }) {
   const icon = SECTION_ICONS[section];
@@ -1087,7 +1093,9 @@ export function AgentsPage() {
   function openScopeEditor(agent: Agent) {
     const next = { ...draftScopes };
     for (const section of SECTIONS) next[section] = "none";
-    for (const s of agent.scopes) next[s.section] = modeOf(s);
+    // A retired `comms` grant is deliberately not loaded into the draft: the
+    // picker no longer offers it, and saveScopes carries it through unchanged.
+    for (const s of agent.scopes) if (isOfferedSection(s.section)) next[s.section] = modeOf(s);
     setDraftScopes(next);
     setEditingId(agent.id);
     // clear the previous agent's grants before the new ones land
@@ -1148,13 +1156,24 @@ export function AgentsPage() {
     }
   }
 
+  /**
+   * PUT replaces the whole grant set (the server deletes, then re-inserts), so
+   * the payload must name every section the row already holds — including the
+   * retired `comms` this picker no longer offers — or editing five scopes would
+   * silently revoke a sixth the token still uses for agent → owner
+   * notifications. Carried entries pass through verbatim.
+   */
   async function saveScopes() {
     if (!editingId) return;
     setBusy(true);
     setError(null);
     try {
+      const current = agents.find((a) => a.id === editingId)?.scopes ?? [];
       const payload = {
-        scopes: SECTIONS.map((section) => flagsFromMode(section, draftScopes[section])),
+        scopes: [
+          ...SECTIONS.map((section) => flagsFromMode(section, draftScopes[section])),
+          ...current.filter((s) => !isOfferedSection(s.section)),
+        ],
       };
       await api(`/api/user/agents/${editingId}/scopes`, {
         method: "PUT",
