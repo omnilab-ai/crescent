@@ -9,7 +9,6 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { Modal } from "../components/Modal";
@@ -18,6 +17,7 @@ import { CardPeek } from "../components/CardPeek";
 import { LinkChip } from "../components/LinkChips";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
+import { FilterRulesSheet, SortRulesSheet } from "../components/RuleSheets";
 import { useAuth } from "../hooks/useAuth";
 import { useI18n } from "../i18n";
 import {
@@ -29,6 +29,25 @@ import {
   type CardColumn,
   type ViewFilterLogic,
 } from "../types";
+import {
+  applyFilters,
+  applySorts,
+  assigneesFor,
+  clampWeight,
+  configSummary,
+  countActiveRules,
+  formatDue,
+  formatWeight,
+  priorityLevelAt,
+  priorityRuleDraft,
+  priorityRuleWeight,
+  priorityWeight,
+  type FiltAttr,
+  type ViewConfigBag,
+  type ViewFilter,
+  type ViewFilterGroup,
+  type ViewSort,
+} from "../lib/rules";
 
 /* ===========================================================================
    PRIORITIES — user-defined levels (prefs.priorities)
@@ -66,17 +85,6 @@ const cloneDefaultPriorities = (): PriorityLevel[] =>
   DEFAULT_PRIORITIES.map((level) => ({ ...level }));
 
 const HEX_COLOUR = /^#[0-9a-fA-F]{6}$/;
-
-/** 0.0 – 1.0, two decimals (the field steps by 0.1 but keeps typed precision) */
-function clampWeight(n: number): number {
-  if (!Number.isFinite(n)) return 0;
-  return Math.min(1, Math.max(0, Math.round(n * 100) / 100));
-}
-
-/** weight as short text: 0 → "0", 0.5 → "0.5", 0.25 → "0.25" */
-function formatWeight(n: number): string {
-  return String(clampWeight(n));
-}
 
 /**
  * Stored prefs -> levels. Unreadable data falls back to the defaults, and a
@@ -130,49 +138,6 @@ function priorityChipStyle(color: string): CSSProperties {
   };
 }
 
-/** ranking weight of a stored level index — 0 for none or a deleted level. */
-function priorityWeight(levels: PriorityLevel[], index: unknown): number {
-  return priorityLevelAt(levels, index)?.value ?? 0;
-}
-
-/**
- * The level a stored index names, or null for 0 / a deleted level.
- *
- * The bounds test is deliberate: an index past the end of the array means that
- * level was deleted, and it must read as NONE. Clamping it into the shorter
- * array would silently promote the card to whichever level now happens to sit
- * at the last index — the chip, the "load" figure and the sort would all agree
- * on the wrong level. Nothing here writes to the card, so the stored index
- * survives and comes back if the level is re-added.
- */
-function priorityLevelAt(levels: PriorityLevel[], index: unknown): PriorityLevel | null {
-  const i = Number(index);
-  if (!Number.isFinite(i) || i <= 0) return null;
-  const at = Math.trunc(i);
-  if (at >= levels.length) return null;
-  return levels[at] ?? null;
-}
-
-/**
- * A saved filter value -> the weight it names. Views saved before levels were
- * configurable stored the raw index ("1".."3"); anything above 1 is read as an
- * index, so those filters keep matching after the upgrade.
- */
-function priorityRuleWeight(levels: PriorityLevel[], raw: string | undefined): number {
-  const n = Number(raw ?? "");
-  if (!Number.isFinite(n)) return Number.NaN;
-  if (n > 1) return priorityWeight(levels, Math.trunc(n));
-  return n;
-}
-
-/** the option a saved rule should highlight in the filter picker. */
-function priorityRuleDraft(levels: PriorityLevel[], raw: string | undefined): string {
-  const text = raw ?? "";
-  const n = Number(text);
-  if (text === "" || !Number.isFinite(n) || n <= 1) return text;
-  return String(priorityWeight(levels, Math.trunc(n)));
-}
-
 /** one priority chip — the level's own colour and label, never the old ramp */
 function PriorityChip({ level, className = "" }: { level: PriorityLevel; className?: string }) {
   return (
@@ -196,28 +161,6 @@ const LINK_CARD_NOTICE = "That card could not be found";
  * shows the card instead of losing it.
  */
 const ORPHAN_LANE = "__orphan__";
-
-/**
- * The chevron inside a filter / sort rule cell. The select keeps its native
- * element for keyboard and screen-reader support; this only replaces the
- * browser's own dropdown chrome.
- */
-function RuleCaret() {
-  return (
-    <svg
-      className="kb-rule-caret"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 6.2 8 10.2l4-4" />
-    </svg>
-  );
-}
 
 /** phone breakpoint for the stacked list that replaces a table-kind view. */
 const MOBILE_LIST_QUERY = "(max-width: 760px)";
@@ -245,29 +188,6 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-
-const MONTH_SHORT = [
-  "JAN",
-  "FEB",
-  "MAR",
-  "APR",
-  "MAY",
-  "JUN",
-  "JUL",
-  "AUG",
-  "SEP",
-  "OCT",
-  "NOV",
-  "DEC",
-];
-
-/** "2026-10-24" -> "24 OCT" — the board reads dates, not ISO strings. */
-function formatDue(iso: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-  if (!m) return iso.slice(0, 10);
-  const month = MONTH_SHORT[Number(m[2]) - 1] ?? m[2];
-  return `${Number(m[3])} ${month}`;
-}
 
 /** "2026-10-24T09:30:00Z" -> "09:30" local clock time. */
 function timeFor(iso: string): string {
@@ -372,439 +292,6 @@ function viewKindOf(view: { kind?: "board" | "table"; viewType: "kanban" | "tabl
 }
 
 
-/* ===========================================================================
-   TAB CONFIG — filters + sorts stored on the saved view row (db-backed).
-   A filter tree combines rules with AND (default) or OR per group; groups
-   nest with no depth cap. Sorts are an ordered list with no count cap.
-   Applied client-side.
-   =========================================================================== */
-
-type FilterOp = "is" | "is_not" | "before" | "after" | "contains" | "is_empty";
-
-type ViewFilter = { attr: string; op: FilterOp; value?: string };
-
-/** One node of a saved view's filter tree. A child may be a rule or a group. */
-type ViewFilterGroup = {
-  mode?: "and" | "or";
-  rules?: ViewFilter[];
-  groups?: ViewFilterGroup[];
-};
-
-type ViewSort = { attr: string; dir: "asc" | "desc" };
-
-type ViewConfigBag = {
-  filters?: ViewFilter[];
-  /** the root group's sub-groups; absent for every pre-groups config */
-  filterGroups?: ViewFilterGroup[];
-  sorts?: ViewSort[];
-  column?: string;
-  /** "and" (default) requires every rule to match; "or" requires any one. */
-  filterLogic?: ViewFilterLogic;
-};
-
-/** translate a catalogue key without importing the hook at module scope */
-type Tr = (key: string) => string;
-
-/** a live filter summary split so the sheet can style operators and parens */
-type SummarySegment = { text: string; kind: "text" | "op" | "paren" };
-
-/** Building blocks the filter/sort popovers can talk about. */
-type FiltAttr = {
-  code: string;
-  label: string;
-  kind: "column" | "priority" | "date" | "datetime" | "assigned" | "text" | "bool";
-  /** for kind "date"/"datetime" fields embedded directly on the card */
-  cardKey?: "dueDate" | "remindAt";
-  /** raw stored value -> the label people see and type (select option ids,
-   *  agent/member ids); identity when absent */
-  labelOf?: (raw: string) => string;
-  /** kind "priority": a stored level index -> its ranking WEIGHT (0 when the
-   *  level was deleted). Sorting and filtering compare weights, never the raw
-   *  indexes, so renaming or reordering levels can never corrupt a sort. */
-  weightOf?: (raw: unknown) => number;
-  /** kind "priority": a stored rule value -> the weight it names. Rules saved
-   *  by older builds hold the raw index, which this maps forward. */
-  ruleWeightOf?: (raw: string | undefined) => number;
-  /** kind "priority": is this stored index "none"? A level that was deleted
-   *  reads as none (its index no longer names a level), so "is empty" must not
-   *  treat an orphaned card as an assigned level. */
-  isNoneOf?: (raw: unknown) => boolean;
-};
-
-const OPS: { value: FilterOp; label: string }[] = [
-  { value: "is", label: "is" },
-  { value: "is_not", label: "is not" },
-  { value: "before", label: "before" },
-  { value: "after", label: "after" },
-  { value: "contains", label: "contains" },
-  { value: "is_empty", label: "is empty" },
-];
-
-const OPS_FOR_TEXT = ["is", "is_not", "contains", "is_empty"] as const;
-const OPS_FOR_DATE = ["is", "is_not", "before", "after", "is_empty"] as const;
-const OPS_FOR_PICK = ["is", "is_not", "is_empty"] as const;
-/* a boolean attribute (unread) answers only is / is not against true or false:
-   the server-side filter rule understands nothing else. */
-const OPS_FOR_BOOL = ["is", "is_not"] as const;
-/** the two words a boolean rule stores: the same strings the API accepts. */
-const BOOL_VALUES = ["true", "false"] as const;
-
-/** Flakey-card sort: cards with the attribute first (nulls last). */
-function nullsLast(a: unknown, b: unknown): number | null {
-  const aEmpty = a === null || a === undefined || a === "";
-  const bEmpty = b === null || b === undefined || b === "";
-  if (aEmpty && bEmpty) return 0;
-  if (aEmpty) return 1;
-  if (bEmpty) return -1;
-  return null;
-}
-
-/**
- * The effective assignee list: the `assignees` array wins when it has entries,
- * otherwise the legacy single `assignedTo` is used. Mirrors the server's
- * effectiveAssignees() so every reader (cell, filter, chip) agrees.
- */
-function assigneesFor(card: WorkingCard): string[] {
-  if (card.assignees?.length) return card.assignees;
-  return card.assignedTo ? [card.assignedTo] : [];
-}
-
-function rawAttrValue(card: WorkingCard, attr: FiltAttr): unknown {
-  if (attr.kind === "column") return card.column;
-  if (attr.kind === "priority") return card.priority;
-  if (attr.kind === "assigned") return assigneesFor(card)[0] ?? "";
-  if (attr.kind === "bool") return card.unread === true;
-  if (attr.cardKey) return card[attr.cardKey];
-  if (attr.code === "updatedAt") return card.updatedAt;
-  return "";
-}
-
-/**
- * Custom date/time field values are stored as strings ("2026-10-24" or a
- * timestamp); hour a "before/after" day boundary comparison out of them.
- */
-function dayMs(value: unknown): number | null {
-  if (typeof value !== "string" || !value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : new Date(d).setHours(0, 0, 0, 0);
-}
-
-function cardMs(value: unknown): number | null {
-  if (typeof value !== "string" || !value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d.getTime();
-}
-
-/**
- * Raw value as comparable text. Stored ids (a priority level index, for
- * instance) differ from the labels people type in the filter editor, so every
- * id goes through `labelOf` first: comparing ids to labels is why such rules
- * never matched.
- */
-function attrText(card: WorkingCard, attr: FiltAttr): string {
-  const raw = rawAttrValue(card, attr);
-  const one = (v: unknown) => {
-    const s = String(v ?? "");
-    return s && attr.labelOf ? attr.labelOf(s) : s;
-  };
-  if (Array.isArray(raw)) return raw.map(one).join(", ");
-  return one(raw);
-}
-
-/**
- * A rule can only run when it names an attribute and (unless it is `is_empty`)
- * carries a value. Incomplete rules are skipped rather than silently matching
- * nothing — an empty value used to AND the whole view down to zero cards.
- */
-function ruleComplete(rule: ViewFilter, attrs: FiltAttr[]): boolean {
-  const attr = attrs.find((a) => a.code === rule.attr);
-  if (!attr) return false;
-  if (rule.op === "is_empty") return true;
-  return (rule.value ?? "") !== "";
-}
-
-/**
- * One rule against one card, resolved against the card's real value:
- *   priority  compares the configured WEIGHT of the card's level (the editor
- *             stores the weight; older rules stored the raw index and are
- *             mapped forward), so a renamed or deleted level never breaks it;
- *   assigned  reads the whole assignee list, so a multi-assigned card matches
- *             any of its people;
- *   date/time compares whole calendar days — the editor has no time picker,
- *             so "is 2 Nov" / "after 2 Nov" means days, not instants;
- *   text      case-insensitive compare; `contains` is a substring test.
- */
-function ruleMatches(card: WorkingCard, rule: ViewFilter, attr: FiltAttr): boolean {
-  const raw = rawAttrValue(card, attr);
-
-  if (rule.op === "is_empty") {
-    if (attr.kind === "assigned") return assigneesFor(card).length === 0;
-    if (attr.kind === "priority")
-      return attr.isNoneOf ? attr.isNoneOf(raw) : card.priority === 0;
-    if (Array.isArray(raw)) return raw.length === 0;
-    return raw === null || raw === undefined || raw === "";
-  }
-
-  if (attr.kind === "date" || attr.kind === "datetime") {
-    const cardDay = dayMs(raw);
-    const ruleDay = dayMs(rule.value ?? "");
-    if (ruleDay === null) return true; // incomplete rule: never hide cards
-    if (rule.op === "before") return cardDay !== null && cardDay < ruleDay;
-    if (rule.op === "after") return cardDay !== null && cardDay > ruleDay;
-    const hit = cardDay !== null && cardDay === ruleDay;
-    return rule.op === "is" ? hit : !hit;
-  }
-
-  if (attr.kind === "priority") {
-    const want = attr.ruleWeightOf
-      ? attr.ruleWeightOf(rule.value)
-      : Number(rule.value);
-    const got = attr.weightOf ? attr.weightOf(raw) : Number(raw);
-    const hit = Number.isFinite(want) && got === want;
-    return rule.op === "is" ? hit : !hit;
-  }
-
-  if (attr.kind === "bool") {
-    /* the rule stores the words "true" / "false"; the card holds a boolean,
-       so both sides are normalised before they meet. Equality, never OR: a
-       "true" rule must not match every card. */
-    const hit = (raw === true) === ((rule.value ?? "").toLowerCase() === "true");
-    return rule.op === "is" ? hit : !hit;
-  }
-
-  if (attr.kind === "assigned") {
-    const ids = assigneesFor(card);
-    const hit = rule.value ? ids.includes(rule.value) : ids.length === 0;
-    return rule.op === "is" ? hit : !hit;
-  }
-
-  const left = attrText(card, attr);
-  if (rule.op === "contains") {
-    return left.toLowerCase().includes((rule.value ?? "").toLowerCase());
-  }
-  const hit = left.localeCompare(rule.value ?? "", undefined, { sensitivity: "base" }) === 0;
-  return rule.op === "is" ? hit : !hit;
-}
-
-/** Does this group hold at least one complete rule anywhere below it? */
-function groupHasActive(group: ViewFilterGroup, attrs: FiltAttr[]): boolean {
-  if ((group.rules ?? []).some((rule) => ruleComplete(rule, attrs))) return true;
-  return (group.groups ?? []).some((sub) => groupHasActive(sub, attrs));
-}
-
-/**
- * One filter group against one card. Incomplete rules / inactive groups are
- * dropped at every level, so an empty group is neutral (it passes) — exactly
- * today's flat behaviour, where `active` was empty and every card showed. The
- * label of each joiner comes from the ENCLOSING group's mode.
- */
-function groupPasses(group: ViewFilterGroup, card: WorkingCard, attrs: FiltAttr[]): boolean {
-  const rules = (group.rules ?? []).filter((rule) => ruleComplete(rule, attrs));
-  const groups = (group.groups ?? []).filter((sub) => groupHasActive(sub, attrs));
-  const kids = [
-    ...rules.map((rule) => {
-      const attr = attrs.find((a) => a.code === rule.attr);
-      return attr ? ruleMatches(card, rule, attr) : false;
-    }),
-    ...groups.map((sub) => groupPasses(sub, card, attrs)),
-  ];
-  if (!kids.length) return true;
-  return (group.mode ?? "and") === "or" ? kids.some(Boolean) : kids.every(Boolean);
-}
-
-function applyFilters(
-  cards: WorkingCard[],
-  config: ViewConfigBag,
-  attrs: FiltAttr[]
-): WorkingCard[] {
-  const root: ViewFilterGroup = {
-    mode: config.filterLogic === "or" ? "or" : "and",
-    rules: config.filters ?? [],
-    groups: config.filterGroups ?? [],
-  };
-  if (!groupHasActive(root, attrs)) return cards;
-  return cards.filter((card) => groupPasses(root, card, attrs));
-}
-
-/** Complete rules across the WHOLE tree (root + every nested group). */
-function countActiveRules(group: ViewFilterGroup, attrs: FiltAttr[]): number {
-  let count = (group.rules ?? []).filter((rule) => ruleComplete(rule, attrs)).length;
-  for (const sub of group.groups ?? []) count += countActiveRules(sub, attrs);
-  return count;
-}
-
-function compareBy(attr: FiltAttr, a: WorkingCard, b: WorkingCard): number {
-  const va = rawAttrValue(a, attr);
-  const vb = rawAttrValue(b, attr);
-  const nn = nullsLast(va, vb);
-  if (nn !== null) return nn;
-  /* a priority sorts by the configured weight of its level, not by index:
-     index 3 renamed to "P1" must not outrank index 1 at 0.9 */
-  if (attr.kind === "priority" && attr.weightOf) {
-    return attr.weightOf(va) - attr.weightOf(vb);
-  }
-  if (attr.kind === "column") return String(va).localeCompare(String(vb));
-  if (typeof va === "number" && typeof vb === "number") return va - vb;
-  if (attr.kind === "date" || attr.cardKey) {
-    const ta = cardMs(va);
-    const tb = cardMs(vb);
-    if (ta !== null && tb !== null) return ta - tb;
-    return String(va).localeCompare(String(vb));
-  }
-  return String(va).localeCompare(String(vb), undefined, { sensitivity: "base" });
-}
-
-function applySorts(cards: WorkingCard[], sorts: ViewSort[], attrs: FiltAttr[]): WorkingCard[] {
-  const active = sorts.filter((s) => s.attr);
-  if (!active.length) return cards;
-  return [...cards].sort((a, b) => {
-    for (const s of active) {
-      const attr = attrs.find((x) => x.code === s.attr);
-      if (!attr) continue;
-      const c = compareBy(attr, a, b);
-      if (c !== 0) return s.dir === "desc" ? -c : c;
-    }
-    return (a.position ?? 0) - (b.position ?? 0);
-  });
-}
-
-/** One group as chip text; nested groups are parenthesised. */
-function configGroupSummary(
-  group: ViewFilterGroup,
-  attrs: FiltAttr[],
-  isRoot: boolean
-): string {
-  const rules: string[] = [];
-  for (const f of group.rules ?? []) {
-    const label = attrs.find((a) => a.code === f.attr)?.label ?? f.attr;
-    const op = OPS.find((o) => o.value === f.op)?.label ?? f.op;
-    const val = f.value ? `=${f.value}` : "";
-    rules.push(`${label} ${op}${val}`);
-  }
-  const subs = (group.groups ?? [])
-    .map((sub) => configGroupSummary(sub, attrs, false))
-    .filter(Boolean);
-  const items = [...rules, ...subs];
-  if (!items.length) return "";
-  const joined = items.join(group.mode === "or" ? " or " : " · ");
-  return isRoot ? joined : `(${joined})`;
-}
-
-/** human mono summary of a view config: "status=DOING · DUE ASC". */
-function configSummary(config: ViewConfigBag, attrs: FiltAttr[]): string {
-  const parts: string[] = [];
-  const filterText = configGroupSummary(
-    {
-      mode: config.filterLogic === "or" ? "or" : "and",
-      rules: config.filters ?? [],
-      groups: config.filterGroups ?? [],
-    },
-    attrs,
-    true
-  );
-  if (filterText) parts.push(filterText);
-  for (const s of config.sorts ?? []) {
-    const label = attrs.find((a) => a.code === s.attr)?.label ?? s.attr;
-    parts.push(`${label} ${s.dir}`);
-  }
-  return parts.join(" · ");
-}
-
-/**
- * The live filter summary as styled segments. Pure: `t` and the human-value
- * formatter are passed in, so this can never reach for a hook at module scope.
- */
-function filterSummarySegments(
-  group: ViewFilterGroup,
-  attrs: FiltAttr[],
-  humanValue: (rule: ViewFilter) => string,
-  t: Tr
-): SummarySegment[] {
-  const out: SummarySegment[] = [];
-  const rules = (group.rules ?? []).filter((rule) => ruleComplete(rule, attrs));
-  const subs = (group.groups ?? []).filter((sub) => groupHasActive(sub, attrs));
-  const opText = group.mode === "or" ? t("sheet.or") : t("sheet.and");
-  let first = true;
-  const join = () => {
-    if (!first) out.push({ text: ` ${opText} `, kind: "op" });
-    first = false;
-  };
-  for (const rule of rules) {
-    join();
-    const attr = attrs.find((a) => a.code === rule.attr);
-    const label = attr?.label ?? rule.attr;
-    const op = OPS.find((o) => o.value === rule.op)?.label ?? rule.op;
-    out.push({ text: `${label} `, kind: "text" });
-    out.push({ text: op, kind: "op" });
-    if (rule.op !== "is_empty") out.push({ text: ` ${humanValue(rule)}`, kind: "text" });
-  }
-  for (const sub of subs) {
-    join();
-    out.push({ text: "(", kind: "paren" });
-    out.push(...filterSummarySegments(sub, attrs, humanValue, t));
-    out.push({ text: ")", kind: "paren" });
-  }
-  return out;
-}
-
-/** Sort presets store catalogue keys; the sheet resolves them with `t`. */
-const SORT_PRESETS: { labelKey: string; sorts: ViewSort[] }[] = [
-  {
-    labelKey: "sheet.presetPriorityDue",
-    sorts: [
-      { attr: "priority", dir: "desc" },
-      { attr: "dueDate", dir: "asc" },
-    ],
-  },
-  {
-    labelKey: "sheet.presetDuePriority",
-    sorts: [
-      { attr: "dueDate", dir: "asc" },
-      { attr: "priority", dir: "desc" },
-    ],
-  },
-  { labelKey: "sheet.presetNewest", sorts: [{ attr: "updatedAt", dir: "desc" }] },
-];
-
-/** Deep-copy a saved group tree into editable drafts. */
-function cloneFilterGroups(groups: ViewFilterGroup[] | undefined): ViewFilterGroup[] {
-  return (groups ?? []).map((group) => ({
-    mode: group.mode === "or" ? "or" : "and",
-    rules: (group.rules ?? []).map((rule) => ({ ...rule })),
-    groups: cloneFilterGroups(group.groups),
-  }));
-}
-
-/** The group at `path` ([i] = root's i-th sub-group, [i, j] deeper). */
-function groupAtPath(
-  groups: ViewFilterGroup[],
-  path: number[]
-): ViewFilterGroup | undefined {
-  if (!path.length) return undefined;
-  const [index, ...rest] = path;
-  const group = groups[index];
-  if (!group) return undefined;
-  return rest.length ? groupAtPath(group.groups ?? [], rest) : group;
-}
-
-/** Replace the group at `path` with `updater`'s result, immutably. */
-function updateGroupAtPath(
-  groups: ViewFilterGroup[],
-  path: number[],
-  updater: (group: ViewFilterGroup) => ViewFilterGroup
-): ViewFilterGroup[] {
-  if (!path.length) return groups;
-  const [index, ...rest] = path;
-  return groups.map((group, i) => {
-    if (i !== index) return group;
-    if (!rest.length) return updater(group);
-    return { ...group, groups: updateGroupAtPath(group.groups ?? [], rest, updater) };
-  });
-}
-
-function samePath(a: number[], b: number[]): boolean {
-  return a.length === b.length && a.every((value, i) => value === b[i]);
-}
 
 /* ===========================================================================
    FROST CONSOLE — TASK BOARD
@@ -2491,17 +1978,6 @@ const PAGE_CSS = `
   color: inherit;
 }
 
-/* ---------- filter / sort controls ---------- */
-
-.kb-config-label {
-  font-family: var(--kb-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--kb-ink-2);
-}
-
 .kb-mutators {
   position: relative;
   display: inline-flex;
@@ -2559,6 +2035,7 @@ const PAGE_CSS = `
   text-transform: uppercase;
   color: var(--kb-steel);
 }
+/* the popover's Esc affordance: a small mono button in the head's corner */
 .kb-popover-close {
   margin-left: auto;
   appearance: none;
@@ -2577,154 +2054,28 @@ const PAGE_CSS = `
   color: var(--kb-ice-deep);
   background: #eaf6fd;
 }
-/* ---------- filter / sort rule rows ---------- */
-/* one rule reads as one row: every cell shares a height and the native
-   element keeps its keyboard / screen-reader support under our chrome */
-.kb-rule-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-/* a cell is just a box so the caret can live inside the row */
-.kb-rule-cell {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-.kb-rule-cell > select,
-.kb-rule-cell > input,
-.kb-rule-cell > .dp-root {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-}
-.kb-rule-row select,
-.kb-rule-row input {
-  box-sizing: border-box;
-  min-height: 34px;
-  padding: 6px 10px;
+/* the PRIORITY-levels popover pins itself under its ribbon button */
+.kb-popover--prio {
+  position: fixed;
+  z-index: 46;
+  min-width: 264px;
+  background: var(--kb-panel);
   border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: var(--kb-panel);
-  color: var(--kb-ink);
-  font-family: var(--kb-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  font-variant-numeric: tabular-nums;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
-}
-.kb-rule-row select {
-  -webkit-appearance: none;
-  appearance: none;
-  padding-right: 26px; /* room for the caret */
-  cursor: pointer;
-}
-.kb-rule-row select option {
-  background: var(--kb-panel);
-  color: var(--kb-ink);
-  font-family: var(--kb-mono);
-  letter-spacing: 0.06em;
-}
-.kb-rule-row select:hover,
-.kb-rule-row input:hover {
-  border-color: rgba(14, 165, 233, 0.45);
-  background: var(--kb-panel-2);
-}
-.kb-rule-row select:focus,
-.kb-rule-row input:focus {
-  outline: none;
-  border-color: rgba(14, 165, 233, 0.7);
-  background: var(--kb-panel);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
-}
-/* the sheet's chevron, dropped in the cell so it never shifts the rhythm */
-.kb-rule-caret {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  transform: translateY(-50%);
-  pointer-events: none;
-  color: var(--kb-ink-3);
-  transition: color 0.14s ease;
-}
-.kb-rule-cell:hover .kb-rule-caret,
-.kb-rule-cell:focus-within .kb-rule-caret { color: var(--kb-ice-deep); }
-.kb-rule-attr { flex: 1 1 140px; min-width: 110px; }
-.kb-rule-op { flex: 1 1 104px; min-width: 92px; }
-.kb-rule-value { flex: 2 1 120px; min-width: 92px; }
-/* the remove control is part of the row, not a floating button */
-.kb-rule-x {
-  position: relative;
-  appearance: none;
-  flex: none;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: var(--kb-panel-2);
-  color: var(--kb-ink-3);
-  font-family: var(--kb-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  line-height: 1;
-  cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
-}
-/* a 40px hit area without eating the row's 6px gutter */
-.kb-rule-x::after { content: ""; position: absolute; inset: -3px; }
-.kb-rule-x:hover {
-  border-color: rgba(225, 29, 72, 0.35);
-  background: rgba(225, 29, 72, 0.07);
-  color: var(--kb-rose);
-}
-.kb-rule-x:focus-visible {
-  outline: none;
-  border-color: var(--kb-rose);
-  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
+  border-radius: 11px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 22px 48px -20px rgba(14, 42, 70, 0.55);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
 }
 .kb-popover-foot {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 2px;
-}
-.kb-preset-label {
-  font-family: var(--kb-mono);
-  font-size: 9px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--kb-ink-3);
-}
-.kb-preset-btn {
-  appearance: none;
-  padding: 3px 9px;
-  border: 1px dashed var(--kb-hair);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.6);
-  color: var(--kb-ink-2);
-  font-family: var(--kb-mono);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
-}
-.kb-preset-btn:hover {
-  border-color: rgba(14, 165, 233, 0.4);
-  color: var(--kb-ice-deep);
-  background: #eaf6fd;
 }
 /* filter logic: a small AND / OR segmented control above the rules */
 .kb-logic-row {
@@ -2743,359 +2094,6 @@ const PAGE_CSS = `
   color: var(--kb-ink-3);
 }
 .kb-logic-note { letter-spacing: 0.08em; color: var(--kb-ink-4); }
-.kb-seg {
-  display: inline-flex;
-  border: 1px solid var(--kb-hair);
-  border-radius: 7px;
-  overflow: hidden;
-  background: var(--kb-panel-2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-.kb-seg-btn {
-  appearance: none;
-  padding: 4px 10px;
-  border: none;
-  background: transparent;
-  font-family: var(--kb-mono);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--kb-ink-3);
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
-}
-.kb-seg-btn + .kb-seg-btn { border-left: 1px solid var(--kb-hair); }
-.kb-seg-btn:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
-.kb-seg-btn.is-on {
-  background: rgba(14, 165, 233, 0.14);
-  color: var(--kb-ice-deep);
-  box-shadow: inset 0 -2px 0 var(--kb-ice);
-}
-.kb-seg-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.35); }
-
-/* ---------- filter / sort sheets: portalled modal with nested groups ---------- */
-.kb-config-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  /* 76px puts the card top exactly where the render puts it on a 1440x900 board */
-  padding: 76px 16px 24px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: rgba(10, 27, 45, 0.34);
-  backdrop-filter: blur(5px) saturate(120%);
-  -webkit-backdrop-filter: blur(5px) saturate(120%);
-  animation: kb-config-fade 0.16s ease-out;
-}
-@keyframes kb-config-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-.kb-config {
-  position: relative;
-  /* 402px is the render's card width, edge to edge, centred on the board */
-  width: min(402px, 100%);
-  max-height: min(80vh, 760px);
-  display: flex;
-  flex-direction: column;
-  border: 1px solid rgba(195, 210, 226, 0.9);
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(241, 248, 253, 0.9) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 4px 12px rgba(15, 32, 52, 0.08),
-    0 34px 70px -32px rgba(14, 42, 70, 0.55);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  outline: none;
-  animation: kb-config-rise 0.18s cubic-bezier(0.22, 0.8, 0.3, 1);
-}
-@keyframes kb-config-rise {
-  from { opacity: 0; transform: translateY(8px) scale(0.99); }
-  to { opacity: 1; transform: none; }
-}
-.kb-config--sort { width: min(402px, 100%); }
-.kb-config-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 15px 18px 12px;
-  border-bottom: 1px solid var(--kb-hair);
-}
-.kb-config-title {
-  font-family: var(--kb-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--kb-steel);
-}
-.kb-config-body {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 15px 18px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.kb-config-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 12px 18px 15px;
-  border-top: 1px solid var(--kb-hair);
-}
-.kb-sheet-add {
-  appearance: none;
-  padding: 6px 11px;
-  border: 1px dashed rgba(14, 165, 233, 0.45);
-  border-radius: 8px;
-  background: rgba(234, 246, 253, 0.55);
-  color: var(--kb-ice-deep);
-  font-family: var(--kb-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
-}
-.kb-sheet-add:hover {
-  border-style: solid;
-  border-color: rgba(14, 165, 233, 0.7);
-  background: #eaf6fd;
-}
-.kb-sheet-add:focus-visible {
-  outline: none;
-  border-style: solid;
-  border-color: var(--kb-ice-deep);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
-}
-.kb-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 11px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.46);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
-}
-/* a sub-group reads as nested: dashed box, indented under its siblings, and
-   drawn to them with a hairline elbow that keeps the filleted corner of the
-   render. The elbow is a pseudo-element so it never intercepts clicks. */
-.kb-group--sub {
-  position: relative;
-  margin-left: 26px;
-  border-style: dashed;
-  background: rgba(235, 245, 252, 0.6);
-}
-.kb-group--sub::before {
-  content: "";
-  position: absolute;
-  left: -16px;
-  top: -15px;
-  width: 15px;
-  height: 27px;
-  border-left: 1px solid var(--kb-hair-strong);
-  border-bottom: 1px solid var(--kb-hair-strong);
-  border-bottom-left-radius: 8px;
-  pointer-events: none;
-}
-.kb-group.is-focused {
-  border-color: rgba(14, 165, 233, 0.5);
-  background: rgba(240, 250, 255, 0.72);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-.kb-group-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.kb-group-match {
-  font-family: var(--kb-mono);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--kb-ink-3);
-}
-.kb-group-x {
-  appearance: none;
-  margin-left: auto;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--kb-hair);
-  border-radius: 7px;
-  background: var(--kb-panel-2);
-  color: var(--kb-ink-3);
-  font-family: var(--kb-mono);
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
-}
-.kb-group-x:hover {
-  border-color: rgba(225, 29, 72, 0.35);
-  background: rgba(225, 29, 72, 0.07);
-  color: var(--kb-rose);
-}
-.kb-group-x:focus-visible {
-  outline: none;
-  border-color: var(--kb-rose);
-  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
-}
-.kb-joiner {
-  padding-left: 9px;
-  font-family: var(--kb-mono);
-  font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--kb-ice-deep);
-}
-.kb-filter-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: 3px;
-  padding: 9px 11px;
-  border: 1px solid rgba(14, 165, 233, 0.16);
-  border-radius: 9px;
-  background: rgba(234, 246, 253, 0.42);
-  font-family: var(--kb-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  line-height: 1.5;
-  text-transform: uppercase;
-  color: var(--kb-ink-2);
-}
-.kb-sum-op { color: var(--kb-ice-deep); }
-.kb-sum-paren { color: var(--kb-ink-4); }
-.kb-filter-empty {
-  margin: 0;
-  padding: 6px 1px;
-  font-family: var(--kb-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--kb-ink-4);
-}
-.kb-sort-row { flex-wrap: nowrap; }
-/* the rank is the render's small rounded-square badge, not a bare digit */
-.kb-sort-rank {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--kb-hair);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.75);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  font-family: var(--kb-mono);
-  font-size: 9.5px;
-  font-weight: 700;
-  color: var(--kb-ink-3);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.kb-sort-moves { display: flex; flex: none; gap: 2px; }
-.kb-rule-move {
-  appearance: none;
-  width: 26px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--kb-hair);
-  border-radius: 7px;
-  background: var(--kb-panel-2);
-  color: var(--kb-ink-3);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
-}
-.kb-rule-move:hover:not(:disabled) {
-  border-color: rgba(14, 165, 233, 0.45);
-  background: #eaf6fd;
-  color: var(--kb-ice-deep);
-}
-.kb-rule-move:disabled { opacity: 0.32; cursor: default; }
-.kb-rule-move:focus-visible {
-  outline: none;
-  border-color: var(--kb-ice-deep);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
-}
-.kb-sheet-presets {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 2px;
-  /* the render cuts the preset pills off from the rules with a hairline */
-  padding-top: 10px;
-  border-top: 1px solid var(--kb-hair);
-}
-/* On a phone the render is a BOTTOM sheet: full-bleed (1px side margins),
-   rounded top corners only, flush to the bottom edge inside the safe area. */
-@media (max-width: 640px) {
-  .kb-config-overlay {
-    padding: 0;
-    align-items: flex-end;
-    justify-content: center;
-  }
-  .kb-config {
-    width: calc(100% - 2px);
-    max-height: calc(100vh - 88px);
-    margin: 0 1px;
-    border-radius: 14px 14px 0 0;
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-  .kb-config--sort { width: calc(100% - 2px); }
-  .kb-config-head, .kb-config-body, .kb-config-foot { padding-left: 13px; padding-right: 13px; }
-  .kb-sort-row { flex-wrap: wrap; }
-  .kb-group--sub { margin-left: 18px; }
-  .kb-group--sub::before { left: -12px; width: 11px; }
-}
-
-/* a rule's date value is a DatePicker, dressed like its neighbour cells */
-.kb-rule-row .kb-rule-date .dp-trigger {
-  min-height: 34px;
-  padding: 6px 8px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: var(--kb-panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
-}
-.kb-rule-row .kb-rule-date .dp-trigger:hover {
-  border-color: rgba(14, 165, 233, 0.45);
-  background: var(--kb-panel-2);
-}
-.kb-rule-row .kb-rule-date .dp-value { color: var(--kb-ink); }
-
-/* ---------- priorities popover: one row per level ---------- */
-
-.kb-popover--prio {
-  min-width: 360px;
-  max-width: min(430px, calc(100vw - 26px));
-  /* eight levels is a tall panel: cap it to the viewport and let it scroll
-     rather than run off the bottom of a short laptop screen */
-  max-height: min(70vh, calc(100vh - 150px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
 .kb-prio-note {
   margin: -2px 0 1px;
   font-family: var(--kb-mono);
@@ -3372,15 +2370,8 @@ const PAGE_CSS = `
   .kb-tab-add { min-height: 44px; }
   /* filter / sort rules: attr + op share the first line at touch size, then the
      value and its remove control; every cell is the same 44px tall */
-  .kb-rule-row select,
-  .kb-rule-row input,
-  .kb-rule-row .kb-rule-date .dp-trigger { min-height: 44px; }
   /* attr + op own the first line, the value and its remove control the second */
-  .kb-rule-attr,
-  .kb-rule-op { flex: 1 1 calc(50% - 30px); min-width: 0; }
   /* the value and its remove control share the second line */
-  .kb-rule-value { flex: 1 1 calc(100% - 46px); min-width: 0; }
-  .kb-rule-x { width: 38px; height: 44px; margin-left: auto; }
   /* the sheet stays inside the 390px column */
   .kb-popover { max-width: calc(100vw - 28px); }
   .kb-toast { bottom: 14px; max-width: calc(100vw - 28px); }
@@ -3900,15 +2891,8 @@ export function KanbanPage() {
   /* ---------- view config (filters + sorts, db-backed on the view row) ---------- */
 
   const [popover, setPopover] = useState<"filter" | "sort" | "priority" | null>(null);
-  const [ruleDrafts, setRuleDrafts] = useState<ViewFilter[]>([]);
-  const [filterLogicDraft, setFilterLogicDraft] = useState<ViewFilterLogic>("and");
-  const [filterGroupDrafts, setFilterGroupDrafts] = useState<ViewFilterGroup[]>([]);
-  /** which group `+ rule` / `+ group` write into; [] = root */
-  const [focusPath, setFocusPath] = useState<number[]>([]);
-  const [sortDrafts, setSortDrafts] = useState<ViewSort[]>([]);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const sortBtnRef = useRef<HTMLButtonElement | null>(null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetOpenerRef = useRef<"filter" | "sort" | null>(null);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
@@ -4001,16 +2985,12 @@ export function KanbanPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [popover]);
 
-  /* Move focus into a portalled sheet on open, and back to its toolbar button
-     on close. The sheet is outside the ribbon's DOM, so focus cannot inherit. */
+  /* A portalled sheet cannot inherit focus from the ribbon, so the shared
+     sheet component moves focus INTO itself on open (stage 22); this effect
+     only carries focus back to the toolbar button that opened it on close. */
   useEffect(() => {
     if (popover === "filter" || popover === "sort") {
       sheetOpenerRef.current = popover;
-      const dialog = sheetRef.current;
-      const first = dialog?.querySelector<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      (first ?? dialog)?.focus();
       return;
     }
     if (!sheetOpenerRef.current) return;
@@ -4110,46 +3090,75 @@ export function KanbanPage() {
     return {};
   }, [activeView]);
 
-  const filtAttrs = useMemo<FiltAttr[]>(() => {
-    const list: FiltAttr[] = [
-      { code: "column", label: "Status", kind: "column" },
+  /** The active board's lanes, in order. Empty until the board has loaded. */
+  const statuses = useMemo<BoardStatus[]>(
+    () => boards.find((b) => b.id === boardId)?.statuses ?? [],
+    [boards, boardId]
+  );
+
+  const filtAttrs = useMemo<FiltAttr<WorkingCard>[]>(() => {
+    /* Each attr supplies the engine's ONLY door into a card: `get` returns the
+       raw value (the whole assignee list for `assigned`); the labelOf/weight
+       helpers below translate STORED ids to what a person typed. `options`
+       carries the rule editor's value choices, so the shared rule sheet never
+       learns who statuses, agents or levels are. */
+    /* one priority row per distinct WEIGHT (two levels may share one, and the
+       rule matches by weight, so a duplicate is noise). A rule saved by an
+       older build holds the raw index; `priorityRuleDraft` maps it to the
+       weight that index now names. */
+    const seenWeights = new Set<string>();
+    const priorityOptions: { value: string; label: string }[] = [];
+    for (const level of priorityLevels) {
+      const value = String(level.value);
+      if (seenWeights.has(value)) continue;
+      seenWeights.add(value);
+      priorityOptions.push({ value, label: `${level.label} · ${formatWeight(Number(value))}` });
+    }
+    const list: FiltAttr<WorkingCard>[] = [
+      {
+        code: "column",
+        label: "Status",
+        kind: "column",
+        get: (c) => c.column,
+        options: statuses.map((s) => ({ value: s.key, label: s.label })),
+      },
       {
         code: "priority",
         label: "Priority",
         kind: "priority",
+        get: (c) => c.priority,
         labelOf: (raw) => priorityLevelAt(priorityLevels, Number(raw))?.label ?? "None",
         weightOf: (raw) => priorityWeight(priorityLevels, raw),
         ruleWeightOf: (raw) => priorityRuleWeight(priorityLevels, raw),
         isNoneOf: (raw) => priorityLevelAt(priorityLevels, raw) === null,
+        options: priorityOptions,
+        optionValueOf: (raw) => priorityRuleDraft(priorityLevels, raw),
       },
-      { code: "dueDate", label: "Due", kind: "date", cardKey: "dueDate" },
-      { code: "remindAt", label: "Remind", kind: "datetime", cardKey: "remindAt" },
-      { code: "assignedTo", label: "Assigned", kind: "assigned" },
-      { code: "updatedAt", label: "Updated", kind: "datetime" },
+      { code: "dueDate", label: "Due", kind: "date", cardKey: "dueDate", get: (c) => c.dueDate },
+      {
+        code: "remindAt",
+        label: "Remind",
+        kind: "datetime",
+        cardKey: "remindAt",
+        get: (c) => c.remindAt,
+      },
+      {
+        code: "assignedTo",
+        label: "Assigned",
+        kind: "assigned",
+        get: (c) => assigneesFor(c),
+        options: [
+          { value: "user", label: selfName },
+          ...activeAgents.map((a) => ({ value: a.id, label: a.name })),
+        ],
+      },
+      { code: "updatedAt", label: "Updated", kind: "datetime", get: (c) => c.updatedAt },
       /* per-user read state from the board payload; the same code is what the
          server filter understands, so a saved view survives any reload. */
-      { code: "unread", label: "Unread", kind: "bool" },
+      { code: "unread", label: "Unread", kind: "bool", get: (c) => c.unread === true },
     ];
     return list;
-  }, [priorityLevels]);
-
-  /**
-   * Filter options for priority: one row per distinct WEIGHT (two levels may
-   * share one, and the rule matches by weight, so a duplicate is noise).
-   * A rule saved by an older build holds the raw index; `priorityRuleDraft`
-   * shows the weight that index now maps to.
-   */
-  const priorityFilterOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { id: string; label: string; value: string }[] = [];
-    for (const level of priorityLevels) {
-      const value = String(level.value);
-      if (seen.has(value)) continue;
-      seen.add(value);
-      out.push({ id: level.id, label: level.label, value });
-    }
-    return out;
-  }, [priorityLevels]);
+  }, [priorityLevels, statuses, activeAgents, selfName]);
 
   const assignedName = useCallback(
     (value: string | null | undefined): string => {
@@ -4188,7 +3197,10 @@ export function KanbanPage() {
           return hay.includes(searchTerm);
         })
       : revealed;
-    return applySorts(searched, viewConfig.sorts ?? [], filtAttrs);
+    /* The lane position tie-break moved out of the engine to the call site:
+       a table-kind view carries no position, and the cockpit queue passes its
+       own tie-break. */
+    return applySorts(searched, viewConfig.sorts ?? [], filtAttrs, (c) => c.position ?? 0);
   }, [cards, viewConfig, filtAttrs, searchTerm, assignedName, selfName, linkReveal]);
 
   /** card count per saved view tab (each view keeps its own filters + logic). */
@@ -4292,11 +3304,9 @@ export function KanbanPage() {
 
   /* ---------- the board's own lanes (statuses drive everything) ---------- */
 
-  /** The active board's lanes, in order. Empty until the board has loaded. */
-  const statuses = useMemo<BoardStatus[]>(
-    () => boards.find((b) => b.id === boardId)?.statuses ?? [],
-    [boards, boardId]
-  );
+  /* (the `statuses` memo itself now lives just above `filtAttrs` — the rule
+     attrs need the lane list to carry the rule editor's value choices.) */
+
   /** Lane keys that mean "no longer open work" — terminal states + completion. */
   const closedKeys = useMemo(() => new Set(closedStatusKeys(statuses)), [statuses]);
   /** A card whose lane no status owns (its state was deleted under it). */
@@ -4428,15 +3438,10 @@ export function KanbanPage() {
   const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 
   function openPopover(kind: "filter" | "sort" | "priority") {
-    if (kind === "filter") {
-      setRuleDrafts((viewConfig.filters ?? []).map((f) => ({ ...f })));
-      setFilterLogicDraft(viewConfig.filterLogic === "or" ? "or" : "and");
-      setFilterGroupDrafts(cloneFilterGroups(viewConfig.filterGroups));
-      setFocusPath([]);
-    }
-    if (kind === "sort") setSortDrafts((viewConfig.sorts ?? []).map((s) => ({ ...s })));
     /* the levels popover edits live state, so it opens on whatever is stored
-       and closes on esc — its first keystroke is what writes */
+       and closes on esc — its first keystroke is what writes. The filter and
+       sort SHEETS seed their own drafts when they mount (shared RuleSheets
+       module, stage 22), so they only need the open flag. */
     if (kind === "priority") {
       setPrioDraft({});
       setPrioLabelDraft({});
@@ -4478,73 +3483,10 @@ export function KanbanPage() {
     setPopover(null);
   }
 
-  /* ---------- filter-sheet drafts: a tree updated by path ---------- */
-
-  const rootFilterGroup: ViewFilterGroup = {
-    mode: filterLogicDraft === "or" ? "or" : "and",
-    rules: ruleDrafts,
-    groups: filterGroupDrafts,
-  };
-
-  /** Apply `updater` to the group at `path`; `[]` is the split root state. */
-  function updateFilterGroup(
-    path: number[],
-    updater: (group: ViewFilterGroup) => ViewFilterGroup
-  ) {
-    if (!path.length) {
-      const next = updater(rootFilterGroup);
-      if (next.mode) setFilterLogicDraft(next.mode);
-      if (next.rules) setRuleDrafts(next.rules);
-      if (next.groups) setFilterGroupDrafts(next.groups);
-      return;
-    }
-    setFilterGroupDrafts((prev) => updateGroupAtPath(prev, path, updater));
-  }
-
-  function patchRule(path: number[], index: number, updater: (rule: ViewFilter) => ViewFilter) {
-    updateFilterGroup(path, (group) => ({
-      ...group,
-      rules: (group.rules ?? []).map((rule, i) => (i === index ? updater(rule) : rule)),
-    }));
-  }
-
-  function removeRule(path: number[], index: number) {
-    updateFilterGroup(path, (group) => ({
-      ...group,
-      rules: (group.rules ?? []).filter((_, i) => i !== index),
-    }));
-  }
-
-  /** `+ rule` writes into whichever group currently has focus. */
-  function addRuleToFocusedGroup() {
-    updateFilterGroup(focusPath, (group) => ({
-      ...group,
-      rules: [...(group.rules ?? []), { attr: "column", op: "is", value: "" }],
-    }));
-  }
-
-  /** `+ group` appends under the focused group, then focuses the new group. */
-  function addGroupToFocusedGroup() {
-    const focused = focusPath.length ? groupAtPath(filterGroupDrafts, focusPath) : rootFilterGroup;
-    const index = focused?.groups?.length ?? 0;
-    updateFilterGroup(focusPath, (group) => ({
-      ...group,
-      groups: [...(group.groups ?? []), { mode: "and", rules: [] }],
-    }));
-    setFocusPath([...focusPath, index]);
-  }
-
-  /** Removing a group returns focus to its nearest surviving ancestor. */
-  function removeGroupAt(path: number[]) {
-    if (!path.length) return;
-    const parent = path.slice(0, -1);
-    const index = path[path.length - 1];
-    updateFilterGroup(parent, (group) => ({
-      ...group,
-      groups: (group.groups ?? []).filter((_, i) => i !== index),
-    }));
-    setFocusPath(parent);
-  }
+  /* ---------- the filter sheet's drafts live in the shared RuleSheets
+     component (stage 22): this page only seeds them through `config` and
+     persists what comes back. `humanRuleValue` below is passed in as the
+     board's own formatter. */
 
   /** A rule value as the person sees it — never a raw id or ISO date. */
   function humanRuleValue(rule: ViewFilter): string {
@@ -4563,288 +3505,6 @@ export function KanbanPage() {
     if (attr.kind === "bool") return (raw || "true").toLowerCase() === "false" ? "false" : "true";
     if (attr.kind === "date" || attr.kind === "datetime") return raw ? formatDue(raw) : "";
     return attr.labelOf ? attr.labelOf(raw) : raw;
-  }
-
-  const filterSummary = filterSummarySegments(
-    rootFilterGroup,
-    filtAttrs,
-    humanRuleValue,
-    t
-  );
-
-  /* ---------- sort-sheet drafts ---------- */
-
-  /* Live summary in the render's numbered form: `1. Priority desc · 2. …`.
-     Built from the drafts (not the saved config) so it moves as the rows do. */
-  const sortSummary = sortDrafts
-    .filter((s) => s.attr)
-    .map(
-      (s, i) =>
-        `${i + 1}. ${
-          filtAttrs.find((a) => a.code === s.attr)?.label ?? s.attr
-        } ${s.dir === "desc" ? t("sheet.desc") : t("sheet.asc")}`
-    );
-
-  function addSortDraft() {
-    setSortDrafts((prev) => [...prev, { attr: filtAttrs[0]?.code ?? "column", dir: "asc" }]);
-  }
-
-  function moveSortDraft(index: number, delta: number) {
-    setSortDrafts((prev) => {
-      const target = index + delta;
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
-  }
-
-  /**
-   * One filter rule row. Reused by the root group and every nested group; the
-   * rule is addressed by its path + index instead of a flat array index.
-   */
-  function renderRuleRow(rule: ViewFilter, path: number[], index: number): ReactNode {
-    const attr = filtAttrs.find((a) => a.code === rule.attr);
-    const opsAllowed =
-      attr?.kind === "column" || attr?.kind === "priority" || attr?.kind === "assigned"
-        ? OPS_FOR_PICK
-        : attr?.kind === "bool"
-          ? OPS_FOR_BOOL
-          : attr?.kind === "date" || attr?.kind === "datetime"
-            ? OPS_FOR_DATE
-            : OPS_FOR_TEXT;
-    return (
-      <div className="kb-rule-row" key={`${path.join("-")}-r${index}`}>
-        <span className="kb-rule-attr kb-rule-cell">
-          <select
-            value={rule.attr}
-            onChange={(e) => {
-              /* a boolean rule starts at "unread is true", never blank: an
-                 empty value would filter nothing. */
-              const next = e.target.value;
-              const startsBool = filtAttrs.find((a) => a.code === next)?.kind === "bool";
-              patchRule(path, index, () => ({
-                attr: next,
-                op: "is",
-                value: startsBool ? "true" : "",
-              }));
-            }}
-          >
-            {filtAttrs.map((a) => (
-              <option key={a.code} value={a.code}>
-                {a.label}
-              </option>
-            ))}
-          </select>
-          <RuleCaret />
-        </span>
-        <span className="kb-rule-op kb-rule-cell">
-          <select
-            value={rule.op}
-            onChange={(e) =>
-              patchRule(path, index, (current) => ({
-                ...current,
-                op: e.target.value as FilterOp,
-              }))
-            }
-          >
-            {OPS.filter((o) => (opsAllowed as readonly string[]).includes(o.value)).map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-          <RuleCaret />
-        </span>
-        {rule.op !== "is_empty" && (
-          <>
-            {attr?.kind === "bool" ? (
-              <span className="kb-rule-value kb-rule-cell">
-                <select
-                  value={(rule.value ?? "true") === "false" ? "false" : "true"}
-                  aria-label={`${attr.label} value`}
-                  onChange={(e) =>
-                    patchRule(path, index, (current) => ({ ...current, value: e.target.value }))
-                  }
-                >
-                  {BOOL_VALUES.map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-                <RuleCaret />
-              </span>
-            ) : attr?.kind === "column" ? (
-              <span className="kb-rule-value kb-rule-cell">
-                <select
-                  value={rule.value ?? ""}
-                  onChange={(e) =>
-                    patchRule(path, index, (current) => ({ ...current, value: e.target.value }))
-                  }
-                >
-                  {statuses.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-                <RuleCaret />
-              </span>
-            ) : attr?.kind === "priority" ? (
-              <span className="kb-rule-value kb-rule-cell">
-                <select
-                  value={priorityRuleDraft(priorityLevels, rule.value)}
-                  onChange={(e) =>
-                    patchRule(path, index, (current) => ({ ...current, value: e.target.value }))
-                  }
-                >
-                  {priorityFilterOptions.map((option) => (
-                    <option key={option.id} value={option.value}>
-                      {option.label} · {formatWeight(Number(option.value))}
-                    </option>
-                  ))}
-                </select>
-                <RuleCaret />
-              </span>
-            ) : attr?.kind === "assigned" ? (
-              <span className="kb-rule-value kb-rule-cell">
-                <select
-                  value={rule.value ?? ""}
-                  onChange={(e) =>
-                    patchRule(path, index, (current) => ({ ...current, value: e.target.value }))
-                  }
-                >
-                  <option value="user">{selfName}</option>
-                  {activeAgents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-                <RuleCaret />
-              </span>
-            ) : attr?.kind === "date" || attr?.kind === "datetime" ? (
-              <span className="kb-rule-value kb-rule-cell">
-                <DatePicker
-                  mode="date"
-                  className="kb-rule-date"
-                  aria-label={`${attr.label} value`}
-                  placeholder="any date"
-                  value={rule.value ?? ""}
-                  onChange={(next) =>
-                    patchRule(path, index, (current) => ({ ...current, value: next ?? "" }))
-                  }
-                />
-              </span>
-            ) : (
-              <span className="kb-rule-value kb-rule-cell">
-                <input
-                  type="text"
-                  value={rule.value ?? ""}
-                  onChange={(e) =>
-                    patchRule(path, index, (current) => ({ ...current, value: e.target.value }))
-                  }
-                />
-              </span>
-            )}
-          </>
-        )}
-        <button
-          type="button"
-          className="kb-rule-x"
-          aria-label={t("sheet.removeRule")}
-          onClick={() => removeRule(path, index)}
-        >
-          x
-        </button>
-      </div>
-    );
-  }
-
-  /** One group box: its own ALL/ANY, its rules, joiner lines and sub-groups. */
-  function renderFilterGroup(
-    group: ViewFilterGroup,
-    path: number[],
-    isRoot: boolean
-  ): ReactNode {
-    const mode = group.mode === "or" ? "or" : "and";
-    const rules = group.rules ?? [];
-    const subs = group.groups ?? [];
-    const children: ReactNode[] = [];
-    let count = 0;
-    rules.forEach((rule, i) => {
-      if (count > 0) {
-        children.push(
-          <div className="kb-joiner" key={`${path.join("-")}-join-${i}`}>
-            {mode === "or" ? t("sheet.or") : t("sheet.and")}
-          </div>
-        );
-      }
-      children.push(renderRuleRow(rule, path, i));
-      count++;
-    });
-    subs.forEach((sub, i) => {
-      if (count > 0) {
-        children.push(
-          <div className="kb-joiner" key={`${path.join("-")}-gjoin-${i}`}>
-            {mode === "or" ? t("sheet.or") : t("sheet.and")}
-          </div>
-        );
-      }
-      children.push(renderFilterGroup(sub, [...path, i], false));
-      count++;
-    });
-    return (
-      <div
-        key={isRoot ? "root" : path.join("-")}
-        className={`kb-group${isRoot ? "" : " kb-group--sub"}${
-          samePath(focusPath, path) ? " is-focused" : ""
-        }`}
-        onMouseDown={(e) => {
-          e.stopPropagation();
-          setFocusPath(path);
-        }}
-      >
-        <div className="kb-group-head">
-          <span className="kb-group-match">{t("sheet.match")}</span>
-          <div className="kb-seg" role="group" aria-label={t("sheet.combineAria")}>
-            <button
-              type="button"
-              className={`kb-seg-btn${mode === "and" ? " is-on" : ""}`}
-              aria-pressed={mode === "and"}
-              onClick={() => updateFilterGroup(path, (current) => ({ ...current, mode: "and" }))}
-            >
-              {t("sheet.all")}
-            </button>
-            <button
-              type="button"
-              className={`kb-seg-btn${mode === "or" ? " is-on" : ""}`}
-              aria-pressed={mode === "or"}
-              onClick={() => updateFilterGroup(path, (current) => ({ ...current, mode: "or" }))}
-            >
-              {t("sheet.any")}
-            </button>
-          </div>
-          <span className="kb-group-match">{t("sheet.ofThese")}</span>
-          {!isRoot && (
-            <button
-              type="button"
-              className="kb-group-x"
-              aria-label={t("sheet.removeGroup")}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                removeGroupAt(path);
-              }}
-            >
-              x
-            </button>
-          )}
-        </div>
-        {children}
-      </div>
-    );
   }
 
   /**
@@ -5596,245 +4256,25 @@ export function KanbanPage() {
                 </span>
               )}
             {popover === "filter" && (
-              createPortal(
-                <div
-                  className="kb-config-overlay"
-                  onMouseDown={(e) => {
-                    if (e.target === e.currentTarget) setPopover(null);
-                  }}
-                >
-                  <div
-                    ref={sheetRef}
-                    className="kb-config kb-config--filter"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label={t("sheet.filterTitle")}
-                    tabIndex={-1}
-                  >
-                    <div className="kb-config-head">
-                      <span className="kb-config-title">{t("sheet.filterTitle")}</span>
-                      <button
-                        type="button"
-                        className="kb-popover-close"
-                        onClick={() => setPopover(null)}
-                      >
-                        {t("sheet.esc")}
-                      </button>
-                    </div>
-                    <div className="kb-config-body">
-                      {renderFilterGroup(rootFilterGroup, [], true)}
-                      {filterSummary.length > 0 ? (
-                        <div className="kb-filter-summary" aria-live="polite">
-                          {filterSummary.map((segment, i) => (
-                            <span
-                              key={i}
-                              className={
-                                segment.kind === "op"
-                                  ? "kb-sum-op"
-                                  : segment.kind === "paren"
-                                    ? "kb-sum-paren"
-                                    : undefined
-                              }
-                            >
-                              {segment.text}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="kb-filter-empty">{t("sheet.summaryEmpty")}</p>
-                      )}
-
-                    </div>
-                    <div className="kb-config-foot">
-                      <button
-                        type="button"
-                        className="kb-sheet-add"
-                        onClick={addRuleToFocusedGroup}
-                      >
-                        {t("sheet.addRule")}
-                      </button>
-                      <button
-                        type="button"
-                        className="kb-sheet-add"
-                        onClick={addGroupToFocusedGroup}
-                      >
-                        {t("sheet.addGroup")}
-                      </button>
-                      <span style={{ flex: 1 }} />
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => void saveConfig({ clearFilters: true })}
-                      >
-                        {t("sheet.clear")}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() =>
-                          void saveConfig({
-                            filters: rootFilterGroup.rules,
-                            filterLogic: filterLogicDraft,
-                            filterGroups: rootFilterGroup.groups,
-                          })
-                        }
-                      >
-                        {t("sheet.apply")}
-                      </button>
-                    </div>
-                  </div>
-                </div>,
-                document.body
-              )
+              <FilterRulesSheet
+                title={t("sheet.filterTitle")}
+                config={viewConfig}
+                attrs={filtAttrs}
+                humanValue={humanRuleValue}
+                onApply={(next) => void saveConfig(next)}
+                onClear={() => void saveConfig({ clearFilters: true })}
+                onClose={() => setPopover(null)}
+              />
             )}
             {popover === "sort" && (
-              createPortal(
-                <div
-                  className="kb-config-overlay"
-                  onMouseDown={(e) => {
-                    if (e.target === e.currentTarget) setPopover(null);
-                  }}
-                >
-                  <div
-                    ref={sheetRef}
-                    className="kb-config kb-config--sort"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label={t("sheet.sortTitle")}
-                    tabIndex={-1}
-                  >
-                    <div className="kb-config-head">
-                      <span className="kb-config-title">{t("sheet.sortTitle")}</span>
-                      <button
-                        type="button"
-                        className="kb-popover-close"
-                        onClick={() => setPopover(null)}
-                      >
-                        {t("sheet.esc")}
-                      </button>
-                    </div>
-                    <div className="kb-config-body">
-                      {sortDrafts.map((sort, i) => (
-                        <div className="kb-rule-row kb-sort-row" key={i}>
-                          <span className="kb-sort-rank">{i + 1}</span>
-                          <span className="kb-rule-attr kb-rule-cell">
-                            <select
-                              value={sort.attr}
-                              onChange={(e) =>
-                                setSortDrafts((prev) =>
-                                  prev.map((s, j) =>
-                                    j === i ? { ...s, attr: e.target.value } : s
-                                  )
-                                )
-                              }
-                            >
-                              {filtAttrs.map((a) => (
-                                <option key={a.code} value={a.code}>
-                                  {a.label}
-                                </option>
-                              ))}
-                            </select>
-                            <RuleCaret />
-                          </span>
-                          <span className="kb-rule-op kb-rule-cell">
-                            <select
-                              value={sort.dir}
-                              onChange={(e) =>
-                                setSortDrafts((prev) =>
-                                  prev.map((s, j) =>
-                                    j === i
-                                      ? { ...s, dir: e.target.value as "asc" | "desc" }
-                                      : s
-                                  )
-                                )
-                              }
-                            >
-                              <option value="asc">{t("sheet.asc")}</option>
-                              <option value="desc">{t("sheet.desc")}</option>
-                            </select>
-                            <RuleCaret />
-                          </span>
-                          <span className="kb-sort-moves">
-                            <button
-                              type="button"
-                              className="kb-rule-move"
-                              aria-label={t("sheet.moveUp")}
-                              disabled={i === 0}
-                              onClick={() => moveSortDraft(i, -1)}
-                            >
-                              ↑
-                            </button>
-                            <button
-                              type="button"
-                              className="kb-rule-move"
-                              aria-label={t("sheet.moveDown")}
-                              disabled={i === sortDrafts.length - 1}
-                              onClick={() => moveSortDraft(i, 1)}
-                            >
-                              ↓
-                            </button>
-                          </span>
-                          <button
-                            type="button"
-                            className="kb-rule-x"
-                            aria-label={t("sheet.removeSort")}
-                            onClick={() =>
-                              setSortDrafts((prev) => prev.filter((_, j) => j !== i))
-                            }
-                          >
-                            x
-                          </button>
-                        </div>
-                      ))}
-                      {sortSummary.length > 0 ? (
-                        <div className="kb-filter-summary" aria-live="polite">
-                          {sortSummary.join(" · ")}
-                        </div>
-                      ) : null}
-                      <div className="kb-sheet-presets">
-                        <span className="kb-preset-label">{t("sheet.presets")}</span>
-                        {SORT_PRESETS.map((preset) => (
-                          <button
-                            key={preset.labelKey}
-                            type="button"
-                            className="kb-preset-btn"
-                            onClick={() =>
-                              setSortDrafts(preset.sorts.map((s) => ({ ...s })))
-                            }
-                          >
-                            {t(preset.labelKey)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="kb-config-foot">
-                      <button
-                        type="button"
-                        className="kb-sheet-add"
-                        onClick={addSortDraft}
-                      >
-                        {t("sheet.addSort")}
-                      </button>
-                      <span style={{ flex: 1 }} />
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => void saveConfig({ sorts: [] })}
-                      >
-                        {t("sheet.clear")}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => void saveConfig({ sorts: sortDrafts })}
-                      >
-                        {t("sheet.apply")}
-                      </button>
-                    </div>
-                  </div>
-                </div>,
-                document.body
-              )
+              <SortRulesSheet
+                title={t("sheet.sortTitle")}
+                sorts={viewConfig.sorts ?? []}
+                attrs={filtAttrs}
+                onApply={(sorts) => void saveConfig({ sorts })}
+                onClear={() => void saveConfig({ sorts: [] })}
+                onClose={() => setPopover(null)}
+              />
             )}
             {popover === "priority" && (
               <div className="kb-popover kb-popover--prio" role="group" aria-label="Priority levels">
