@@ -1356,9 +1356,7 @@ function FlightPlan({
             <p className="ck-plan-empty-title">{t("cockpit.nothingBooked")}</p>
             <p className="ck-plan-empty-hint">{t("cockpit.nothingBookedHint")}</p>
           </div>
-          {/* The day still has a clock: the reference keeps the NOW rule under the
-              empty statement so the panel reads as a timeline, not a hole. */}
-          <NowRule now={now} tz={tz} />
+          {/* An empty day is just a statement: no blocks means no timeline, so no NOW rule. */}
         </>
       ) : (
         <ol className="ck-timeline">
