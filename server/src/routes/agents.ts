@@ -344,6 +344,21 @@ agentAdminRoutes.post("/agents/:id/activate", async (c) => {
   return c.json({ agent: publicAgent(updated), activated: true });
 });
 
+/**
+ * Is this the agents_name_unique violation? Newer drizzle-orm wraps driver
+ * errors in DrizzleQueryError whose own message is the failed SQL, so the
+ * Postgres error — and its text — only exists on `cause`.
+ */
+function isNameTakenError(err: unknown): boolean {
+  for (let e: unknown = err; e; e = e instanceof Error ? e.cause : undefined) {
+    const message = e instanceof Error ? e.message : String(e);
+    if (message.includes("agents_name_unique") || message.includes("duplicate key")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Rename in place. The name is display + config-key derivation only: the token
 // and its id-based file (<agents token dir>/<id>.token) are untouched, and the
 // suggested `crescent-<slug>` key changes only in freshly generated blocks.
@@ -418,8 +433,7 @@ agentAdminRoutes.patch("/agents/:id", async (c) => {
       renamed: true,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("agents_name_unique") || message.includes("duplicate key")) {
+    if (isNameTakenError(err)) {
       return c.json(
         { error: "name_taken", message: `An agent named "${name}" already exists.` },
         409
