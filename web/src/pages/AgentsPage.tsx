@@ -337,6 +337,116 @@ const AGENTS_CSS = `
   white-space: nowrap;
 }
 
+/* inline rename: a hover pencil beside the name; input + Save/Esc in its place */
+.ag-idline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ag-rename-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--ag-line);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ag-ink-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, border-color 0.14s ease, color 0.14s ease,
+    background 0.14s ease;
+}
+.ag-rename-btn svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* hover or keyboard focus reveals it; touch layouts below show it always */
+.ag-idline:hover .ag-rename-btn,
+.ag-idline:focus-within .ag-rename-btn,
+.ag-rename-btn:focus-visible {
+  opacity: 1;
+}
+.ag-rename-btn:hover {
+  color: var(--ag-ice-deep);
+  border-color: rgba(14, 165, 233, 0.5);
+  background: var(--frost-ice-wash);
+}
+.ag-rename {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.ag-rename input {
+  flex: 0 1 212px;
+  min-width: 120px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--ag-ice);
+  border-radius: 8px;
+  background: #fff;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ag-ink);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--frost-ice-wash);
+}
+/* the page's control language, scoped to the rename form */
+.ag-rename .mini {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ag-ice-deep);
+  font-family: var(--ag-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.ag-rename .mini:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.45);
+}
+.ag-rename .mini:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ag-rename .mini.primary {
+  border-color: rgba(14, 165, 233, 0.42);
+}
+.ag-rename .mini.primary:hover:not(:disabled) {
+  background: var(--frost-ice-wash);
+}
+/* name_taken keeps the draft in the input; the reason lands on its own line */
+.ag-rename-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #9f1239;
+}
+
 /* access cells: one glyph per section, no letters */
 .ag-access {
   display: flex;
@@ -722,6 +832,24 @@ const AGENTS_CSS = `
   .ag-toggle {
     min-height: 44px;
   }
+  /* the rename pencil is always visible here: there is no hover on touch */
+  .ag-rename-btn {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+  .ag-rename-btn svg {
+    width: 15px;
+    height: 15px;
+  }
+  .ag-rename .mini {
+    height: 44px;
+    padding: 0 14px;
+  }
+  .ag-rename input {
+    flex: 1 1 150px;
+    min-width: 120px;
+  }
   .ag-editor {
     padding: 14px;
   }
@@ -945,6 +1073,14 @@ export function AgentsPage() {
   const [grantsLoading, setGrantsLoading] = useState(false);
   const [grantsSaving, setGrantsSaving] = useState(false);
   const [grantsError, setGrantsError] = useState<string | null>(null);
+  /**
+   * Inline registry rename: one row at a time. The draft and any name_taken
+   * reason live here so a failed save never loses what was typed.
+   */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1020,6 +1156,58 @@ export function AgentsPage() {
       setError(err instanceof Error ? err.message : "Failed to create agent.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function startRename(agent: Agent) {
+    setRenamingId(agent.id);
+    setRenameDraft(agent.name);
+    setRenameError(null);
+  }
+
+  function cancelRename() {
+    setRenamingId(null);
+    setRenameError(null);
+  }
+
+  /**
+   * PATCH the name, then patch local state in place: the row and an open
+   * connect header both read from state here, so no refetch (and no reload) is
+   * needed to keep them in step. A `name_taken` 409 throws with the server's
+   * message; the callers keep the draft and show it inline. The token and its
+   * id-based file are untouched server-side, so nothing else changes here.
+   */
+  async function renameAgent(id: string, name: string): Promise<void> {
+    const res = await api<{ agent: Agent }>(`/api/user/agents/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+    const updated = withScopes(res.agent);
+    setAgents((list) => list.map((a) => (a.id === id ? { ...a, name: updated.name } : a)));
+    setMcpTarget((prev) =>
+      prev?.agent && prev.agent.id === id
+        ? { ...prev, agent: { ...prev.agent, name: updated.name } }
+        : prev
+    );
+    // Same announcement load() and the activate path make, so the shell rail's
+    // cached view of the fleet flips with the row instead of a poll later.
+    window.dispatchEvent(new Event("crescent:agents-changed"));
+  }
+
+  async function commitRename(id: string) {
+    const name = renameDraft.trim();
+    if (!name || renameBusy) return;
+    setRenameBusy(true);
+    setRenameError(null);
+    try {
+      await renameAgent(id, name);
+      cancelRename();
+    } catch (err) {
+      // Keep the draft and the editor open: a name collision is fixed by
+      // editing, not by closing.
+      setRenameError(err instanceof Error ? err.message : "Failed to rename agent.");
+    } finally {
+      setRenameBusy(false);
     }
   }
 
@@ -1324,7 +1512,62 @@ export function AgentsPage() {
                     <div className="ag-agent" role="cell">
                       <AgentGlyph active={agent.active} />
                       <div className="ag-idwrap">
-                        <span className="ag-name">{agent.name}</span>
+                        {renamingId === agent.id ? (
+                          <div className="ag-rename">
+                            <input
+                              value={renameDraft}
+                              aria-label="Agent name"
+                              maxLength={100}
+                              autoFocus
+                              onChange={(e) => {
+                                setRenameDraft(e.target.value);
+                                setRenameError(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void commitRename(agent.id);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  cancelRename();
+                                }
+                              }}
+                            />
+                            <button
+                              className="mini primary"
+                              onClick={() => void commitRename(agent.id)}
+                              disabled={renameBusy || !renameDraft.trim()}
+                            >
+                              {renameBusy ? "Saving" : "Save"}
+                            </button>
+                            <button
+                              className="mini"
+                              onClick={cancelRename}
+                              disabled={renameBusy}
+                            >
+                              Esc
+                            </button>
+                            {renameError && (
+                              <span className="ag-rename-error" role="alert">
+                                {renameError}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="ag-idline">
+                            <span className="ag-name">{agent.name}</span>
+                            <button
+                              className="ag-rename-btn"
+                              aria-label={`Rename ${agent.name}`}
+                              onClick={() => startRename(agent)}
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M11.2 2.8l2 2L6 12H4v-2z" />
+                                <path d="M2.5 14h11" />
+                              </svg>
+                            </button>
+                          </div>
+                        )}
                         <span className="ag-id">{agent.id.slice(0, 8)}</span>
                       </div>
                     </div>

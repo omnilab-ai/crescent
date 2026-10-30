@@ -22,6 +22,11 @@ const createAgentSchema = z.object({
   scopes: z.array(scopeEntrySchema).optional(),
 });
 
+/** Rename payload: same name rules as create, nothing else may change here. */
+const renameAgentSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+
 const putScopesSchema = z.object({
   scopes: z.array(scopeEntrySchema).min(1).max(SECTIONS.length),
 });
@@ -99,11 +104,11 @@ agentAdminRoutes.use("*", requireUserSession);
 
 /**
  * Activity rows for human agent-admin actions
- * (create / activate / revoke / delete / scope_change).
+ * (create / rename / activate / revoke / delete / scope_change).
  */
 function logAgentAction(
   c: Context<AppEnv>,
-  action: "create" | "activate" | "revoke" | "delete" | "scope_change",
+  action: "create" | "update" | "activate" | "revoke" | "delete" | "scope_change",
   detail: string
 ): void {
   const user = c.get("user");
@@ -337,6 +342,91 @@ agentAdminRoutes.post("/agents/:id/activate", async (c) => {
   }
 
   return c.json({ agent: publicAgent(updated), activated: true });
+});
+
+// Rename in place. The name is display + config-key derivation only: the token
+// and its id-based file (<agents token dir>/<id>.token) are untouched, and the
+// suggested `crescent-<slug>` key changes only in freshly generated blocks.
+// Never returns or mints a token. Idempotent like the activate route above: a
+// same-name PATCH writes no activity row, so a double-submit cannot fabricate
+// a rename in the log.
+agentAdminRoutes.patch("/agents/:id", async (c) => {
+  const id = c.req.param("id");
+  const parsed = renameAgentSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json(
+      { error: "invalid_body", message: "Invalid agent payload.", issues: parsed.error.issues },
+      400
+    );
+  }
+  const name = parsed.data.name;
+
+  const [existing] = await db
+    .select({
+      id: agents.id,
+      name: agents.name,
+      active: agents.active,
+      createdAt: agents.createdAt,
+      lastSeenAt: agents.lastSeenAt,
+    })
+    .from(agents)
+    .where(eq(agents.id, id));
+  if (!existing) {
+    return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+  }
+
+  const sameName = async () => {
+    const scopeRows = await db.select().from(scopes).where(eq(scopes.agentId, id));
+    return c.json({
+      agent: {
+        ...publicAgent(existing),
+        scopes: fullScopeList(
+          scopeRows.map((s) => ({ section: s.section, canRead: s.canRead, canWrite: s.canWrite }))
+        ),
+      },
+      renamed: false,
+    });
+  };
+  if (existing.name === name) return sameName();
+
+  try {
+    const [updated] = await db
+      .update(agents)
+      .set({ name })
+      .where(eq(agents.id, id))
+      .returning({
+        id: agents.id,
+        name: agents.name,
+        active: agents.active,
+        createdAt: agents.createdAt,
+        lastSeenAt: agents.lastSeenAt,
+      });
+    if (!updated) {
+      return c.json({ error: "not_found", message: "No agent with that id." }, 404);
+    }
+
+    const scopeRows = await db.select().from(scopes).where(eq(scopes.agentId, id));
+    logAgentAction(c, "update", `agent renamed "${existing.name}" to "${updated.name}"`);
+
+    return c.json({
+      agent: {
+        ...publicAgent(updated),
+        scopes: fullScopeList(
+          scopeRows.map((s) => ({ section: s.section, canRead: s.canRead, canWrite: s.canWrite }))
+        ),
+      },
+      renamed: true,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("agents_name_unique") || message.includes("duplicate key")) {
+      return c.json(
+        { error: "name_taken", message: `An agent named "${name}" already exists.` },
+        409
+      );
+    }
+    throw err;
+  }
 });
 
 agentAdminRoutes.get("/agents/:id/scopes", async (c) => {
