@@ -313,6 +313,9 @@ export type CockpitData = {
    *  each row from these rather than from a five-name table the owner can
    *  outgrow; empty when the account has no board yet. */
   kanban_statuses?: BoardStatus[];
+  /** The states the server counts as finished — the queue's default filter
+   *  restates them as rules so the owner can loosen it. */
+  closed_status_keys?: string[];
   /** The account's priority levels, positional (index 0 = "none"). */
   priorities?: PriorityLevelPref[] | null;
   background_image: string | null;

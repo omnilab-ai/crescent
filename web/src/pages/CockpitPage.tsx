@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { CardPeek } from "../components/CardPeek";
 import { MoonDisc } from "../components/MoonDisc";
+import { useAuth } from "../hooks/useAuth";
 import { useI18n } from "../i18n";
 import { moonIllumination, moonName, moonPhase, SYNODIC_DAYS } from "../lib/moon";
 import {
@@ -21,12 +22,15 @@ import {
   applySorts,
   filterSummarySegments,
   formatDue,
+  formatWeight,
   priorityLevelAt,
   priorityRuleDraft,
   priorityRuleWeight,
+  sortsSummary,
   type FiltAttr,
   type ViewConfigBag,
   type ViewFilter,
+  type ViewSort,
 } from "../lib/rules";
 import type {
   BoardStatus,
@@ -64,6 +68,26 @@ const REFRESH_MS = 60_000;
 /** A block with no ends_at is drawn as this long — the shortest sensible slot. */
 const DEFAULT_BLOCK_MIN = 30;
 const QUEUE_ROWS = 4;
+/** Same debounce the board's `kanbanRules` prefs write uses. */
+const QUEUE_PREFS_SAVE_MS = 700;
+/** The three queue sort presets; labels are cockpit catalogue keys. */
+const QUEUE_SORT_PRESETS: { labelKey: string; sorts: ViewSort[] }[] = [
+  {
+    labelKey: "cockpit.queuePresetPriorityDue",
+    sorts: [
+      { attr: "priority", dir: "desc" },
+      { attr: "due", dir: "asc" },
+    ],
+  },
+  {
+    labelKey: "cockpit.queuePresetDuePriority",
+    sorts: [
+      { attr: "due", dir: "asc" },
+      { attr: "priority", dir: "desc" },
+    ],
+  },
+  { labelKey: "cockpit.queuePresetNewest", sorts: [{ attr: "created", dir: "desc" }] },
+];
 const TELEMETRY_ROWS = 3;
 /** Days in a stat tile's line chart — today is the last point. */
 const SPARK_POINTS = 7;
@@ -372,44 +396,23 @@ function readQueueRules(raw: unknown): ViewConfigBag | null {
 }
 
 /**
- * The states a card is no longer open in, read off the rows the cockpit
- * actually sends (key / label / colour — the board page's richer statuses are
- * a different endpoint). Same two rules the board applies: a state with an
- * archive timer, plus the completion one (`done`, else the last by position).
- *
- * A missing archiveAfterDays is NOT a missing terminal flag here — the cockpit
- * rows never carry it, and `undefined !== null` is true, so the shared
- * closedStatusKeys() would call every state on the board finished and filter
- * the queue down to nothing.
- */
-function queueClosedKeys(statuses: BoardStatus[]): string[] {
-  const rows = statuses as (BoardStatus & { archiveAfterDays?: number | null })[];
-  const keys = rows.map((row) => String(row.key));
-  const completion = keys.includes("done") ? "done" : keys[keys.length - 1] ?? "";
-  const closed = rows.filter((row) => row.archiveAfterDays != null).map((row) => String(row.key));
-  if (completion) closed.push(completion);
-  return [...new Set(closed)];
-}
-
-/**
  * What the queue showed before it was configurable: every card the server
  * sends (the payload already excludes every finished state), ordered by
  * priority weight and then by the next due stamp.
  *
  * The filter restates the server's rule as data — "not finished", one `is_not`
- * per closed state, ANDed — so the default always names real states instead of
- * assuming a lane is called "done", and so Clearing the filters is a deliberate
- * act rather than the status quo.
+ * per closed state the server reports, ANDed — so the default always names
+ * real states instead of assuming a lane is called "done", and so Clearing the
+ * filters is a deliberate act rather than the status quo.
  */
-function defaultQueueRules(statuses: BoardStatus[]): ViewConfigBag {
-  const finished = queueClosedKeys(statuses);
+function defaultQueueRules(closedKeys: string[]): ViewConfigBag {
   return {
-    filters: finished.map((key) => ({ attr: "column", op: "is_not", value: key })),
+    filters: closedKeys.map((key) => ({ attr: "column", op: "is_not", value: key })),
     filterGroups: [],
     filterLogic: "and",
     sorts: [
       { attr: "priority", dir: "desc" },
-      { attr: "dueDate", dir: "asc" },
+      { attr: "due", dir: "asc" },
     ],
   };
 }
@@ -420,7 +423,9 @@ function defaultQueueRules(statuses: BoardStatus[]): ViewConfigBag {
 
 export function CockpitPage() {
   const { t, locale } = useI18n();
+  const { user } = useAuth();
   const navigate = useNavigate();
+  const selfName = user?.displayName?.trim() || t("nav.owner");
 
   const [data, setData] = useState<CockpitData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -644,13 +649,23 @@ export function CockpitPage() {
      Read once on mount; a prefs row we cannot read just reads as "none". */
   const [queueRules, setQueueRules] = useState<ViewConfigBag | null>(null);
   const [queueRulesError, setQueueRulesError] = useState<string | null>(null);
+  /* The live config, the last config the server confirmed, and the debounced
+     write's queue — mirrors KanbanPage's `kanbanRules` read-modify-write. */
+  const queueRulesRef = useRef<ViewConfigBag | null>(null);
+  const queueSavedRef = useRef<ViewConfigBag | null>(null);
+  const queueTimerRef = useRef<number | null>(null);
+  const queueQueuedRef = useRef<ViewConfigBag | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         const res = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs");
-        if (!cancelled) setQueueRules(readQueueRules(res?.prefs?.queueRules));
+        if (cancelled) return;
+        const saved = readQueueRules(res?.prefs?.queueRules);
+        queueRulesRef.current = saved;
+        queueSavedRef.current = saved;
+        setQueueRules(saved);
       } catch {
         /* No prefs row yet (or no endpoint): the defaults ARE today's queue. */
       }
@@ -660,11 +675,12 @@ export function CockpitPage() {
     };
   }, []);
 
-  const defaultRules = useMemo(() => defaultQueueRules(statuses), [statuses]);
+  const closedKeys = useMemo(() => data?.closed_status_keys ?? [], [data]);
+  const defaultRules = useMemo(() => defaultQueueRules(closedKeys), [closedKeys]);
   const queueConfig = queueRules ?? defaultRules;
 
   /* The sheets only learn what a field is from the attrs handed to them. These
-     four are what a queue card carries; `column` options come from the board's
+     five are what a queue card carries; `column` options come from the board's
      real states, so renaming a state moves both the pills and the rules. */
   const queueAttrs = useMemo<FiltAttr<CockpitKanbanItem>[]>(() => {
     const seen = new Set<string>();
@@ -675,7 +691,18 @@ export function CockpitPage() {
         seen.add(key);
         return true;
       })
-      .map((level) => ({ value: String(level.value), label: level.label }));
+      .map((level) => ({
+        value: String(level.value),
+        label: `${level.label} · ${formatWeight(level.value)}`,
+      }));
+    /* Agents already visible on the cockpit, plus any id a queue card names
+       that the telemetry window does not cover. "user" is the signed-in owner. */
+    const agentNamesById = new Map<string, string>();
+    for (const agent of data?.telemetry?.agents ?? []) agentNamesById.set(agent.id, agent.name);
+    for (const card of cards) {
+      const id = card.assigned_to;
+      if (id && id !== "user" && !agentNamesById.has(id)) agentNamesById.set(id, id);
+    }
     return [
       {
         code: "column",
@@ -702,43 +729,104 @@ export function CockpitPage() {
         optionValueOf: (raw) => priorityRuleDraft(levels, raw),
       },
       {
-        code: "dueDate",
+        code: "due",
         label: t("cockpit.queueAttrDue"),
         kind: "date",
         cardKey: "dueDate",
-        get: (card) => card.due_date,
+        get: (card) => card.due_date ?? null,
       },
       {
-        code: "title",
-        label: t("cockpit.queueAttrTitle"),
-        kind: "text",
-        get: (card) => card.title,
+        code: "assigned",
+        label: t("cockpit.queueAttrAssigned"),
+        kind: "assigned",
+        /* assigned_to is first-class; the legacy snapshot only fills in when a
+           card predates it (mirrors the board's effectiveAssignees). */
+        get: (card) =>
+          card.assigned_to
+            ? [card.assigned_to]
+            : card.assignee_agent_id
+              ? [card.assignee_agent_id]
+              : [],
+        options: [
+          { value: "user", label: selfName },
+          ...[...agentNamesById].map(([value, label]) => ({ value, label })),
+        ],
+      },
+      {
+        code: "created",
+        label: t("cockpit.queueAttrCreated"),
+        kind: "datetime",
+        get: (card) => card.created_at ?? null,
       },
     ];
-  }, [levels, statuses, t]);
+  }, [levels, statuses, t, data, cards, selfName]);
+
+  /** One PATCH of the WHOLE queueRules bag; the route merges the top-level
+   *  key, so every other prefs entry is untouched. */
+  function saveQueueRules(next: ViewConfigBag): void {
+    void api<{ prefs?: Record<string, unknown> }>("/api/user/prefs", {
+      method: "PATCH",
+      body: JSON.stringify({ queueRules: next }),
+    })
+      .then((res) => {
+        const saved = readQueueRules(res?.prefs?.queueRules) ?? next;
+        queueSavedRef.current = saved;
+        if (queueRulesRef.current === next) {
+          queueRulesRef.current = saved;
+          setQueueRules(saved);
+        }
+        setQueueRulesError(null);
+      })
+      .catch(() => {
+        /* A rejected save rolls the queue back to what the server last
+           confirmed, so the strip never claims a rule that did not stick. */
+        if (queueRulesRef.current === next) {
+          const saved = queueSavedRef.current;
+          queueRulesRef.current = saved;
+          setQueueRules(saved);
+        }
+        setQueueRulesError(t("cockpit.queueSaveError"));
+      });
+  }
 
   /* Applying a sheet is the only write: merge into whatever config is in
-     effect and send the WHOLE thing back to this user's prefs row (the route
-     merges the bag key, so other prefs are untouched). A failed save leaves
-     the previous rules on screen and says so, instead of pretending it stuck. */
-  async function patchQueueRules(patch: Partial<ViewConfigBag>) {
+     effect, show it at once, and PATCH it after the same 700 ms quiet period
+     the board uses. A newer edit inside the window replaces the pending one. */
+  function patchQueueRules(patch: Partial<ViewConfigBag>) {
+    const base = queueRulesRef.current ?? queueConfig;
     const next: ViewConfigBag = {
-      filters: patch.filters ?? queueConfig.filters ?? [],
-      filterGroups: patch.filterGroups ?? queueConfig.filterGroups ?? [],
-      filterLogic: patch.filterLogic ?? queueConfig.filterLogic ?? "and",
-      sorts: patch.sorts ?? queueConfig.sorts ?? [],
+      filters: patch.filters ?? base.filters ?? [],
+      filterGroups: patch.filterGroups ?? base.filterGroups ?? [],
+      filterLogic: patch.filterLogic ?? base.filterLogic ?? "and",
+      sorts: patch.sorts ?? base.sorts ?? [],
     };
+    queueRulesRef.current = next;
+    setQueueRules(next);
     setQueueRulesError(null);
-    try {
-      const res = await api<{ prefs?: Record<string, unknown> }>("/api/user/prefs", {
-        method: "PATCH",
-        body: JSON.stringify({ queueRules: next }),
-      });
-      setQueueRules(readQueueRules(res?.prefs?.queueRules) ?? next);
-    } catch {
-      setQueueRulesError(t("cockpit.queueSaveError"));
-    }
+    queueQueuedRef.current = next;
+    if (queueTimerRef.current !== null) window.clearTimeout(queueTimerRef.current);
+    queueTimerRef.current = window.setTimeout(() => {
+      queueTimerRef.current = null;
+      const pending = queueQueuedRef.current;
+      queueQueuedRef.current = null;
+      if (pending) saveQueueRules(pending);
+    }, QUEUE_PREFS_SAVE_MS);
   }
+
+  /* Never drop a change still inside its debounce window. */
+  useEffect(
+    () => () => {
+      if (queueTimerRef.current !== null) {
+        window.clearTimeout(queueTimerRef.current);
+        const pending = queueQueuedRef.current;
+        queueTimerRef.current = null;
+        queueQueuedRef.current = null;
+        if (pending) saveQueueRules(pending);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- saveQueueRules only touches refs and setters
+    []
+  );
 
   /* The board sorts by raw index; the queue sorts by the level's WEIGHT (a
      renamed or re-weighted level must not reorder the queue by accident), then
@@ -1701,33 +1789,22 @@ function QueuePanel({
   /* "shows: …" — every complete rule in the saved filter, in the owner's own
      labels. Nothing saved (or nothing that survives a state rename) reads as
      "every card", which is also the truth. */
+  const showsSegments = filterSummarySegments(
+    {
+      mode: config.filterLogic === "or" ? "or" : "and",
+      rules: config.filters ?? [],
+      groups: config.filterGroups ?? [],
+    },
+    attrs,
+    ruleValue,
+    t
+  );
   const showsText =
-    filterSummarySegments(
-      {
-        mode: config.filterLogic === "or" ? "or" : "and",
-        rules: config.filters ?? [],
-        groups: config.filterGroups ?? [],
-      },
-      attrs,
-      ruleValue,
-      t
-    )
-      .map((segment) => segment.text)
-      .join("")
-      .trim() || t("cockpit.queueShowsAll");
+    showsSegments.map((segment) => segment.text).join("").trim() || t("cockpit.queueShowsAll");
+  const hasActiveFilters = showsSegments.length > 0;
 
-  /* "sorts: …" — rule 1, rule 2, rule 3… The queue runs every saved rule; only
-     the rendering knows how to say its direction. */
-  const sortsText =
-    (config.sorts ?? [])
-      .filter((rule) => rule.attr)
-      .map(
-        (rule) =>
-          `${attrs.find((candidate) => candidate.code === rule.attr)?.label ?? rule.attr} ${
-            rule.dir === "desc" ? t("sheet.desc") : t("sheet.asc")
-          }`
-      )
-      .join(" · ") || t("cockpit.queueSortsNone");
+  /* "sorts: …" — every saved rule, in order; the engine runs them all. */
+  const sortsText = sortsSummary(config, attrs) || t("cockpit.queueSortsNone");
 
   return (
     <section className="ck-panel ck-queue" aria-label={t("cockpit.myQueue")}>
@@ -1808,8 +1885,8 @@ function QueuePanel({
 
       {sheet === "filter" && (
         <FilterRulesSheet
-          title={t("sheet.queueFilterTitle")}
-          note={t("sheet.queueFilterNote")}
+          title={t("cockpit.queueFilterTitle")}
+          note={t("cockpit.queueFilterNote")}
           config={config}
           attrs={attrs}
           humanValue={ruleValue}
@@ -1826,10 +1903,11 @@ function QueuePanel({
       )}
       {sheet === "sort" && (
         <SortRulesSheet
-          title={t("sheet.queueSortTitle")}
-          note={t("sheet.queueSortNote")}
+          title={t("cockpit.queueSortTitle")}
+          note={t("cockpit.queueSortNote", { rows: QUEUE_ROWS, open: openCount })}
           sorts={config.sorts ?? []}
           attrs={attrs}
+          presets={QUEUE_SORT_PRESETS}
           onApply={(sorts) => {
             onRulesChange({ sorts });
             setSheet(null);
@@ -1843,7 +1921,9 @@ function QueuePanel({
       )}
 
       {cards.length === 0 ? (
-        <p className="ck-empty">{t("cockpit.boardNothing")}</p>
+        <p className="ck-empty">
+          {hasActiveFilters ? t("cockpit.queueEmpty") : t("cockpit.boardNothing")}
+        </p>
       ) : (
         <ul className="ck-q-list">
           {cards.map((card) => {

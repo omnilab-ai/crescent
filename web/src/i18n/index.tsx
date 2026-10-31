@@ -339,8 +339,18 @@ export interface CockpitMessages {
   queueAttrStatus: string;
   queueAttrPriority: string;
   queueAttrDue: string;
+  queueAttrAssigned: string;
+  queueAttrCreated: string;
   queueAttrTitle: string;
   queueSaveError: string;
+  queueFilterTitle: string;
+  queueSortTitle: string;
+  queueFilterNote: string;
+  queueSortNote: string;
+  queueEmpty: string;
+  queuePresetPriorityDue: string;
+  queuePresetDuePriority: string;
+  queuePresetNewest: string;
   /** Telemetry widget. */
   telemetry: string;
   window24h: string;
@@ -929,11 +939,23 @@ export const EN: Messages = {
     queueSorts: "sorts:",
     queueShowsAll: "every card",
     queueSortsNone: "board order",
-    queueAttrStatus: "Status",
+    queueAttrStatus: "State",
     queueAttrPriority: "Priority",
     queueAttrDue: "Due",
+    queueAttrAssigned: "Assigned",
+    queueAttrCreated: "Created",
     queueAttrTitle: "Title",
     queueSaveError: "Rules not saved — the queue kept the rules it already had.",
+    queueFilterTitle: "Queue · what shows here",
+    queueSortTitle: "Queue · priority order",
+    queueFilterNote:
+      "Applies to this widget only — the board keeps its own rules. The default shows every card that isn't finished.",
+    queueSortNote:
+      'The queue lists the first {{rows}} cards in this order — "{{open}} open" counts them all.',
+    queueEmpty: "No cards match these queue rules.",
+    queuePresetPriorityDue: "Priority → Due",
+    queuePresetDuePriority: "Due → Priority",
+    queuePresetNewest: "Newest first",
     telemetry: "Telemetry",
     window24h: "24h",
     agentCalls: "{{count}} calls",

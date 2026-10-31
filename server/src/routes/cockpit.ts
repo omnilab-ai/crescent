@@ -405,6 +405,9 @@ cockpitRoutes.get("/cockpit", async (c) => {
        is data, not a hardcoded lane table. Empty when the account has no
        board yet. */
     kanban_statuses: (boardRow?.id ? statusesByBoard.get(boardRow.id) : null) ?? [],
+    /* The states the board treats as finished. The queue's default filter
+       restates these as real rules, so the owner can loosen it. */
+    closed_status_keys: closedKeys,
     upcoming_events: eventRows,
     /* The six days before today (plus recurring series reaching into them) as
        raw rows: the client expands them with the flight plan's own recurrence
