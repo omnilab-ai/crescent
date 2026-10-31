@@ -2,6 +2,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -2054,9 +2055,12 @@ const PAGE_CSS = `
   color: var(--kb-ice-deep);
   background: #eaf6fd;
 }
-/* the PRIORITY-levels popover pins itself under its ribbon button */
+/* the PRIORITY-levels popover pins itself under its ribbon button (the JS
+   placer above writes its fixed top/left from the button's rect) */
 .kb-popover--prio {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: 46;
   min-width: 264px;
   background: var(--kb-panel);
@@ -2893,6 +2897,8 @@ export function KanbanPage() {
   const [popover, setPopover] = useState<"filter" | "sort" | "priority" | null>(null);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const sortBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prioBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prioSheetRef = useRef<HTMLDivElement | null>(null);
   const sheetOpenerRef = useRef<"filter" | "sort" | null>(null);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
@@ -2983,6 +2989,43 @@ export function KanbanPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [popover]);
+
+  /* The priorities sheet pins itself to its toolbar button with FIXED
+     viewport coordinates (a bare position:fixed with no top/left paints at
+     the in-flow spot, which on a short window is below the fold and the
+     button looks dead). Clamped on every edge: right-aligned to the button,
+     flipped upwards when it would cross the bottom, never off-screen. Runs
+     in a layout effect so it lands before the first paint. */
+  useLayoutEffect(() => {
+    if (popover !== "priority") return;
+    const place = () => {
+      const btn = prioBtnRef.current;
+      const sheet = prioSheetRef.current;
+      if (!btn || !sheet) return;
+      const b = btn.getBoundingClientRect();
+      const w = sheet.offsetWidth;
+      const h = sheet.offsetHeight;
+      const gap = 8;
+      const edge = 8;
+      let left = b.right - w;
+      if (left < edge) left = edge;
+      if (left + w > window.innerWidth - edge) {
+        left = Math.max(edge, window.innerWidth - w - edge);
+      }
+      let top = b.bottom + gap;
+      if (top + h > window.innerHeight - edge) top = b.top - h - gap; // open upwards
+      if (top < edge) top = edge;
+      sheet.style.left = `${Math.round(left)}px`;
+      sheet.style.top = `${Math.round(top)}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
   }, [popover]);
 
   /* A portalled sheet cannot inherit focus from the ribbon, so the shared
@@ -4225,6 +4268,7 @@ export function KanbanPage() {
               {/* account-level priority levels: a tool button like filter/sort,
                   opening the same frost popover as its neighbours */}
               <button
+                ref={prioBtnRef}
                 type="button"
                 className={`kb-tbtn${popover === "priority" ? " kb-open" : ""}`}
                 onClick={() =>
@@ -4277,7 +4321,12 @@ export function KanbanPage() {
               />
             )}
             {popover === "priority" && (
-              <div className="kb-popover kb-popover--prio" role="group" aria-label="Priority levels">
+              <div
+                ref={prioSheetRef}
+                className="kb-popover kb-popover--prio"
+                role="group"
+                aria-label="Priority levels"
+              >
                 <div className="kb-popover-head">
                   <span className="kb-popover-title">Priorities · account</span>
                   <button

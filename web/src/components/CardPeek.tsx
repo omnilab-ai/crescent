@@ -1951,14 +1951,43 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const sheetHistoryRef = useRef(false);
   const sheetClosedRef = useRef(false);
   const onCloseRef = useRef(onClose);
+  /* the close-time draft flush, kept one render behind via this ref so
+     closeSheet stays a stable callback (see flushDrafts below) */
+  const draftFlushRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
+  /* One flush path for every close route. The title input commits on blur
+     and the description on ITS blur, but Esc / the ✕ / a backdrop click
+     unmount the fields before blur fires — so the close itself must commit
+     whatever the drafts still hold, through the same patchCard the blur
+     handlers use. Idempotent: closeSheet guards with sheetClosedRef, and a
+     second flush computes the same updates only if the first never landed,
+     which the drafts' unchanged state makes a no-op PATCH at worst. */
+  const flushDrafts = () => {
+    if (!card) return;
+    const updates: Record<string, unknown> = {};
+    if (titleEditing) {
+      const next = titleDraft.trim();
+      // an emptied title reverts, it is never saved as "" (same as saveTitle)
+      if (next && next !== card.title) updates.title = next;
+    }
+    if (descDraft !== null) {
+      const next = descDraft.trim();
+      if (next !== (card.description ?? "")) updates.description = next || null;
+    }
+    if (Object.keys(updates).length) void patchCard(updates);
+  };
+  useEffect(() => {
+    draftFlushRef.current = flushDrafts;
+  });
+
   const closeSheet = useCallback(() => {
     if (sheetClosedRef.current) return;
     sheetClosedRef.current = true;
+    draftFlushRef.current();
     if (sheetHistoryRef.current) {
       sheetHistoryRef.current = false;
       window.history.back();
@@ -1975,6 +2004,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
       if (!sheetHistoryRef.current) return;
       sheetHistoryRef.current = false;
       sheetClosedRef.current = true;
+      draftFlushRef.current();
       onCloseRef.current();
     };
     window.addEventListener("popstate", onPop);
