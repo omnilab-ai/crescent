@@ -15,6 +15,7 @@ import { api } from "../api/client";
 import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CardPeek } from "../components/CardPeek";
+import { RecurringTaskPopup } from "../components/RecurringTaskPopup";
 import { LinkChip } from "../components/LinkChips";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
@@ -5670,8 +5671,15 @@ export function KanbanPage() {
         </p>
       )}
 
-      {/* 27b replaces this with <RecurringTaskPopup open={recurOpen} … /> */}
-      {recurOpen && null /* recurring popup mounts here in 27b */}
+      {recurOpen && boardId && (
+        <RecurringTaskPopup
+          boardId={boardId}
+          column={entryKey}
+          columnLabel={statuses.find((s) => s.key === entryKey)?.label ?? ""}
+          onClose={() => setRecurOpen(false)}
+          onCreated={() => loadBoard(boardId)}
+        />
+      )}
 
       {toast && (
         <div className="kb-toast" role="status" aria-live="polite">

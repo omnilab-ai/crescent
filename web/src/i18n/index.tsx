@@ -705,6 +705,8 @@ export interface RecurMessages {
   taskRequired: string;
   repeatsLabel: string;
   everyLabel: string;
+  stepDown: string;
+  stepUp: string;
   unitDay: string;
   unitDays: string;
   unitWeek: string;
@@ -741,7 +743,7 @@ export interface RecurMessages {
   everyDays: string;
   everyWeekday: string;
   everyWeeksOn: string;
-  everyWeeks: string;
+
   everyMonth: string;
   everyMonths: string;
   everyMonthWeekday: string;
@@ -1376,6 +1378,8 @@ export const EN: Messages = {
     taskRequired: "Give the task a name first.",
     repeatsLabel: "Repeats",
     everyLabel: "Every",
+    stepDown: "Decrease",
+    stepUp: "Increase",
     unitDay: "day",
     unitDays: "days",
     unitWeek: "week",
@@ -1413,7 +1417,6 @@ export const EN: Messages = {
     everyDays: "every {{count}} days",
     everyWeekday: "every {{weekday}}",
     everyWeeksOn: "every {{count}} weeks on {{weekday}}",
-    everyWeeks: "every {{count}} weeks",
     everyMonth: "every month on the same date",
     everyMonths: "every {{count}} months, same date",
     everyMonthWeekday: "every month on the {{ordinal}} {{weekday}}",

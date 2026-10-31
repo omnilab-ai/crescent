@@ -471,7 +471,7 @@ export type CardPeekProps = {
   cardStatuses?: BoardStatus[];
 };
 
-const PEEK_CSS = `
+export const PEEK_CSS = `
 .pk-overlay {
   position: fixed;
   inset: 0;
