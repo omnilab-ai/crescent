@@ -8,6 +8,7 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
@@ -420,6 +421,9 @@ const PAGE_CSS = `
 
 /* view tabs — never clipped, so the ⋯ menu can escape */
 .kb-tabs {
+  /* positioning context for the drag insertion line (.kb-tab-drop-line is
+     absolute; without this it anchors to .kb-ribbon and lands ~100px left) */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 1px;
@@ -429,6 +433,7 @@ const PAGE_CSS = `
   background: var(--kb-panel-2);
   flex-wrap: nowrap;
   min-width: 0;
+  position: relative;
 }
 .kb-tab-wrap {
   position: relative;
@@ -471,6 +476,27 @@ const PAGE_CSS = `
   font-weight: 600;
   opacity: 0.72;
   font-variant-numeric: tabular-nums;
+}
+/* view-tab drag: the lifted tab and the 2px insertion slot in the strip */
+.kb-tab.kb-tab-dragging {
+  cursor: grabbing;
+  transform: scale(1.03);
+  box-shadow: 0 9px 20px -10px rgba(14, 42, 70, 0.5),
+    0 0 0 1px rgba(14, 165, 233, 0.35);
+  position: relative;
+  z-index: 8;
+}
+.kb-tab-drop-line {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--kb-ice);
+  box-shadow: 0 0 8px rgba(14, 165, 233, 0.55);
+  pointer-events: none;
+  z-index: 6;
+  transform: translateX(-1px);
 }
 /* inline rename: same height as the tab it replaces, real casing so the
    text being edited reads exactly as it will be saved */
@@ -591,11 +617,34 @@ const PAGE_CSS = `
 }
 .kb-menu button.kb-menu-teal::before { background: var(--kb-teal); }
 .kb-menu button.kb-menu-amber::before { background: var(--kb-amber); }
+.kb-menu-divider {
+  height: 1px;
+  margin: 4px 4px 2px;
+  background: var(--kb-hair-strong);
+}
+.kb-menu button.kb-menu-danger { color: var(--kb-rose); }
+.kb-menu button.kb-menu-danger::before { display: none; }
+.kb-menu button.kb-menu-danger svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .kb-menu button:hover,
 .kb-menu button:focus-visible {
   border-color: rgba(14, 165, 233, 0.3);
   background: rgba(14, 165, 233, 0.1);
   color: var(--kb-ice-deep);
+}
+.kb-menu button.kb-menu-danger:hover,
+.kb-menu button.kb-menu-danger:focus-visible {
+  border-color: rgba(244, 63, 94, 0.38);
+  background: rgba(244, 63, 94, 0.08);
+  color: var(--kb-rose);
 }
 .kb-menu-note {
   padding: 4px 10px 5px;
@@ -1900,6 +1949,31 @@ const PAGE_CSS = `
   backdrop-filter: blur(14px);
   animation: kb-toast-in 0.18s ease-out;
 }
+.kb-toast--action {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.kb-toast-action {
+  appearance: none;
+  padding: 3px 9px;
+  border: 1px solid rgba(14, 165, 233, 0.4);
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.1);
+  color: var(--kb-ice-deep);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 600;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.kb-toast-action:hover,
+.kb-toast-action:focus-visible {
+  border-color: var(--kb-ice);
+  background: rgba(14, 165, 233, 0.18);
+}
 @keyframes kb-toast-in {
   from { opacity: 0; transform: translate(-50%, 6px); }
   to { opacity: 1; transform: translate(-50%, 0); }
@@ -2410,6 +2484,9 @@ const PAGE_CSS = `
   .kb-tbtn,
   .kb-tab-more,
   .kb-tab-add { min-height: 44px; }
+  .kb-split-caret { width: 38px; }
+  .kb-split-menu button { min-height: 44px; }
+  .kb-menu button { min-height: 44px; }
   /* filter / sort rules: attr + op share the first line at touch size, then the
      value and its remove control; every cell is the same 44px tall */
   /* attr + op own the first line, the value and its remove control the second */
@@ -2455,6 +2532,15 @@ type BoardResponse = {
   cards: WorkingCard[];
   views?: BoardView[];
 };
+
+/** The toast host accepts either plain text (the original API) or an action. */
+type ToastMessage =
+  | string
+  | {
+      text: string;
+      actionLabel?: string;
+      onAction?: () => void;
+    };
 
 /* --- account-scoped board state ------------------------------------------
    Saved views themselves already live server-side (board_views.config holds
@@ -3109,8 +3195,26 @@ export function KanbanPage() {
   const renameAbortRef = useRef(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
+  /* ---------- view tab reorder (pointer drag on desktop, Alt+arrows anywhere) - */
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+  const [dragViewId, setDragViewId] = useState<string | null>(null);
+  const [dropLine, setDropLine] = useState<{ index: number; x: number } | null>(null);
+  /** true once a press has moved far enough to count as a drag, so the click
+   *  that follows pointerup must not also switch the tab. */
+  const dragMovedRef = useRef(false);
+  const dragStateRef = useRef<{
+    id: string;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
+
+  /* ---------- delete a saved view ---------- */
+  const [deleteViewTarget, setDeleteViewTarget] = useState<BoardView | null>(null);
+
   /* ---------- spawned recurrence toast ---------- */
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimer = useRef<number | null>(null);
   useEffect(
     () => () => {
@@ -4069,6 +4173,225 @@ export function KanbanPage() {
     }
   }
 
+  /* ---------- view tab reorder + delete ---------- */
+
+  function showToast(message: ToastMessage, ms = 4200) {
+    setToast(message);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), ms);
+  }
+
+  function clearToast() {
+    setToast(null);
+    if (toastTimer.current !== null) {
+      window.clearTimeout(toastTimer.current);
+      toastTimer.current = null;
+    }
+  }
+
+  /** Optimistically reorder, then persist the full id list; roll back on failure. */
+  async function persistViewOrder(next: BoardView[]) {
+    if (!boardId) return;
+    const previous = views;
+    setViews(next);
+    try {
+      await api<{ views?: BoardView[] }>(`/api/user/boards/${boardId}/views/reorder`, {
+        method: "POST",
+        body: JSON.stringify({ order: next.map((v) => v.id) }),
+      });
+    } catch {
+      setViews(previous);
+      showToast("Failed to reorder views");
+    }
+  }
+
+  /** Drop `viewId` into an insertion slot (a gap index in the current strip). */
+  function moveViewToSlot(viewId: string, slot: number) {
+    const from = views.findIndex((v) => v.id === viewId);
+    if (from < 0) return;
+    let to = slot;
+    if (to > from) to -= 1;
+    if (to < 0) to = 0;
+    if (to >= views.length) to = views.length - 1;
+    if (to === from) return;
+    const next = [...views];
+    const [row] = next.splice(from, 1);
+    next.splice(to, 0, row);
+    void persistViewOrder(next);
+  }
+
+  /** Alt+ArrowLeft/Right: move one slot using the same optimistic path. */
+  function moveViewByStep(viewId: string, step: -1 | 1) {
+    const from = views.findIndex((v) => v.id === viewId);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= views.length) return;
+    const next = [...views];
+    const [row] = next.splice(from, 1);
+    next.splice(to, 0, row);
+    void persistViewOrder(next);
+  }
+
+  /**
+   * Desktop-only drag: a fine pointer, a real mouse and a viewport wider than
+   * the 760px mobile breakpoint. Touch and the inline rename field never start
+   * a drag.
+   */
+  function desktopDragAllowed(e: ReactPointerEvent<HTMLButtonElement>): boolean {
+    if (e.pointerType !== "mouse" || e.button !== 0) return false;
+    if (renamingViewId) return false;
+    if (typeof window === "undefined") return false;
+    return window.matchMedia("(pointer: fine)").matches && window.innerWidth > 760;
+  }
+
+  /** Which gap the pointer is over, plus the line's x offset inside the strip. */
+  function dropSlotAt(clientX: number): { index: number; x: number } | null {
+    const strip = tabsRef.current;
+    if (!strip) return null;
+    const stripRect = strip.getBoundingClientRect();
+    const tabs = Array.from(strip.querySelectorAll<HTMLElement>(".kb-tab"));
+    if (!tabs.length) return null;
+    let index = tabs.length;
+    for (let i = 0; i < tabs.length; i += 1) {
+      const rect = tabs[i].getBoundingClientRect();
+      if (clientX < rect.left + rect.width / 2) {
+        index = i;
+        break;
+      }
+    }
+    const rect =
+      index >= tabs.length
+        ? tabs[tabs.length - 1].getBoundingClientRect()
+        : tabs[index].getBoundingClientRect();
+    const x = (index >= tabs.length ? rect.right : rect.left) - stripRect.left;
+    return { index, x };
+  }
+
+  function onTabPointerDown(e: ReactPointerEvent<HTMLButtonElement>, view: BoardView) {
+    if (!desktopDragAllowed(e)) return;
+    dragMovedRef.current = false;
+    dragStateRef.current = {
+      id: view.id,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* capture is a nicety; the button still receives move/up without it */
+    }
+  }
+
+  function onTabPointerMove(e: ReactPointerEvent<HTMLButtonElement>) {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    if (!st.moved) {
+      if (Math.abs(e.clientX - st.startX) <= 4) return;
+      st.moved = true;
+      dragMovedRef.current = true;
+      setDragViewId(st.id);
+    }
+    e.preventDefault();
+    const slot = dropSlotAt(e.clientX);
+    if (slot) setDropLine(slot);
+  }
+
+  function onTabPointerUp(e: ReactPointerEvent<HTMLButtonElement>) {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* already released */
+    }
+    if (!st.moved) return;
+    const slot = dropSlotAt(e.clientX);
+    setDragViewId(null);
+    setDropLine(null);
+    if (slot) moveViewToSlot(st.id, slot.index);
+  }
+
+  function onTabPointerCancel(e: ReactPointerEvent<HTMLButtonElement>) {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    dragMovedRef.current = false;
+    setDragViewId(null);
+    setDropLine(null);
+  }
+
+  async function confirmDeleteView() {
+    const target = deleteViewTarget;
+    if (!target || !boardId) return;
+    const index = views.findIndex((v) => v.id === target.id);
+    const snapshot: BoardView = { ...target };
+    setDeleteViewTarget(null);
+    try {
+      await api(`/api/user/views/${target.id}`, { method: "DELETE" });
+      const remaining = views.filter((v) => v.id !== target.id);
+      /* nearest remaining tab: the previous index, otherwise the first one */
+      const fallback = remaining[index - 1] ?? remaining[0] ?? null;
+      setViews(remaining);
+      if (fallback) setActiveViewId(fallback.id);
+      await loadBoard(boardId);
+      showToast(
+        {
+          text: `View "${snapshot.name}" deleted`,
+          actionLabel: "Undo",
+          onAction: () => void undoDeleteView(snapshot, index),
+        },
+        6000
+      );
+    } catch {
+      showToast("Failed to delete view");
+    }
+  }
+
+  async function undoDeleteView(snapshot: BoardView, index: number) {
+    if (!boardId) return;
+    try {
+      const created = await api<{ view: BoardView }>(
+        `/api/user/boards/${boardId}/views`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: snapshot.name,
+            viewType: snapshot.viewType,
+            kind: snapshot.kind,
+          }),
+        }
+      );
+      const newId = created.view.id;
+      /* POST strips config and position, so restore both with a PATCH. The
+         recreated view gets a NEW id — there is no server-side restore route. */
+      const patched = await api<{ view?: BoardView }>(`/api/user/views/${newId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          config: snapshot.config ?? {},
+          position: snapshot.position ?? index + 1,
+        }),
+      });
+      const restored: BoardView = {
+        ...snapshot,
+        ...created.view,
+        ...(patched.view ?? {}),
+        id: newId,
+      };
+      setViews((prev) => {
+        const next = [...prev];
+        const at = Math.min(Math.max(index, 0), next.length);
+        next.splice(at, 0, restored);
+        return next;
+      });
+      setActiveViewId(newId);
+      clearToast();
+    } catch {
+      showToast("Failed to restore view");
+    }
+  }
+
   /* ---------- card relations (tags / assignees / blocked) ---------- */
 
   /** `assignees` when the row has them, otherwise the legacy single assignee. */
@@ -4106,7 +4429,7 @@ export function KanbanPage() {
             {boardName || "Board"}
           </span>
 
-          <div className="kb-tabs" role="group" aria-label="Board views">
+          <div className="kb-tabs" role="group" aria-label="Board views" ref={tabsRef}>
             {views.map((view) => {
               const isActive = view.id === activeViewId;
               const kind = viewKindOf(view);
@@ -4145,13 +4468,30 @@ export function KanbanPage() {
                   ) : (
                     <button
                       type="button"
-                      className="kb-tab"
+                      className={`kb-tab${dragViewId === view.id ? " kb-tab-dragging" : ""}`}
                       aria-pressed={isActive}
                       title={`${view.name} · ${kind} view — double-click to rename`}
-                      onClick={() => setActiveViewId(view.id)}
+                      onPointerDown={(e) => onTabPointerDown(e, view)}
+                      onPointerMove={onTabPointerMove}
+                      onPointerUp={onTabPointerUp}
+                      onPointerCancel={onTabPointerCancel}
+                      onClick={() => {
+                        /* a real drag already moved the tab; never also switch */
+                        if (dragMovedRef.current) {
+                          dragMovedRef.current = false;
+                          return;
+                        }
+                        setActiveViewId(view.id);
+                      }}
                       onDoubleClick={() => {
                         setActiveViewId(view.id);
                         startRename(view);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!e.altKey) return;
+                        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                        e.preventDefault();
+                        moveViewByStep(view.id, e.key === "ArrowLeft" ? -1 : 1);
                       }}
                     >
                       {kind === "table" ? (
@@ -4207,11 +4547,39 @@ export function KanbanPage() {
                       >
                         {kind === "table" ? "Switch to board" : "Switch to table"}
                       </button>
+                      {views.length > 1 && (
+                        <>
+                          <span className="kb-menu-divider" aria-hidden="true" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="kb-menu-danger"
+                            onClick={() => {
+                              setViewMenuOpen(false);
+                              setDeleteViewTarget(view);
+                            }}
+                          >
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                              <path d="M4 7h16M9 7V4.5h6V7M6.5 7l.9 12.1a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4L17.5 7" />
+                              <path d="M10 11v6M14 11v6" />
+                            </svg>
+                            Delete view
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </span>
               );
             })}
+
+            {dropLine && (
+              <span
+                className="kb-tab-drop-line"
+                style={{ left: dropLine.x }}
+                aria-hidden="true"
+              />
+            )}
 
             <div className="kb-add-view-wrap" ref={addViewMenuRef}>
               <button
@@ -5589,6 +5957,16 @@ export function KanbanPage() {
         />
       )}
 
+      {deleteViewTarget && (
+        <ConfirmDialog
+          title="Delete view"
+          message={`Delete the view "${deleteViewTarget.name}"? Cards are not deleted — only this saved view.`}
+          confirmLabel="Delete view"
+          onConfirm={() => void confirmDeleteView()}
+          onCancel={() => setDeleteViewTarget(null)}
+        />
+      )}
+
       {deleteTarget && (
         <ConfirmDialog
           title="Delete card"
@@ -5681,11 +6059,32 @@ export function KanbanPage() {
         />
       )}
 
-      {toast && (
-        <div className="kb-toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
+      {toast && (() => {
+        const text = typeof toast === "string" ? toast : toast.text;
+        const action = typeof toast === "string" ? null : toast;
+        return (
+          <div
+            className={`kb-toast${action ? " kb-toast--action" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            <span>{text}</span>
+            {action?.actionLabel && action.onAction && (
+              <button
+                type="button"
+                className="kb-toast-action"
+                onClick={() => {
+                  const run = action.onAction;
+                  clearToast();
+                  run?.();
+                }}
+              >
+                {action.actionLabel}
+              </button>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

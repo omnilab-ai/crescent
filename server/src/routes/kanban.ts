@@ -180,6 +180,17 @@ const createViewSchema = z.object({
   viewType: z.enum(["kanban", "table"]).optional(),
 });
 
+/** Drag-to-reorder payload: the full tab order, left to right. */
+const reorderViewsSchema = z.object({
+  order: z
+    .array(z.string().trim().min(1).max(64))
+    .min(1)
+    .max(100)
+    .refine((ids) => new Set(ids).size === ids.length, {
+      message: "Duplicate view ids.",
+    }),
+});
+
 /**
  * One saved-view filter rule, stored as the client sent it. Most attributes
  * are evaluated by the client against its own attribute list (Status,
@@ -1684,6 +1695,55 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       return c.json({ error: "not_found", message: "No board with that id." }, 404);
     }
     const views = await ensureViews(boardId);
+    return c.json({ views });
+  });
+
+  /** Reorder the board's view tabs. The body carries the complete left-to-right
+   *  order; positions are rewritten as 1..n in one batch. */
+  r.post("/boards/:boardId/views/reorder", guard("write"), async (c) => {
+    const boardId = c.req.param("boardId");
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) {
+      return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    }
+
+    const parsed = reorderViewsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(
+        { error: "invalid_body", message: "Invalid reorder payload.", issues: parsed.error.issues },
+        400
+      );
+    }
+    const order = parsed.data.order;
+    if (order.some((id) => !UUID_PATTERN.test(id))) {
+      return c.json(
+        { error: "unknown_view", message: "One or more views do not belong to this board." },
+        400
+      );
+    }
+
+    const owned = await db
+      .select({ id: boardViews.id })
+      .from(boardViews)
+      .where(and(eq(boardViews.boardId, boardId), inArray(boardViews.id, order)));
+    const ownedIds = new Set(owned.map((row) => row.id));
+    if (order.some((id) => !ownedIds.has(id))) {
+      return c.json(
+        { error: "unknown_view", message: "One or more views do not belong to this board." },
+        400
+      );
+    }
+
+    await Promise.all(
+      order.map((id, index) =>
+        db
+          .update(boardViews)
+          .set({ position: index + 1 })
+          .where(and(eq(boardViews.id, id), eq(boardViews.boardId, boardId)))
+      )
+    );
+    const views = await ensureViews(boardId);
+    logUser(c, "update", "reordered views");
     return c.json({ views });
   });
 
