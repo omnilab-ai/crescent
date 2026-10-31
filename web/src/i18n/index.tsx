@@ -691,6 +691,79 @@ export interface SheetMessages {
   queueSortNote: string;
 }
 
+export interface RecurMessages {
+  /* split menu (27a) */
+  caretAria: string;
+  menuAria: string;
+  menuNew: string;
+  menuRecurring: string;
+  /* popup (27b) */
+  title: string;
+  badge: string;
+  taskLabel: string;
+  taskPlaceholder: string;
+  taskRequired: string;
+  repeatsLabel: string;
+  everyLabel: string;
+  unitDay: string;
+  unitDays: string;
+  unitWeek: string;
+  unitWeeks: string;
+  unitMonth: string;
+  unitMonths: string;
+  unitYear: string;
+  unitYears: string;
+  weekdayGroup: string;
+  monthlyLabel: string;
+  monthlyOnDate: string;
+  monthlyOnWeekday: string;
+  monthlyDateHint: string;
+  remindLabel: string;
+  remindNever: string;
+  remindAtCreation: string;
+  remind1dBefore: string;
+  remind1wBefore: string;
+  remindHint: string;
+  deadlineLabel: string;
+  deadlineNone: string;
+  deadline1d: string;
+  deadline3d: string;
+  deadline1w: string;
+  deadlineHint: string;
+  endsLabel: string;
+  endsNever: string;
+  endsOnDate: string;
+  untilPlaceholder: string;
+  untilInvalid: string;
+  previewLabel: string;
+  previewCreates: string;
+  everyDay: string;
+  everyDays: string;
+  everyWeekday: string;
+  everyWeeksOn: string;
+  everyWeeks: string;
+  everyMonth: string;
+  everyMonths: string;
+  everyMonthWeekday: string;
+  everyYear: string;
+  everyYears: string;
+  previewFirst: string;
+  previewRemindAt: string;
+  previewRemind1d: string;
+  previewRemind1w: string;
+  previewDue: string;
+  previewEndsNever: string;
+  previewEndsUntil: string;
+  whereLabel: string;
+  whereBody: string;
+  footNote: string;
+  create: string;
+  creating: string;
+  createFailed: string;
+  rolledBack: string;
+  createdButFailed: string;
+}
+
 export interface Messages {
   nav: NavMessages;
   common: CommonMessages;
@@ -702,6 +775,7 @@ export interface Messages {
   links: LinksMessages;
   state: StateMessages;
   sheet: SheetMessages;
+  recur: RecurMessages;
 }
 
 /** Recursive partial: a locale only has to carry the keys it really translates. */
@@ -1288,6 +1362,79 @@ export const EN: Messages = {
     queueSortTitle: "Queue · priority order",
     queueFilterNote: "Applies to this widget only — the board keeps its own rules.",
     queueSortNote: "The queue lists the first 4 cards in this order — '3 open' counts them all.",
+  },
+  /* Mission board — the recurring-task split menu (27a) and popup (27b). */
+  recur: {
+    caretAria: "More task types",
+    menuAria: "Add task options",
+    menuNew: "New task",
+    menuRecurring: "Add recurring task",
+    title: "Add recurring task",
+    badge: "↻ recurring",
+    taskLabel: "Task",
+    taskPlaceholder: "Weekly ops review",
+    taskRequired: "Give the task a name first.",
+    repeatsLabel: "Repeats",
+    everyLabel: "Every",
+    unitDay: "day",
+    unitDays: "days",
+    unitWeek: "week",
+    unitWeeks: "weeks",
+    unitMonth: "month",
+    unitMonths: "months",
+    unitYear: "year",
+    unitYears: "years",
+    weekdayGroup: "Repeat weekday",
+    monthlyLabel: "Monthly",
+    monthlyOnDate: "On a date",
+    monthlyOnWeekday: "On a weekday",
+    monthlyDateHint: "Keeps the date of this first card.",
+    remindLabel: "Remind",
+    remindNever: "Never",
+    remindAtCreation: "At creation",
+    remind1dBefore: "1 day before the deadline",
+    remind1wBefore: "1 week before the deadline",
+    remindHint: "Relative to each new card, not a fixed date.",
+    deadlineLabel: "Deadline",
+    deadlineNone: "None",
+    deadline1d: "1 day after creation",
+    deadline3d: "3 days after creation",
+    deadline1w: "1 week after creation",
+    deadlineHint:
+      "Stored as an offset, so a card finished late still spawns the next one with its deadline ahead of it.",
+    endsLabel: "Ends",
+    endsNever: "Never",
+    endsOnDate: "On a date",
+    untilPlaceholder: "YYYY-MM-DD",
+    untilInvalid: "Use YYYY-MM-DD, for example 2026-12-31.",
+    previewLabel: "Preview",
+    previewCreates: "Creates a card",
+    everyDay: "every day",
+    everyDays: "every {{count}} days",
+    everyWeekday: "every {{weekday}}",
+    everyWeeksOn: "every {{count}} weeks on {{weekday}}",
+    everyWeeks: "every {{count}} weeks",
+    everyMonth: "every month on the same date",
+    everyMonths: "every {{count}} months, same date",
+    everyMonthWeekday: "every month on the {{ordinal}} {{weekday}}",
+    everyYear: "every year",
+    everyYears: "every {{count}} years",
+    previewFirst: "first one {{date}}",
+    previewRemindAt: "reminded at creation",
+    previewRemind1d: "reminded 1 day before the deadline",
+    previewRemind1w: "reminded 1 week before the deadline",
+    previewDue: "due {{date}}",
+    previewEndsNever: "runs until you stop it",
+    previewEndsUntil: "until {{date}}",
+    whereLabel: "Where it lands",
+    whereBody:
+      "The lane you had selected. The first card appears on the board immediately — you are not waiting for a schedule to fire.",
+    footNote: "You can edit the rule later from any card.",
+    create: "Create recurring task",
+    creating: "Creating…",
+    createFailed: "Could not create the recurring task.",
+    rolledBack: "The card was rolled back — nothing was left on the board.",
+    createdButFailed: "The task exists on the board but its repeat rule could not be saved: {{message}}",
   },
 };
 

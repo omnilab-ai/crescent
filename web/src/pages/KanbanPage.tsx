@@ -756,6 +756,43 @@ const PAGE_CSS = `
   white-space: nowrap;
 }
 .kb-split-main:hover { background: rgba(14, 165, 233, 0.1); }
+.kb-split-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.kb-split-caret {
+  appearance: none;
+  width: 26px;
+  flex: none;
+  border: none;
+  border-left: 1px solid rgba(14, 165, 233, 0.45);
+  background: transparent;
+  color: var(--kb-ice-deep);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.16s ease;
+}
+.kb-split-caret svg {
+  width: 11px;
+  height: 11px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.kb-split-caret:hover {
+  background: rgba(14, 165, 233, 0.1);
+}
+.kb-split-caret[aria-expanded="true"] {
+  background: rgba(14, 165, 233, 0.18);
+}
+.kb-split-caret:focus-visible {
+  outline: 2px solid var(--kb-ice);
+  outline-offset: -2px;
+}
 
 /* ---------- stat strip (meta ticker) ---------- */
 
@@ -2902,6 +2939,11 @@ export function KanbanPage() {
   const sheetOpenerRef = useRef<"filter" | "sort" | null>(null);
   const [addViewMenuOpen, setAddViewMenuOpen] = useState(false);
   const addViewMenuRef = useRef<HTMLDivElement | null>(null);
+  const [splitMenuOpen, setSplitMenuOpen] = useState(false);
+  const splitWrapRef = useRef<HTMLDivElement | null>(null);
+  const splitCaretRef = useRef<HTMLButtonElement | null>(null);
+  /* 27b mounts <RecurringTaskPopup/> where this flag is read. */
+  const [recurOpen, setRecurOpen] = useState(false);
 
   /* ---------- the per-lane state editor (gear in the column header) ---------- */
   /** key of the lane being edited; null = closed. */
@@ -3086,11 +3128,13 @@ export function KanbanPage() {
   }, [renamingViewId]);
 
   useEffect(() => {
-    if (!addViewMenuOpen && !viewMenuOpen) return;
+    if (!addViewMenuOpen && !viewMenuOpen && !splitMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (splitMenuOpen) splitCaretRef.current?.focus();
         setAddViewMenuOpen(false);
         setViewMenuOpen(false);
+        setSplitMenuOpen(false);
       }
     };
     const onDown = (e: MouseEvent) => {
@@ -3101,6 +3145,9 @@ export function KanbanPage() {
       if (viewMenuRef.current && !viewMenuRef.current.contains(target)) {
         setViewMenuOpen(false);
       }
+      if (splitWrapRef.current && !splitWrapRef.current.contains(target)) {
+        setSplitMenuOpen(false);
+      }
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
@@ -3108,7 +3155,7 @@ export function KanbanPage() {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [addViewMenuOpen, viewMenuOpen]);
+  }, [addViewMenuOpen, viewMenuOpen, splitMenuOpen]);
 
   /* "/" focuses the ribbon search, the way the console reads */
   useEffect(() => {
@@ -4457,14 +4504,53 @@ export function KanbanPage() {
             )}
             </div>
 
-            <div className="kb-split">
-              <button
-                type="button"
-                className="kb-split-main"
-                onClick={() => openCreate(entryKey)}
-              >
-                + Add task
-              </button>
+            <div className="kb-split-wrap" ref={splitWrapRef}>
+              <div className="kb-split">
+                <button
+                  type="button"
+                  className="kb-split-main"
+                  onClick={() => openCreate(entryKey)}
+                >
+                  + Add task
+                </button>
+                <button
+                  type="button"
+                  className="kb-split-caret"
+                  aria-haspopup="menu"
+                  aria-expanded={splitMenuOpen}
+                  aria-label={t("recur.caretAria")}
+                  onClick={() => setSplitMenuOpen((open) => !open)}
+                  ref={splitCaretRef}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+              </div>
+              {splitMenuOpen && (
+                <div className="kb-menu kb-split-menu" role="menu" aria-label={t("recur.menuAria")}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSplitMenuOpen(false);
+                      openCreate(entryKey);
+                    }}
+                  >
+                    {t("recur.menuNew")}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSplitMenuOpen(false);
+                      setRecurOpen(true);
+                    }}
+                  >
+                    {t("recur.menuRecurring")}
+                  </button>
+                </div>
+              )}
             </div>
 
             <label className="kb-search">
@@ -5583,6 +5669,9 @@ export function KanbanPage() {
           {linkNotice}
         </p>
       )}
+
+      {/* 27b replaces this with <RecurringTaskPopup open={recurOpen} … /> */}
+      {recurOpen && null /* recurring popup mounts here in 27b */}
 
       {toast && (
         <div className="kb-toast" role="status" aria-live="polite">
