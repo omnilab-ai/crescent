@@ -169,6 +169,23 @@ const REPEAT_WORD: Record<string, string> = {
   "monthly-weekday": "month",
   yearly: "year",
 };
+/** Which weekday of the month a "Monthly · weekday" rule lands on. Mirrors
+ *  OCCURRENCE_ORDINALS in pages/calendar/views.tsx so both pickers agree. */
+const OCCURRENCE_ORDINALS: readonly { value: number; label: string }[] = [
+  { value: 1, label: "1st" },
+  { value: 2, label: "2nd" },
+  { value: 3, label: "3rd" },
+  { value: 4, label: "4th" },
+  { value: -1, label: "Last" },
+];
+const OCCURRENCE_WORD: Record<number, string> = {
+  1: "1st",
+  2: "2nd",
+  3: "3rd",
+  4: "4th",
+  "-1": "Last",
+};
+
 /** Multi-assignees with the legacy single-value column as the fallback. */
 function effectiveAssignees(card: PeekCard): string[] {
   if (card.assignees && card.assignees.length) return card.assignees;
@@ -181,13 +198,21 @@ function repeatSummary(
   rule: string,
   interval: number,
   weekday: number | null | undefined,
-  until: string | null | undefined
+  until: string | null | undefined,
+  occurrence?: number | null
 ): string {
   if (!rule || rule === "none") return "";
   const bits = [`Repeats ${rule === "monthly-weekday" ? "monthly" : rule}`];
   if (interval > 1) bits.push(`every ${interval}${REPEAT_ABBR[rule] ?? ""}`);
   if ((rule === "weekly" || rule === "monthly-weekday") && weekday != null) {
-    bits.push(`on ${WEEKDAY[weekday] ?? ""}`);
+    if (rule === "monthly-weekday") {
+      /* the ordinal is the whole meaning of the rule: "1st Mon" is the first
+         Monday of each month, not merely "some Monday" */
+      const ord = OCCURRENCE_WORD[occurrence ?? 1] ?? "1st";
+      bits.push(`${ord} ${WEEKDAY[weekday] ?? ""}`);
+    } else {
+      bits.push(`on ${WEEKDAY[weekday] ?? ""}`);
+    }
   }
   if (until) bits.push(`until ${formatDay(until)}`);
   return bits.join(" · ");
@@ -195,7 +220,14 @@ function repeatSummary(
 
 /** Repeat fields only, as one PATCH body (nulls clear a field server-side). */
 function repeatPayload(rule: string, patch: Record<string, unknown> = {}) {
-  return { repeat: rule, repeatInterval: 1, repeatWeekday: null, repeatUntil: null, ...patch };
+  return {
+    repeat: rule,
+    repeatInterval: 1,
+    repeatWeekday: null,
+    repeatOccurrence: null,
+    repeatUntil: null,
+    ...patch,
+  };
 }
 
 /* ---------------------------------------------------------------------------
@@ -1776,6 +1808,15 @@ export const PEEK_CSS = `
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--frost-ice) 18%, transparent);
 }
 .pk-wd:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+/* ordinals are words ("1st", "Last"), not single letters — same chip, wider */
+.pk-wd--word {
+  width: auto;
+  min-width: 38px;
+  padding: 0 9px;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
 .pk-xt .pk-num { background: var(--frost-panel-flat); }
 .pk-xt .pk-dv-err { margin: 0; }
 
@@ -2427,6 +2468,9 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     // Weekly / monthly-weekday need a weekday to land on; default to today's.
     const needsWeekday = rule === "weekly" || rule === "monthly-weekday";
     const weekday = needsWeekday ? card?.repeatWeekday ?? new Date().getDay() : null;
+    /* only "Monthly · weekday" carries an ordinal; every other rule clears it
+       so a stale "3rd" can never survive into a weekly rule and fire later */
+    const occurrence = rule === "monthly-weekday" ? card?.repeatOccurrence ?? 1 : null;
     const wasRelative = (card?.repeat ?? "none") !== "none";
     const patch: Record<string, unknown> = needsWeekday
       ? { repeatWeekday: weekday, repeatInterval: repeatIntervalValue() }
@@ -2466,18 +2510,24 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
       setDueError(null);
       setRemError(null);
     }
-    optimistic({ repeat: rule as RepeatRule, repeatWeekday: weekday, ...extra });
-    await patchCard(
-      repeatPayload(
-        rule,
-        patch
-      )
-    );
+    optimistic({
+      repeat: rule as RepeatRule,
+      repeatWeekday: weekday,
+      repeatOccurrence: occurrence,
+      ...extra,
+    });
+    await patchCard(repeatPayload(rule, { ...patch, repeatOccurrence: occurrence }));
   }
 
   async function saveWeekday(day: number) {
     optimistic({ repeatWeekday: day });
     await patchCard({ repeatWeekday: day });
+  }
+
+  async function saveOccurrence(value: number) {
+    if (value === (card?.repeatOccurrence ?? 1)) return;
+    optimistic({ repeatOccurrence: value });
+    await patchCard({ repeatOccurrence: value });
   }
 
   async function saveInterval(raw: string) {
@@ -2936,7 +2986,16 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const repeatEvery = card?.repeatInterval ?? 1;
   const repeatWeekday = card?.repeatWeekday ?? null;
   const showWeekday = repeatRule === "weekly" || repeatRule === "monthly-weekday";
-  const repeatLine = repeatSummary(repeatRule, repeatEvery, repeatWeekday, card?.repeatUntil);
+  /* the ordinal row belongs to "Monthly · weekday" alone */
+  const showOccurrence = repeatRule === "monthly-weekday";
+  const repeatOccurrence = card?.repeatOccurrence ?? 1;
+  const repeatLine = repeatSummary(
+    repeatRule,
+    repeatEvery,
+    repeatWeekday,
+    card?.repeatUntil,
+    repeatOccurrence
+  );
   const untilValue = card?.repeatUntil ? card.repeatUntil.slice(0, 10) : "";
   /* weekday the pickers display — unset weekly/monthly rules fall back to today */
   const effectiveWeekday = repeatWeekday ?? new Date().getDay();
@@ -4035,6 +4094,28 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                             onClick={() => void saveWeekday(i)}
                           >
                             {WEEKDAY_SHORT[i]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {showOccurrence && (
+                    <div className="pk-xrow">
+                      <span className="pk-xk">Occurrence</span>
+                      <div className="pk-wds" role="group" aria-label="Which weekday of the month">
+                        {OCCURRENCE_ORDINALS.map((entry) => (
+                          <button
+                            key={entry.value}
+                            type="button"
+                            className={`pk-wd pk-wd--word${
+                              repeatOccurrence === entry.value ? " on" : ""
+                            }`}
+                            aria-pressed={repeatOccurrence === entry.value}
+                            aria-label={`${entry.label} ${WEEKDAY[effectiveWeekday] ?? "weekday"} of the month`}
+                            title={entry.label}
+                            onClick={() => void saveOccurrence(entry.value)}
+                          >
+                            {entry.label}
                           </button>
                         ))}
                       </div>
