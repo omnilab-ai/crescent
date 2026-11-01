@@ -1767,6 +1767,11 @@ const PAGE_CSS = `
 .kb-table {
   width: 100%;
   min-width: 940px;
+  /* Auto layout: every column keeps its intrinsic control width, so nothing
+     clips; Task's share is asserted as a width on its <col>, and the table is
+     allowed to exceed its container (it already scrolled before) rather than
+     squeezing the secondary columns into unreadable slivers. */
+  table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12.5px;
@@ -1830,6 +1835,11 @@ const PAGE_CSS = `
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
 .kb-table .cell-title { font-weight: 600; color: var(--kb-ink); }
+/* 40% of a narrow table is less than a readable title: hold the floor */
+.kb-table td.kb-cell-task, .kb-table th.kb-cell-task { min-width: 280px; }
+.kb-table td, .kb-table th { overflow-wrap: anywhere; }
+.kb-table td.kb-rowid { min-width: 58px; }
+.kb-table td:last-child { min-width: 48px; }
 
 /* blocked rows: amber rail + warm wash, the hover lift is preserved */
 .kb-table tbody tr.kb-row--blocked td { background: #fffdf6; }
@@ -5654,6 +5664,21 @@ export function KanbanPage() {
             ) : (
               <>
             <table className="kb-table">
+              {/* Approved shares: Task takes 40% (it was the narrowest real
+                  column at 8%), Assigned drops 24% -> 14%, and the rest keep
+                  their proportion. Actions stays auto so its buttons never
+                  squash. */}
+              <colgroup>
+                <col style={{ width: "5%" }} />
+                <col style={{ width: "40%" }} />
+                <col style={{ width: "9%" }} />
+                <col style={{ width: "6.25%" }} />
+                <col style={{ width: "6.25%" }} />
+                <col style={{ width: "6.5%" }} />
+                <col style={{ width: "8.5%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "4.5%" }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th>ID<span className="kb-etch"> ·</span></th>
@@ -5693,7 +5718,7 @@ export function KanbanPage() {
                           </span>
                         )}
                       </td>
-                      <td>
+                      <td className="kb-cell-task">
                         <input
                           className="cell-input cell-title"
                           value={td.title}
