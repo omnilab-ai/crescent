@@ -259,14 +259,7 @@ function offsetDraftOf(minutes: number, unit: "h" | "d"): string {
   return String(Math.round(value * 10000) / 10000);
 }
 
-/** Chip / header form: 3d, 8h, 45m. */
-function offsetShort(minutes: number): string {
-  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
-  if (minutes % 60 === 0) return `${minutes / 60}h`;
-  return `${minutes}m`;
-}
-
-/** Dial body form: "8 hours", "1 day", "45 minutes". */
+/** Body form: "8 hours", "1 day", "45 minutes". */
 function offsetWords(minutes: number): string {
   if (minutes % 1440 === 0) {
     const n = minutes / 1440;
@@ -322,19 +315,11 @@ function formatDue(iso: string): string {
   return `${Number(m[3])} ${month}`;
 }
 
-/** Human date for the dials: "Oct 28" (or "Oct 28 · Wed" via dueWeekday). */
+/** Human date for the brief: "Oct 28". */
 function formatDay(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   if (!m) return iso.slice(0, 10);
   return `${MONTH_TITLE[Number(m[2]) - 1] ?? m[2]} ${Number(m[3])}`;
-}
-
-function dueWeekday(iso: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-  if (!m) return "";
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  if (Number.isNaN(d.getTime())) return "";
-  return WEEKDAY[d.getUTCDay()] ?? "";
 }
 
 /** Comment stamp: "Oct 26 · 09:14". */
@@ -657,18 +642,41 @@ export const PEEK_CSS = `
   color: var(--pk-ink-4);
 }
 
-/* ---------------- body: brief + dock ---------------- */
+/* ---------------- body: brief + dock + comments ----------------
+   Stage 31B: the body is two columns. The LEFT one (.pk-left) holds the grey
+   dock field, then the description and the footer, scrolling as a unit; the
+   RIGHT one is the comments compartment, full height. The chip bar sits above
+   both, spanning the whole popup. */
 .pk-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 248px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
   flex: 1 1 auto;
-  /* the dock and description need this much before the comments get any */
+  /* the dock, description and footer need this much before the comments do */
   min-height: 300px;
   overflow: hidden;
 }
-.pk-brief { overflow-y: auto; padding: 16px 26px 20px; min-width: 0; overscroll-behavior: contain; }
+.pk-left {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.pk-brief { padding: 16px 26px 20px; min-width: 0; }
 
-.pk-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+/* the chip bar: five chips, one line, whole popup width, divider beneath.
+   Chips are measured at 13px above / 14px below the hairline. */
+.pk-strip {
+  flex: none;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 26px 14px;
+  border-bottom: 1px solid var(--pk-hair);
+  overflow: hidden;
+}
 .pk-chip {
   display: inline-flex;
   align-items: center;
@@ -781,6 +789,79 @@ export const PEEK_CSS = `
 .pk-gap { height: 22px; }
 .pk-sechead { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
 .pk-sechead .pk-lab { margin: 0; }
+/* the description header anchors the Links dropdown (stage 31B) */
+.pk-deschead { position: relative; }
+.pk-linkchip { margin-left: auto; flex: none; }
+.pk-linkspanel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 326px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px 10px;
+  border: 1px solid var(--pk-hair-3);
+  border-radius: 10px;
+  background: var(--pk-panel);
+  box-shadow: 0 18px 40px rgba(15, 32, 52, 0.18);
+}
+.pk-linklist { position: relative; }
+.pk-linkscroll {
+  max-height: min(292px, 42vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.pk-linkscroll::-webkit-scrollbar { width: 8px; }
+.pk-linkscroll::-webkit-scrollbar-track { background: transparent; }
+.pk-linkscroll::-webkit-scrollbar-thumb { background: rgba(14, 165, 233, 0.3); border-radius: 99px; }
+.pk-linkscroll::-webkit-scrollbar-thumb:hover { background: rgba(14, 165, 233, 0.5); }
+.pk-linkfade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 26px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0), var(--pk-panel));
+}
+.pk-linkrows { display: flex; flex-direction: column; gap: 6px; }
+/* every row is the panel width, one line, ellipsised; the hover sticker shows
+   the whole title (max-width 340px) */
+.pk-linkrow { position: relative; display: block; width: 100%; }
+.pk-linkrow .lc-chip { display: flex; width: 100%; }
+.pk-linkrow::after {
+  content: attr(data-full);
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  width: max-content;
+  max-width: 340px;
+  padding: 4px 8px;
+  border: 1px solid var(--pk-hair-3);
+  border-radius: 4px;
+  background: var(--pk-panel-3);
+  box-shadow: 0 8px 18px rgba(15, 32, 52, 0.12);
+  font-family: var(--pk-mono);
+  font-size: 10px;
+  color: var(--pk-ink-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+  z-index: 2;
+}
+.pk-linkrow:hover::after,
+.pk-linkrow:focus-within::after { opacity: 1; }
+.pk-linkspanel-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 7px;
+  border-top: 1px solid var(--pk-hair-2);
+}
 .pk-add {
   appearance: none;
   margin-left: auto;
@@ -801,6 +882,11 @@ export const PEEK_CSS = `
 .pk-add:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
 
 .pk-links { border: 1px solid var(--pk-hair-2); border-radius: 7px; background: var(--pk-panel); overflow: hidden; }
+/* the due / reminder editors open inside the chip dropdown (stage 31B) */
+.pk-dvedit { display: flex; flex-direction: column; gap: 7px; padding: 10px 10px 9px; }
+.pk-chipsheet .pk-dv { display: flex; width: 100%; }
+.pk-chipsheet > .pk-dv-err,
+.pk-chipsheet > .pk-rel-next { margin: 5px 10px 0; }
 .pk-link { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--pk-hair-2); transition: background 0.15s; }
 .pk-link:last-child { border-bottom: none; }
 .pk-link:hover { background: #f4fafe; }
@@ -982,34 +1068,31 @@ export const PEEK_CSS = `
   background: var(--pk-panel-3);
 }
 
-/* ---------------- right instrument dock ---------------- */
+/* ---------------- instrument dock (stage 31B) ----------------
+   Not a widget any more: the whole area above the description is one grey
+   field, edge to edge, with no enclosing border, no radius and no inner
+   card. STATUS + PRIORITY share the first row, ASSIGNED spans the full width
+   below, the SYNCED · AUTOSAVE line closes it — hairlines between sections,
+   never box edges around them. */
 .pk-dock {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  border-left: 1px solid var(--pk-hair);
-  background: linear-gradient(180deg, rgba(238, 243, 249, 0.7), rgba(230, 237, 245, 0.55));
-  backdrop-filter: blur(6px);
-  overscroll-behavior: contain;
-}
-.pk-dock-head {
   flex: none;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px 9px;
-  border-bottom: 1px solid var(--pk-hair-2);
-  font-family: var(--pk-mono);
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.28em;
-  text-transform: uppercase;
-  color: var(--pk-ink-4);
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 26px 10px;
+  border: none;
+  border-radius: 0;
+  background: linear-gradient(180deg, rgba(238, 243, 249, 0.72), rgba(230, 237, 245, 0.58));
+  backdrop-filter: blur(6px);
 }
-.pk-dock-head .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--pk-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15); flex: none; }
-.pk-dial { flex: none; padding: 10px 16px; border-bottom: 1px solid var(--pk-hair-2); }
-.pk-dial:last-of-type { border-bottom: none; }
+.pk-dock-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.pk-dock-row > .pk-dial:first-child { padding-right: 14px; }
+.pk-dock-row > .pk-dial + .pk-dial {
+  border-left: 1px solid var(--pk-hair-2);
+  padding-left: 14px;
+}
+.pk-dial { min-width: 0; }
+.pk-dial--assigned { border-top: 1px solid var(--pk-hair-2); padding-top: 10px; }
 
 /* priority dial: the level SelectSheet plus the pencil that opens the inline
    levels editor (PriorityLevelsEditor) underneath it */
@@ -1040,27 +1123,31 @@ export const PEEK_CSS = `
    is allowed to grow taller but keeps a 44px tap target, and no chip can ever
    grow past the column width, so nothing scrolls sideways at 390px. */
 .pk-dial--assigned .ss-trigger {
-  min-height: 44px;
+  min-height: 42px;
   height: auto;
-  align-items: flex-start;
-  padding: 9px 11px;
+  align-items: center;
+  padding: 8px 11px;
 }
-.pk-dial--assigned .ss-caret { margin-top: 3px; }
+.pk-dial--assigned .ss-caret { margin-top: 0; }
+/* Assigned is one full-width row now (stage 31B): the chips sit LEFT-ALIGNED
+   on a shared line and wrap when they outgrow it, instead of stacking one
+   name per row the way SelectSheet's own multi summary does. */
 .pk-ss-assigned .ss-value.ss-chips {
   flex: 1 1 auto;
+  flex-direction: row;
   flex-wrap: wrap;
-  flex-direction: column;
-  align-items: flex-start;
-  align-content: center;
-  gap: 4px;
-  white-space: normal;
+  justify-content: flex-start;
+  align-items: center;
+  align-content: flex-start;
+  gap: 4px 6px;
+  white-space: nowrap;
   overflow: visible;
   text-overflow: clip;
 }
 /* each name keeps its pill but may wrap to its own row; a name longer than the
    column wraps its own text instead of being clipped to an ellipsis */
 .pk-ss-assigned .ss-chip {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   max-width: 100%;
   min-width: 0;
 }
@@ -1078,7 +1165,7 @@ export const PEEK_CSS = `
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 7px;
-  margin-bottom: 6px;
+  margin-bottom: 7px;
   font-family: var(--pk-mono);
   font-size: 8.5px;
   font-weight: 600;
@@ -1240,13 +1327,14 @@ export const PEEK_CSS = `
   color: var(--pk-ink-4);
 }
 
+/* the dock's own footer: a hairline above it, no box around it */
 .pk-save {
-  margin-top: auto;
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
+  margin-top: 8px;
+  padding-top: 7px;
   border-top: 1px solid var(--pk-hair-2);
   font-family: var(--pk-mono);
   font-size: 8.5px;
@@ -1257,17 +1345,16 @@ export const PEEK_CSS = `
 }
 .pk-save .led { width: 6px; height: 6px; border-radius: 50%; background: var(--pk-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.18); flex: none; }
 
-/* ---------------- comments compartment ---------------- */
-/* The thread used to be capped at 288px (a 173px reading window) while the
-   card detail above it scrolled on its own. The cap is gone: the compartment
-   takes a little over half the pane and the detail column keeps the rest. */
+/* ---------------- comments compartment ----------------
+   The thread used to be capped at 288px (a 173px reading window), then took a
+   row of its own under the detail. It is a FULL-HEIGHT right column now
+   (stage 31B): header and composer pinned, the thread scrolls between them. */
 .pk-compart {
-  flex: 1 1 42%;
-  min-height: 200px;
-  max-height: 46%;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--pk-hair);
+  border-left: 1px solid var(--pk-hair);
   background: rgba(247, 250, 253, 0.6);
 }
 .pk-comp-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 26px; border-bottom: 1px solid var(--pk-hair-2); }
@@ -1841,16 +1928,23 @@ export const PEEK_CSS = `
   .pk-title { display: inline-flex; align-items: center; min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
   .pk-title-in { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
   .pk-body { display: block; flex: none; overflow: visible; }
-  .pk-brief { overflow: visible; padding: 14px 16px 18px; }
+  .pk-left { overflow: visible; }
+  .pk-brief { padding: 14px 16px 18px; }
   /* the phone sheet clamps the description lower (240px) so the card header
      stays on screen; the toggle is a real 44px touch target */
   .pk-desc-wrap { --pk-desc-cap: 240px; }
   .pk-desc-more { min-height: 44px; padding-right: 10px; }
-  .pk-dock { border-left: none; border-top: 1px solid var(--pk-hair); overflow: visible; background: var(--pk-panel-2); }
-  .pk-dock-head { padding: 10px 16px 8px; }
-  .pk-dial { padding: 11px 16px; }
+  .pk-dock { padding: 11px 16px 10px; }
+  .pk-dock-row { grid-template-columns: minmax(0, 1fr); }
+  .pk-dock-row > .pk-dial:first-child { padding-right: 0; }
+  .pk-dock-row > .pk-dial + .pk-dial {
+    border-left: none;
+    padding-left: 0;
+    border-top: 1px solid var(--pk-hair-2);
+    padding-top: 9px;
+  }
   .pk-dialring { gap: 10px; }
-  .pk-compart { flex: none; max-height: none; }
+  .pk-compart { border-left: none; border-top: 1px solid var(--pk-hair); }
   .pk-comp-scroll { max-height: none; overflow: visible; }
   .pk-comp-head { padding: 9px 16px; }
   .pk-comment { padding: 10px 16px; gap: 9px; }
@@ -1877,7 +1971,11 @@ export const PEEK_CSS = `
      band; the label is centred by the chip's own inline-flex. */
   .pk-chipbtn { min-height: 44px; padding-left: 13px; padding-right: 13px; }
   .pk-chipbtn::after { content: none; }
-  .pk-strip { gap: 20px 12px; }
+  /* the chip bar wraps on a phone — five chips cannot share one 390px line
+     without scrolling sideways, which the sheet must never do */
+  .pk-strip { flex-wrap: wrap; gap: 20px 12px; padding: 12px 16px; }
+  /* the Links panel takes the full content width of the sheet */
+  .pk-linkspanel { left: 16px; right: 16px; width: auto; }
   /* small "+ Add" chip adders */
   .pk-add { min-height: 44px; min-width: 44px; }
   /* select-like rows: .ss-trigger (Status BACKLOG / Priority HIGH / Assigned ME)
@@ -1934,6 +2032,14 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
      here always points at something real. */
   const [relations, setRelations] = useState<LinkRel[]>([]);
   const [linkFormOpen, setLinkFormOpen] = useState(false);
+  /* The Links chip on the description header opens a dropdown panel instead of
+     an inline block (stage 31B): `linksOpen` is the panel, `linkScrollable`
+     records whether its list really overflows, so the bottom fade only shows
+     when there is more list than panel. */
+  const [linksOpen, setLinksOpen] = useState(false);
+  const [linkScrollable, setLinkScrollable] = useState(false);
+  const linkChipRef = useRef<HTMLButtonElement | null>(null);
+  const linkScrollRef = useRef<HTMLDivElement | null>(null);
   const [armedLinkId, setArmedLinkId] = useState<string | null>(null);
   const [armedDelete, setArmedDelete] = useState(false);
   /* due-date text editor: draft + inline validation (typing must survive
@@ -1954,8 +2060,12 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const remUnitRef = useRef<HTMLDivElement | null>(null);
   const dueSentRef = useRef<string | null>(null);
   const remSentRef = useRef<string | null>(null);
-  /* header chip dropdown (tags · blocked by · repeat), portalled to body */
-  const [chipSheet, setChipSheet] = useState<"tags" | "blockers" | "repeat" | null>(null);
+  /* header chip dropdown (tags · blocked by · repeat · due · reminder),
+     portalled to body; Due and Reminder carry their editors in here now that
+     they are chips instead of dock dials */
+  const [chipSheet, setChipSheet] = useState<
+    "tags" | "blockers" | "repeat" | "due" | "remind" | null
+  >(null);
   const [chipPos, setChipPos] = useState<SheetPos | null>(null);
   const [chipQuery, setChipQuery] = useState("");
   /* per-tag colours, persisted through PATCH /api/user/prefs {tagColors} */
@@ -2300,6 +2410,40 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     // eslint-disable-next-line react-hooks/exhaustive-deps -- closeChipSheet only uses stable setters and the trigger ref
   }, [chipSheet]);
 
+  /* the description header's Links panel: outside click or Escape closes it,
+     and the peek's own Escape handler skips while .pk-linkspanel is mounted,
+     so dismissing the panel never closes the whole peek underneath it */
+  useEffect(() => {
+    if (!linksOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setLinksOpen(false);
+      linkChipRef.current?.focus();
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (!t) return;
+      if (document.querySelector(".pk-linkspanel")?.contains(t)) return;
+      if (linkChipRef.current?.contains(t)) return;
+      setLinksOpen(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onDown, true);
+    };
+  }, [linksOpen]);
+
+  /* the panel caps its own height (min(292px, 42vh)), so a long list scrolls:
+     measured, not guessed — the fade only renders while it really overflows */
+  useLayoutEffect(() => {
+    const node = linkScrollRef.current;
+    setLinkScrollable(Boolean(node && node.scrollHeight > node.clientHeight + 1));
+  }, [linksOpen, linkFormOpen, links.length, relations.length]);
+
   /* "Removed … from N cards" (or an endpoint error) fades on its own */
   useEffect(() => {
     if (!tagNotice) return;
@@ -2319,7 +2463,8 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector(".ss-sheet, .pk-chipsheet, .pk-pe")) return;
+      if (document.querySelector(".ss-sheet, .pk-chipsheet, .pk-linkspanel, .pk-pe"))
+        return;
       closeSheet();
     };
     document.addEventListener("keydown", onKey);
@@ -2552,9 +2697,24 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     return Number.isFinite(parsed) ? Math.min(365, Math.max(1, parsed)) : 1;
   }
 
-  /* ---------------- chip dropdown (tags · blocked by · repeat) ---------------- */
+  /* ---------------- chip dropdown (tags · blocked by · repeat · due · reminder) ---- */
 
   function closeChipSheet(refocus: boolean) {
+    /* The due / reminder editors live in this dropdown now, so an outside click
+       unmounts them without ever firing their blur. Commit here exactly as the
+       blur would: the stored value is only replaced by a parseable one, a
+       cleared field clears the field, an unparseable one keeps the card as it
+       was (the hint dies with the sheet — the data never does). */
+    const edit = dialEdit;
+    setDialEdit(null);
+    setDueError(null);
+    setRemError(null);
+    if (edit === "due") {
+      if (isRelative()) void commitDueOffset();
+      else void commitDue(dueDraft);
+    } else if (edit === "remind" && isRelative()) {
+      void commitRemindOffset();
+    }
     setChipSheet(null);
     setChipPos(null);
     setPaletteFor(null);
@@ -2562,7 +2722,10 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     if (refocus) chipTriggerRef.current?.focus();
   }
 
-  function openChipSheet(mode: "tags" | "blockers" | "repeat", trigger: HTMLButtonElement) {
+  function openChipSheet(
+    mode: "tags" | "blockers" | "repeat" | "due" | "remind",
+    trigger: HTMLButtonElement
+  ) {
     if (chipSheet === mode) {
       closeChipSheet(true);
       return;
@@ -2573,6 +2736,192 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     setPaletteFor(null);
     setConfirmTag(null);
     setTagNotice(null);
+    /* the due / reminder chips open straight into their editor */
+    if (mode === "due") startDueEdit();
+    else if (mode === "remind") startRemindEdit();
+  }
+
+  /* The due / reminder editors moved out of the dock's dials into this chip
+     dropdown (stage 31B): same fields, same draft + hint contract, now
+     rendered inside .pk-chipsheet where the chip measures it. */
+  function dueEditorNode() {
+    if (dialEdit !== "due") return null;
+    return (
+      isRelative() ? (
+          <div className="pk-rel">
+            <input
+              type="text"
+              className="pk-rel-in"
+              aria-label="Deadline after creation"
+              placeholder="0"
+              size={6}
+              inputMode="decimal"
+              autoFocus
+              value={dueRelDraft}
+              onChange={(e) => {
+                setDueRelDraft(e.target.value);
+                setDueError(null);
+              }}
+              onBlur={(e) => {
+                /* focus hopping onto the unit buttons is one edit,
+                   not two: the buttons commit it themselves */
+                if (dueUnitRef.current?.contains(e.relatedTarget)) return;
+                void commitDueOffset();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitDueOffset();
+                } else if (e.key === "Escape") {
+                  /* cancel the edit, Escape must not reach the peek */
+                  e.stopPropagation();
+                  setDialEdit(null);
+                  setDueRelDraft("");
+                  setDueError(null);
+                }
+              }}
+            />
+            <div
+              className="pk-rel-units"
+              role="group"
+              aria-label="Deadline unit"
+              ref={dueUnitRef}
+              onBlur={(e) => {
+                /* the number field's own blur bubbles through here */
+                if (e.target !== e.currentTarget) return;
+                if (e.currentTarget.contains(e.relatedTarget)) return;
+                void commitDueOffset();
+              }}
+            >
+              {(["h", "d"] as const).map((unit) => (
+                <button
+                  key={unit}
+                  type="button"
+                  className={`pk-rel-u${dueRelUnit === unit ? " on" : ""}`}
+                  aria-pressed={dueRelUnit === unit}
+                  onClick={() => {
+                    setDueRelUnit(unit);
+                    void commitDueOffset(unit, true);
+                  }}
+                >
+                  {unit === "h" ? "Hours" : "Days"}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <input
+            type="text"
+            className="pk-dv-in"
+            aria-label="Due date"
+            placeholder="YYYY-MM-DD"
+            autoFocus
+            value={dueDraft}
+            onChange={(e) => {
+              setDueDraft(e.target.value);
+              setDueError(null);
+            }}
+            onBlur={() => void commitDue(dueDraft)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void commitDue(dueDraft);
+              } else if (e.key === "Escape") {
+                /* cancel the edit, Escape must not reach the peek */
+                e.stopPropagation();
+                setDialEdit(null);
+                setDueDraft("");
+                setDueError(null);
+              }
+            }}
+          />
+        )
+    );
+  }
+
+  function remindEditorNode() {
+    if (dialEdit !== "remind") return null;
+    return (
+      isRelative() ? (
+          <div className="pk-rel">
+            <input
+              type="text"
+              className="pk-rel-in"
+              aria-label="Reminder after creation"
+              placeholder="0"
+              size={6}
+              inputMode="decimal"
+              autoFocus
+              value={remRelDraft}
+              onChange={(e) => {
+                setRemRelDraft(e.target.value);
+                setRemError(null);
+              }}
+              onBlur={(e) => {
+                /* focus hopping onto the unit buttons is one edit,
+                   not two: the buttons commit it themselves */
+                if (remUnitRef.current?.contains(e.relatedTarget)) return;
+                void commitRemindOffset();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitRemindOffset();
+                } else if (e.key === "Escape") {
+                  /* cancel the edit, Escape must not reach the peek */
+                  e.stopPropagation();
+                  setDialEdit(null);
+                  setRemRelDraft("");
+                  setRemError(null);
+                }
+              }}
+            />
+            <div
+              className="pk-rel-units"
+              role="group"
+              aria-label="Reminder unit"
+              ref={remUnitRef}
+              onBlur={(e) => {
+                /* the number field's own blur bubbles through here */
+                if (e.target !== e.currentTarget) return;
+                if (e.currentTarget.contains(e.relatedTarget)) return;
+                void commitRemindOffset();
+              }}
+            >
+              {(["h", "d"] as const).map((unit) => (
+                <button
+                  key={unit}
+                  type="button"
+                  className={`pk-rel-u${remRelUnit === unit ? " on" : ""}`}
+                  aria-pressed={remRelUnit === unit}
+                  onClick={() => {
+                    setRemRelUnit(unit);
+                    void commitRemindOffset(unit, true);
+                  }}
+                >
+                  {unit === "h" ? "Hours" : "Days"}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <input
+            type="datetime-local"
+            className="pk-dv-in"
+            aria-label="Remind at"
+            autoFocus
+            value={card ? toLocalInput(card.remindAt) : ""}
+            onChange={(e) => void patchCard({ remindAt: fromLocalInput(e.target.value) })}
+            onBlur={() => setDialEdit(null)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setDialEdit(null);
+              }
+            }}
+          />
+        )
+    );
   }
 
   /* ---------------- due date: typed text commits on blur / Enter ---------------- */
@@ -3034,16 +3383,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
      occurrence, so they stay on screen exactly as before. */
   const dueOffset = relativeMode ? card?.dueOffsetMinutes ?? null : null;
   const remindOffset = relativeMode ? card?.remindOffsetMinutes ?? null : null;
-  const dueUnit = dueOffset != null
-    ? `· in ${offsetShort(dueOffset)}`
-    : card?.dueDate
-      ? `· ${dueWeekday(card.dueDate)}`
-      : "";
-  const reminderUnit = remindOffset != null
-    ? `· in ${offsetShort(remindOffset)}`
-    : card?.remindAt
-      ? `· ${formatDay(card.remindAt)}`
-      : "";
   /* what each dial shows while it is not being edited */
   const dueBody = dueOffset != null
     ? offsetWords(dueOffset)
@@ -3172,25 +3511,13 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
 
         {card && (
           <>
-            <div className="pk-body">
-              <div className="pk-brief">
-                {spawned && (
-                  <p className="pk-spawn" role="status">
-                    <i aria-hidden="true" />
-                    Next occurrence scheduled
-                    {spawned.dueDate ? ` · ${formatDay(spawned.dueDate)}` : ""}
-                  </p>
-                )}
-
-                <div className="pk-strip">
-                  {/* tags · blocked by · repeat live here now, as editable
-                      chips opening a dropdown (they used to be a separate
-                      .pk-rel field block down in the body) */}
-                  {/* The Tags chip is BACK on Carson's 27 Oct instruction: a
-                      built-in tag field, so tags can be created/edited and
-                      several applied to one task. Only the custom-FIELDS
-                      manager (FieldManager / /fields routes) stays removed —
-                      that one was his own request. */}
+            {/* the header chip bar spans the whole popup, above the dock and
+                both columns (stage 31B): tags · blocked by · repeat · due ·
+                reminder on one line, a divider beneath. Due and Reminder are
+                real chips now — they carry the live value and open their
+                editor in this same dropdown, instead of sitting as dials in
+                the dock. */}
+            <div className="pk-strip">
                   <button
                     type="button"
                     className={`pk-chip pk-chipbtn${(card.tags ?? []).length ? "" : " ghost"}`}
@@ -3242,7 +3569,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                       <path d="M6 9l6 6 6-6" />
                     </svg>
                   </button>
-
                   <button
                     type="button"
                     className={`pk-chip pk-chipbtn${repeatRule === "none" ? " ghost" : ""}`}
@@ -3258,584 +3584,402 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                       <path d="M6 9l6 6 6-6" />
                     </svg>
                   </button>
-
-                  {relativeMode && card.dueOffsetMinutes != null ? (
-                    <span className="pk-chip">Due in {offsetShort(card.dueOffsetMinutes)}</span>
-                  ) : (
-                    card.dueDate && <span className="pk-chip">Due {formatDay(card.dueDate)}</span>
-                  )}
-                  {relativeMode && card.remindOffsetMinutes != null ? (
-                    <span className="pk-chip ghost">
-                      Remind in {offsetShort(card.remindOffsetMinutes)}
-                    </span>
-                  ) : (
-                    card.remindAt && (
-                      <span className="pk-chip ghost">Remind {clockOf(card.remindAt)}</span>
-                    )
-                  )}
-                  {isBlocked && (
-                    <span className="pk-chip blocked">
-                      <i aria-hidden="true" />
-                      Blocked
-                    </span>
-                  )}
-                </div>
-
-                {/* tags · blocked by · repeat moved up into .pk-strip as chips */}
-                <p className="pk-lab">
-                  Description <span className="mut">— click to edit in place</span>
-                </p>
-                <div className="pk-desc-wrap">
-                  <textarea
-                    id="pk-desc-field"
-                    className={`pk-desc${descExpanded ? " is-open" : ""}`}
-                    aria-label="Description"
-                    placeholder="Write something…"
-                    rows={3}
-                    ref={descRef}
-                    value={descDraft ?? card.description ?? ""}
-                    onChange={(e) => setDescDraft(e.target.value)}
-                    /* typing into a clamped field opens it (measureDesc also
-                       guards this) so the caret can never sit below the cap */
-                    onFocus={() => {
-                      if (descOverflow) setDescExpanded(true);
-                    }}
-                    onBlur={() => {
-                      const next = (descDraft ?? card.description ?? "").trim();
-                      if (next !== (card.description ?? "")) {
-                        void patchCard({ description: next || null });
-                      }
-                    }}
-                  />
-                  {/* only while clamped: short or expanded text renders nothing here */}
-                  {descOverflow && !descExpanded && (
-                    <div className="pk-desc-fade" aria-hidden="true" />
-                  )}
-                  {descOverflow && (
-                    <button
-                      type="button"
-                      className="pk-desc-more"
-                      aria-expanded={descExpanded}
-                      aria-controls="pk-desc-field"
-                      onClick={() => setDescExpanded((open) => !open)}
-                    >
-                      {descExpanded ? "View less" : "View more"}
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M6 9l6 6 6-6" />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-
-                <div className="pk-gap" />
-                <div className="pk-sechead">
-                  <p className="pk-lab">
-                    Links <span className="mut">· two-way</span>
-                  </p>
-                  <button type="button" className="pk-add" onClick={() => { setLinkFormOpen((v) => !v); setArmedLinkId(null); }}>
-                    {linkFormOpen ? "Close" : "+ Attach"}
-                  </button>
-                </div>
-                {relations.length === 0 && links.length === 0 && !linkFormOpen ? (
-                  <p className="pk-links-empty">No links yet.</p>
-                ) : (
-                  <div className="pk-links">
-                    {relations.map((rel) => (
-                      <LinkChip
-                        key={`rel:${rel.id}`}
-                        chip={{
-                          id: rel.id,
-                          kind: rel.kind,
-                          label: rel.label,
-                          meta: rel.meta,
-                        }}
-                        onOpen={() => navigate(rel.href)}
-                        onDetach={() => void deleteRelation(rel)}
-                        detachArmed={armedLinkId === rel.id}
-                      />
-                    ))}
-                    {links.map((link) => (
-                      <LinkChip
-                        key={`url:${link.id}`}
-                        chip={{
-                          id: link.id,
-                          kind: "url",
-                          label: link.label,
-                          href: link.href,
-                        }}
-                        onOpen={() => clickLink(link)}
-                        onDetach={() => void deleteLink(link)}
-                        detachArmed={armedLinkId === link.id}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {linkFormOpen && (
-                  <LinkAttachPicker
-                    kinds={["task", "page", "event", "url"]}
-                    selfId={cardId}
-                    onAttach={(target) => void attachRelation(target)}
-                  />
-                )}
-
-                <div className="pk-meta">
-                  <span>
-                    Created <b>{stamp(card.createdAt)}</b>
-                  </span>
-                  <span>
-                    Updated <b>{stamp(card.updatedAt)}</b>
-                  </span>
-                  <span>
-                    Lane <b>{statusFor(laneStatuses, card.column).label}</b>
-                  </span>
-                </div>
-
-                {/* Destructive action lives at the foot of the brief, not in the
-                    header: beside Close on a 390px pane the two 30px buttons sat
-                    6px apart, one mis-tap from losing the card. */}
-                <div className="pk-dangerrow">
                   <button
                     type="button"
-                    className={`pk-danger${armedDelete ? " armed" : ""}`}
-                    aria-label={armedDelete ? "Confirm delete task" : "Delete task"}
-                    title={armedDelete ? "Click again to delete" : "Delete task"}
-                    onClick={() => void deleteCard()}
+                    className={`pk-chip pk-chipbtn${dueBody === "Not set" ? " ghost" : ""}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={chipSheet === "due"}
+                    aria-label={dueAria}
+                    onClick={(e) => openChipSheet("due", e.currentTarget)}
                   >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M4 7h16M10 7V5h4v2m-7 0 1 13h8l1-13M10 11v6m4-6v6" />
+                    <span className="pk-chip-lab">Due</span>
+                    <span className={`pk-chip-txt${dueBody === "Not set" ? " mut" : ""}`}>
+                      {dueBody}
+                    </span>
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
                     </svg>
-                    <span>{armedDelete ? "Confirm delete" : "Delete task"}</span>
                   </button>
-                </div>
-              </div>
-
-              {/* ---------- instrument dock ---------- */}
-              <aside className="pk-dock" aria-label="Instrument dock">
-                <div className="pk-dock-head">
-                  <span className="dot" aria-hidden="true" />
-                  Instrument dock
-                </div>
-
-                <div className="pk-dial">
-                  <div className="pk-k">Status</div>
-                  <div className="pk-dialring">
-                    <div className="pk-gauge" style={gaugeStyle} aria-hidden="true">
-                      <b>{statusTag(statusFor(laneStatuses, card.column).label)}</b>
+                  <button
+                    type="button"
+                    className={`pk-chip pk-chipbtn${remindBody === "No reminder" ? " ghost" : ""}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={chipSheet === "remind"}
+                    aria-label={remindAria}
+                    onClick={(e) => openChipSheet("remind", e.currentTarget)}
+                  >
+                    <span className="pk-chip-lab">Reminder</span>
+                    <span className={`pk-chip-txt${remindBody === "No reminder" ? " mut" : ""}`}>
+                      {remindBody}
+                    </span>
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+            </div>
+            <div className="pk-body">
+              <div className="pk-left">
+                {/* ---------- instrument dock: one grey field, not a widget ---------- */}
+                <aside className="pk-dock" aria-label="Instrument dock">
+                  <div className="pk-dock-row">
+                  <div className="pk-dial">
+                    <div className="pk-k">Status</div>
+                    <div className="pk-dialring">
+                      <div className="pk-gauge" style={gaugeStyle} aria-hidden="true">
+                        <b>{statusTag(statusFor(laneStatuses, card.column).label)}</b>
+                      </div>
+                      <div className="pk-dvwrap">
+                        <SelectSheet
+                          mode="single"
+                          value={card.column}
+                          onChange={(next) => void patchCard({ column: next })}
+                          options={laneStatuses.map((s) => ({ id: s.key, label: s.label }))}
+                          aria-label="Status"
+                        />
+                      </div>
                     </div>
-                    <div className="pk-dvwrap">
-                      <SelectSheet
-                        mode="single"
-                        value={card.column}
-                        onChange={(next) => void patchCard({ column: next })}
-                        options={laneStatuses.map((s) => ({ id: s.key, label: s.label }))}
-                        aria-label="Status"
+                  </div>
+                  <div className="pk-dial">
+                    <div className="pk-k">Priority · load {load}</div>
+                    <div className={`pk-hollow${priorityWeight >= 0.75 ? " high" : ""}`}>
+                      {/* width stays the weight; the level's own colour paints it.
+                          No colour on the level means no inline paint at all, so
+                          the bar keeps the gradient (and its 0.85) it reads with
+                          today, and the stored colour lands at full strength so
+                          it matches the colour the settings panel shows. */}
+                      <i
+                        style={{
+                          width: `${priorityWeight * 100}%`,
+                          ...(priorityLevel?.color
+                            ? { background: priorityLevel.color, opacity: 1 }
+                            : null),
+                        }}
                       />
                     </div>
+                    <div className="pk-priorow">
+                      <SelectSheet
+                        mode="single"
+                        /* a level that was deleted reads as "None" instead of the
+                           orphaned index — the same fallback the chip and sort use */
+                        value={String(priorityLevel ? card.priority : 0)}
+                        onChange={(next) => void patchCard({ priority: Number(next) })}
+                        options={priorityLevels.map((level, i) => ({
+                          id: String(i),
+                          label: level.label,
+                        }))}
+                        aria-label="Priority"
+                      />
+                      {/* the same account list, editable right here: adding a
+                          level or recolouring one refreshes the dial options as
+                          it saves (close re-reads prefs for the board's sake) */}
+                      <button
+                        type="button"
+                        className="pk-prioedit-btn"
+                        aria-label="Edit priority levels"
+                        aria-expanded={prioEditorOpen}
+                        title="Edit priority levels"
+                        onClick={() => setPrioEditorOpen((open) => !open)}
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 20h9" />
+                          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z" />
+                        </svg>
+                      </button>
+                    </div>
+                    {prioEditorOpen && (
+                      <PriorityLevelsEditor
+                        levels={priorityLevels}
+                        onLevelsChange={setPriorityLevels}
+                        onClose={closePrioEditor}
+                      />
+                    )}
                   </div>
-                </div>
-
-                <div className="pk-dial">
-                  <div className="pk-k">Priority · load {load}</div>
-                  <div className={`pk-hollow${priorityWeight >= 0.75 ? " high" : ""}`}>
-                    {/* width stays the weight; the level's own colour paints it.
-                        No colour on the level means no inline paint at all, so
-                        the bar keeps the gradient (and its 0.85) it reads with
-                        today, and the stored colour lands at full strength so
-                        it matches the colour the settings panel shows. */}
-                    <i
-                      style={{
-                        width: `${priorityWeight * 100}%`,
-                        ...(priorityLevel?.color
-                          ? { background: priorityLevel.color, opacity: 1 }
-                          : null),
-                      }}
-                    />
                   </div>
-                  <div className="pk-priorow">
+                  <div className="pk-dial pk-dial--assigned">
+                    <div className="pk-k">Assigned</div>
+                    {/* One control, one summary: the SelectSheet trigger already
+                        lists every assignee (wrapping one name per row — see
+                        .pk-ss-assigned below). The old second .pk-chips row
+                        repeated the same names underneath it. */}
                     <SelectSheet
-                      mode="single"
-                      /* a level that was deleted reads as "None" instead of the
-                         orphaned index — the same fallback the chip and sort use */
-                      value={String(priorityLevel ? card.priority : 0)}
-                      onChange={(next) => void patchCard({ priority: Number(next) })}
-                      options={priorityLevels.map((level, i) => ({
-                        id: String(i),
-                        label: level.label,
-                      }))}
-                      aria-label="Priority"
+                      mode="multi"
+                      clearable
+                      className="pk-ss-assigned"
+                      value={assignedIds}
+                      onChange={(next) => void saveAssignees(next)}
+                      options={assigneeOptions}
+                      placeholder="Unassigned"
+                      aria-label="Assigned to"
                     />
-                    {/* the same account list, editable right here: adding a
-                        level or recolouring one refreshes the dial options as
-                        it saves (close re-reads prefs for the board's sake) */}
-                    <button
-                      type="button"
-                      className="pk-prioedit-btn"
-                      aria-label="Edit priority levels"
-                      aria-expanded={prioEditorOpen}
-                      title="Edit priority levels"
-                      onClick={() => setPrioEditorOpen((open) => !open)}
-                    >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 20h9" />
-                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z" />
-                      </svg>
-                    </button>
                   </div>
-                  {prioEditorOpen && (
-                    <PriorityLevelsEditor
-                      levels={priorityLevels}
-                      onLevelsChange={setPriorityLevels}
-                      onClose={closePrioEditor}
-                    />
-                  )}
-                </div>
-
-                <div className="pk-dial">
-                  <div className="pk-k">Due {dueUnit && <span>{dueUnit}</span>}</div>
-                  <div className="pk-dv">
-                    {dialEdit === "due" ? (
-                      isRelative() ? (
-                        <div className="pk-rel">
-                          <input
-                            type="text"
-                            className="pk-rel-in"
-                            aria-label="Deadline after creation"
-                            placeholder="0"
-                            size={6}
-                            inputMode="decimal"
-                            autoFocus
-                            value={dueRelDraft}
-                            onChange={(e) => {
-                              setDueRelDraft(e.target.value);
-                              setDueError(null);
-                            }}
-                            onBlur={(e) => {
-                              /* focus hopping onto the unit buttons is one edit,
-                                 not two: the buttons commit it themselves */
-                              if (dueUnitRef.current?.contains(e.relatedTarget)) return;
-                              void commitDueOffset();
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void commitDueOffset();
-                              } else if (e.key === "Escape") {
-                                /* cancel the edit, Escape must not reach the peek */
-                                e.stopPropagation();
-                                setDialEdit(null);
-                                setDueRelDraft("");
-                                setDueError(null);
-                              }
-                            }}
-                          />
-                          <div
-                            className="pk-rel-units"
-                            role="group"
-                            aria-label="Deadline unit"
-                            ref={dueUnitRef}
-                            onBlur={(e) => {
-                              /* the number field's own blur bubbles through here */
-                              if (e.target !== e.currentTarget) return;
-                              if (e.currentTarget.contains(e.relatedTarget)) return;
-                              void commitDueOffset();
-                            }}
-                          >
-                            {(["h", "d"] as const).map((unit) => (
-                              <button
-                                key={unit}
-                                type="button"
-                                className={`pk-rel-u${dueRelUnit === unit ? " on" : ""}`}
-                                aria-pressed={dueRelUnit === unit}
-                                onClick={() => {
-                                  setDueRelUnit(unit);
-                                  void commitDueOffset(unit, true);
-                                }}
-                              >
-                                {unit === "h" ? "Hours" : "Days"}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <input
-                          type="text"
-                          className="pk-dv-in"
-                          aria-label="Due date"
-                          placeholder="YYYY-MM-DD"
-                          autoFocus
-                          value={dueDraft}
-                          onChange={(e) => {
-                            setDueDraft(e.target.value);
-                            setDueError(null);
-                          }}
-                          onBlur={() => void commitDue(dueDraft)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void commitDue(dueDraft);
-                            } else if (e.key === "Escape") {
-                              /* cancel the edit, Escape must not reach the peek */
-                              e.stopPropagation();
-                              setDialEdit(null);
-                              setDueDraft("");
-                              setDueError(null);
-                            }
-                          }}
-                        />
-                      )
-                    ) : (
-                      <button
-                        type="button"
-                        className="pk-dv-hit"
-                        aria-label={dueAria}
-                        onClick={startDueEdit}
-                      >
-                        <span className={`pk-dv-txt${dueBody === "Not set" ? " muted" : ""}`}>
-                          {dueBody}
-                        </span>
-                        <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M6 9l6 6 6-6" />
-                        </svg>
-                      </button>
+                  <div className="pk-save">
+                    <span className="led" aria-hidden="true" />
+                    Synced {relTime(card.updatedAt, new Date())} · autosave on
+                  </div>
+                </aside>
+                <div className="pk-brief">
+                    {spawned && (
+                      <p className="pk-spawn" role="status">
+                        <i aria-hidden="true" />
+                        Next occurrence scheduled
+                        {spawned.dueDate ? ` · ${formatDay(spawned.dueDate)}` : ""}
+                      </p>
                     )}
-                  </div>
-                  {/* an unparseable value stays on screen with this hint; the
-                      card's stored date is never cleared by a typo */}
-                  {dueError && dialEdit === "due" && (
-                    <p className="pk-dv-err" role="alert">
-                      {dueError}
-                    </p>
-                  )}
-                  {/* what the next respawn would set, in the dial's own voice */}
-                  {nextDueIso && (
-                    <p className="pk-rel-next">Next {stamp(nextDueIso)}</p>
-                  )}
-                </div>
-
-                <div className="pk-dial pk-dial--assigned">
-                  <div className="pk-k">Assigned</div>
-                  {/* One control, one summary: the SelectSheet trigger already
-                      lists every assignee (wrapping one name per row — see
-                      .pk-ss-assigned below). The old second .pk-chips row
-                      repeated the same names underneath it. */}
-                  <SelectSheet
-                    mode="multi"
-                    clearable
-                    className="pk-ss-assigned"
-                    value={assignedIds}
-                    onChange={(next) => void saveAssignees(next)}
-                    options={assigneeOptions}
-                    placeholder="Unassigned"
-                    aria-label="Assigned to"
-                  />
-                </div>
-
-                <div className="pk-dial">
-                  <div className="pk-k">Reminder {reminderUnit && <span>{reminderUnit}</span>}</div>
-                  <div className="pk-dv">
-                    {dialEdit === "remind" ? (
-                      isRelative() ? (
-                        <div className="pk-rel">
-                          <input
-                            type="text"
-                            className="pk-rel-in"
-                            aria-label="Reminder after creation"
-                            placeholder="0"
-                            size={6}
-                            inputMode="decimal"
-                            autoFocus
-                            value={remRelDraft}
-                            onChange={(e) => {
-                              setRemRelDraft(e.target.value);
-                              setRemError(null);
-                            }}
-                            onBlur={(e) => {
-                              /* focus hopping onto the unit buttons is one edit,
-                                 not two: the buttons commit it themselves */
-                              if (remUnitRef.current?.contains(e.relatedTarget)) return;
-                              void commitRemindOffset();
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void commitRemindOffset();
-                              } else if (e.key === "Escape") {
-                                /* cancel the edit, Escape must not reach the peek */
-                                e.stopPropagation();
-                                setDialEdit(null);
-                                setRemRelDraft("");
-                                setRemError(null);
-                              }
-                            }}
-                          />
-                          <div
-                            className="pk-rel-units"
-                            role="group"
-                            aria-label="Reminder unit"
-                            ref={remUnitRef}
-                            onBlur={(e) => {
-                              /* the number field's own blur bubbles through here */
-                              if (e.target !== e.currentTarget) return;
-                              if (e.currentTarget.contains(e.relatedTarget)) return;
-                              void commitRemindOffset();
-                            }}
-                          >
-                            {(["h", "d"] as const).map((unit) => (
-                              <button
-                                key={unit}
-                                type="button"
-                                className={`pk-rel-u${remRelUnit === unit ? " on" : ""}`}
-                                aria-pressed={remRelUnit === unit}
-                                onClick={() => {
-                                  setRemRelUnit(unit);
-                                  void commitRemindOffset(unit, true);
-                                }}
-                              >
-                                {unit === "h" ? "Hours" : "Days"}
-                              </button>
-                            ))}
-                          </div>
+                <div className="pk-sechead pk-deschead">
+                  <p className="pk-lab">
+                    Description <span className="mut">— click to edit in place</span>
+                  </p>
+                  {/* Links lives at the top-right of this header now: the list
+                      is a dropdown hanging from the chip, so the description,
+                      its links and the footer own the left column's flow. */}
+                  <button
+                    type="button"
+                    ref={linkChipRef}
+                    className={`pk-chip pk-chipbtn pk-linkchip${
+                      relations.length + links.length ? "" : " ghost"
+                    }`}
+                    aria-haspopup="dialog"
+                    aria-expanded={linksOpen}
+                    aria-label={`Links, ${relations.length + links.length} attached`}
+                    onClick={() => setLinksOpen((open) => !open)}
+                  >
+                    <span className="pk-chip-lab">Links</span>
+                    <span className="pk-chip-txt">{relations.length + links.length}</span>
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {linksOpen && (
+                    <div className="pk-linkspanel" role="dialog" aria-label="Links">
+                      <div className="pk-linklist">
+                        <div className="pk-linkscroll" ref={linkScrollRef}>
+                          {relations.length === 0 && links.length === 0 && !linkFormOpen ? (
+                            <p className="pk-links-empty">No links yet.</p>
+                          ) : (
+                            <div className="pk-linkrows">
+                              {relations.map((rel) => (
+                                <span
+                                  className="pk-linkrow"
+                                  data-full={rel.label}
+                                  key={`rel:${rel.id}`}
+                                >
+                                  <LinkChip
+                                    chip={{
+                                      id: rel.id,
+                                      kind: rel.kind,
+                                      label: rel.label,
+                                      meta: rel.meta,
+                                    }}
+                                    onOpen={() => navigate(rel.href)}
+                                    onDetach={() => void deleteRelation(rel)}
+                                    detachArmed={armedLinkId === rel.id}
+                                  />
+                                </span>
+                              ))}
+                              {links.map((link) => (
+                                <span
+                                  className="pk-linkrow"
+                                  data-full={link.label}
+                                  key={`url:${link.id}`}
+                                >
+                                  <LinkChip
+                                    chip={{
+                                      id: link.id,
+                                      kind: "url",
+                                      label: link.label,
+                                      href: link.href,
+                                    }}
+                                    onOpen={() => clickLink(link)}
+                                    onDetach={() => void deleteLink(link)}
+                                    detachArmed={armedLinkId === link.id}
+                                  />
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      ) : (
-                        <input
-                          type="datetime-local"
-                          className="pk-dv-in"
-                          aria-label="Remind at"
-                          autoFocus
-                          value={toLocalInput(card.remindAt)}
-                          onChange={(e) => void patchCard({ remindAt: fromLocalInput(e.target.value) })}
-                          onBlur={() => setDialEdit(null)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                              e.stopPropagation();
-                              setDialEdit(null);
-                            }
+                        {linkScrollable && <div className="pk-linkfade" aria-hidden="true" />}
+                      </div>
+                      <div className="pk-linkspanel-foot">
+                        <button
+                          type="button"
+                          className="pk-add"
+                          onClick={() => {
+                            setLinkFormOpen((v) => !v);
+                            setArmedLinkId(null);
                           }}
-                        />
-                      )
-                    ) : (
-                      <button
-                        type="button"
-                        className="pk-dv-hit"
-                        aria-label={remindAria}
-                        onClick={startRemindEdit}
-                      >
-                        <span
-                          className={`pk-dv-txt${remindBody === "No reminder" ? " muted" : ""}`}
                         >
-                          {remindBody}
-                        </span>
-                        <svg className="pk-dv-chev" viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M6 9l6 6 6-6" />
+                          {linkFormOpen ? "Close" : "+ Attach"}
+                        </button>
+                      </div>
+                      {linkFormOpen && (
+                        <LinkAttachPicker
+                          kinds={["task", "page", "event", "url"]}
+                          selfId={cardId}
+                          onAttach={(target) => void attachRelation(target)}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+                    <div className="pk-desc-wrap">
+                      <textarea
+                        id="pk-desc-field"
+                        className={`pk-desc${descExpanded ? " is-open" : ""}`}
+                        aria-label="Description"
+                        placeholder="Write something…"
+                        rows={3}
+                        ref={descRef}
+                        value={descDraft ?? card.description ?? ""}
+                        onChange={(e) => setDescDraft(e.target.value)}
+                        /* typing into a clamped field opens it (measureDesc also
+                           guards this) so the caret can never sit below the cap */
+                        onFocus={() => {
+                          if (descOverflow) setDescExpanded(true);
+                        }}
+                        onBlur={() => {
+                          const next = (descDraft ?? card.description ?? "").trim();
+                          if (next !== (card.description ?? "")) {
+                            void patchCard({ description: next || null });
+                          }
+                        }}
+                      />
+                      {/* only while clamped: short or expanded text renders nothing here */}
+                      {descOverflow && !descExpanded && (
+                        <div className="pk-desc-fade" aria-hidden="true" />
+                      )}
+                      {descOverflow && (
+                        <button
+                          type="button"
+                          className="pk-desc-more"
+                          aria-expanded={descExpanded}
+                          aria-controls="pk-desc-field"
+                          onClick={() => setDescExpanded((open) => !open)}
+                        >
+                          {descExpanded ? "View less" : "View more"}
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M6 9l6 6 6-6" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                    <div className="pk-meta">
+                      <span>
+                        Created <b>{stamp(card.createdAt)}</b>
+                      </span>
+                      <span>
+                        Updated <b>{stamp(card.updatedAt)}</b>
+                      </span>
+                      <span>
+                        Lane <b>{statusFor(laneStatuses, card.column).label}</b>
+                      </span>
+                    </div>
+                    {/* Destructive action lives at the foot of the brief, not in the
+                        header: beside Close on a 390px pane the two 30px buttons sat
+                        6px apart, one mis-tap from losing the card. */}
+                    <div className="pk-dangerrow">
+                      <button
+                        type="button"
+                        className={`pk-danger${armedDelete ? " armed" : ""}`}
+                        aria-label={armedDelete ? "Confirm delete task" : "Delete task"}
+                        title={armedDelete ? "Click again to delete" : "Delete task"}
+                        onClick={() => void deleteCard()}
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M4 7h16M10 7V5h4v2m-7 0 1 13h8l1-13M10 11v6m4-6v6" />
+                        </svg>
+                        <span>{armedDelete ? "Confirm delete" : "Delete task"}</span>
+                      </button>
+                    </div>
+                </div>
+              </div>
+              {/* ---------- comments compartment ---------- */}
+              <footer className="pk-compart">
+                <div className="pk-comp-head">
+                  <span className="t">Comments</span>
+                  <span className="n">{comments.length}</span>
+                  <span className="quiet">threaded</span>
+                </div>
+                <div className="pk-comp-scroll" ref={compScrollRef}>
+                  {threads.length === 0 && <p className="pk-empty">Be the first to comment.</p>}
+                  {threads.map((cm) => (
+                    <div key={cm.id} className="pk-thread">
+                      <CommentRow
+                        comment={cm}
+                        onReply={() => {
+                          setReplyTo({ id: cm.id, author: cm.authorName ?? "comment" });
+                          composerRef.current?.focus();
+                        }}
+                      />
+                      {repliesFor(cm.id).length > 0 && (
+                        <div className="pk-replies">
+                          {repliesFor(cm.id).map((reply) => (
+                            <CommentRow
+                              key={reply.id}
+                              comment={reply}
+                              isReply
+                              onReply={() => {
+                                setReplyTo({ id: reply.id, author: reply.authorName ?? "comment" });
+                                composerRef.current?.focus();
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="pk-comp-foot">
+                  {replyTo && (
+                    <div className="pk-replyhint">
+                      Replying to {replyTo.author}
+                      <button
+                        type="button"
+                        aria-label="Cancel reply"
+                        onClick={() => setReplyTo(null)}
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M6 6l12 12M18 6L6 18" />
                         </svg>
                       </button>
-                    )}
-                  </div>
-                  {remError && dialEdit === "remind" && (
-                    <p className="pk-dv-err" role="alert">
-                      {remError}
-                    </p>
+                    </div>
                   )}
-                  {/* what the next respawn would set, in the dial's own voice */}
-                  {nextRemindIso && (
-                    <p className="pk-rel-next">Next {stamp(nextRemindIso)}</p>
-                  )}
-                </div>
-
-                <div className="pk-save">
-                  <span className="led" aria-hidden="true" />
-                  Synced {relTime(card.updatedAt, new Date())} · autosave on
-                </div>
-              </aside>
-            </div>
-
-            {/* ---------- comments compartment ---------- */}
-            <footer className="pk-compart">
-              <div className="pk-comp-head">
-                <span className="t">Comments</span>
-                <span className="n">{comments.length}</span>
-                <span className="quiet">threaded</span>
-              </div>
-              <div className="pk-comp-scroll" ref={compScrollRef}>
-                {threads.length === 0 && <p className="pk-empty">Be the first to comment.</p>}
-                {threads.map((cm) => (
-                  <div key={cm.id} className="pk-thread">
-                    <CommentRow
-                      comment={cm}
-                      onReply={() => {
-                        setReplyTo({ id: cm.id, author: cm.authorName ?? "comment" });
-                        composerRef.current?.focus();
+                  <form
+                    className="pk-composer"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void postComment();
+                    }}
+                  >
+                    <div className="pk-cavatar" aria-hidden="true">
+                      {initialsOf("Me", "ME")}
+                    </div>
+                    <textarea
+                      className="pk-comp-in"
+                      aria-label="Write a comment"
+                      placeholder={replyTo ? `Reply to ${replyTo.author}…` : "Write a comment…"}
+                      rows={1}
+                      value={commentText}
+                      ref={composerRef}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      onKeyDown={(e) => {
+                        /* Enter and Shift+Enter both keep their native line-break
+                           behaviour; dispatch is Ctrl+Enter or Cmd+Enter (Shift is
+                           not excluded, so Ctrl+Shift+Enter sends as well). */
+                        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                          e.preventDefault();
+                          void postComment();
+                        }
                       }}
                     />
-                    {repliesFor(cm.id).length > 0 && (
-                      <div className="pk-replies">
-                        {repliesFor(cm.id).map((reply) => (
-                          <CommentRow
-                            key={reply.id}
-                            comment={reply}
-                            isReply
-                            onReply={() => {
-                              setReplyTo({ id: reply.id, author: reply.authorName ?? "comment" });
-                              composerRef.current?.focus();
-                            }}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <div className="pk-comp-foot">
-                {replyTo && (
-                  <div className="pk-replyhint">
-                    Replying to {replyTo.author}
-                    <button
-                      type="button"
-                      aria-label="Cancel reply"
-                      onClick={() => setReplyTo(null)}
-                    >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M6 6l12 12M18 6L6 18" />
-                      </svg>
+                    <button type="submit" className="pk-dispatch" disabled={!commentText.trim()}>
+                      Post
                     </button>
-                  </div>
-                )}
-                <form
-                  className="pk-composer"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void postComment();
-                  }}
-                >
-                  <div className="pk-cavatar" aria-hidden="true">
-                    {initialsOf("Me", "ME")}
-                  </div>
-                  <textarea
-                    className="pk-comp-in"
-                    aria-label="Write a comment"
-                    placeholder={replyTo ? `Reply to ${replyTo.author}…` : "Write a comment…"}
-                    rows={1}
-                    value={commentText}
-                    ref={composerRef}
-                    onChange={(e) => setCommentText(e.target.value)}
-                    onKeyDown={(e) => {
-                      /* Enter and Shift+Enter both keep their native line-break
-                         behaviour; dispatch is Ctrl+Enter or Cmd+Enter (Shift is
-                         not excluded, so Ctrl+Shift+Enter sends as well). */
-                      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                        e.preventDefault();
-                        void postComment();
-                      }
-                    }}
-                  />
-                  <button type="submit" className="pk-dispatch" disabled={!commentText.trim()}>
-                    Post
-                  </button>
-                </form>
-                <div className="pk-footnote">Enter adds a line · Ctrl/Cmd+Enter sends · Esc closes the brief</div>
-              </div>
-            </footer>
+                  </form>
+                  <div className="pk-footnote">Enter adds a line · Ctrl/Cmd+Enter sends · Esc closes the brief</div>
+                </div>
+              </footer>
+            </div>
           </>
         )}
       </div>
@@ -3850,7 +3994,17 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
           className="pk-chipsheet"
           ref={chipSheetRef}
           role="dialog"
-          aria-label={chipSheet === "tags" ? "Tags" : chipSheet === "blockers" ? "Blocked by" : "Repeat"}
+          aria-label={
+            chipSheet === "tags"
+              ? "Tags"
+              : chipSheet === "blockers"
+                ? "Blocked by"
+                : chipSheet === "repeat"
+                  ? "Repeat"
+                  : chipSheet === "due"
+                    ? "Due"
+                    : "Reminder"
+          }
           style={
             chipPos
               ? {
@@ -4186,6 +4340,39 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
               )}
               <div className="pk-sheetfoot">
                 <span>{repeatRule === "none" ? "No recurrence" : "Repeats on this card"}</span>
+                <span>Esc to close</span>
+              </div>
+            </>
+          )}
+          {chipSheet === "due" && (
+            <>
+              <div className="pk-dvedit">{dueEditorNode()}</div>
+              {dueError && (
+                <p className="pk-dv-err" role="alert">
+                  {dueError}
+                </p>
+              )}
+              {/* what the next respawn would set, in the editor's own voice */}
+              {nextDueIso && <p className="pk-rel-next">Next {stamp(nextDueIso)}</p>}
+              <div className="pk-sheetfoot">
+                <span>{dueBody === "Not set" ? "No deadline" : `Due · ${dueBody}`}</span>
+                <span>Esc to close</span>
+              </div>
+            </>
+          )}
+          {chipSheet === "remind" && (
+            <>
+              <div className="pk-dvedit">{remindEditorNode()}</div>
+              {remError && (
+                <p className="pk-dv-err" role="alert">
+                  {remError}
+                </p>
+              )}
+              {nextRemindIso && <p className="pk-rel-next">Next {stamp(nextRemindIso)}</p>}
+              <div className="pk-sheetfoot">
+                <span>
+                  {remindBody === "No reminder" ? "No reminder" : `Reminder · ${remindBody}`}
+                </span>
                 <span>Esc to close</span>
               </div>
             </>
