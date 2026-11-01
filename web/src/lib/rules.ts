@@ -35,6 +35,13 @@ export type ViewConfigBag = {
   column?: string;
   /** "and" (default) requires every rule to match; "or" requires any one. */
   filterLogic?: ViewFilterLogic;
+  /** explicit px width per table column code; `{}` or absent = approved
+      share defaults. Keyed by code (id/task/description/…), never by index,
+      so hiding a column can't shift another's width. */
+  tableWidths?: Record<string, number>;
+  /** column codes this view hides (the per-view Fields picker). "task" can
+      never appear here; "actions" is not a field and is never hidden. */
+  tableHidden?: string[];
 };
 
 /** translate a catalogue key without importing the hook at module scope */

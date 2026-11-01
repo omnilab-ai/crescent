@@ -294,6 +294,88 @@ function viewKindOf(view: { kind?: "board" | "table"; viewType: "kanban" | "tabl
   return view.viewType === "table" ? "table" : "board";
 }
 
+/* ---------- table columns (stage 30b): one source of truth for the
+   approved shares, the drag clamps, and the intrinsic minimum each column's
+   content needs. The owner approved Task 40% / Assigned 14%; honouring those
+   AND never clipping means the default table is wider than its sheet (it
+   scrolls in its own box) — the resize handles then let the owner take over,
+   so the default is a starting point, not a verdict. */
+
+type TableColumnDef = {
+  code: string;
+  label: string;
+  /** approved default share; the nine sum to 1 */
+  share: number;
+  /** drag/keyboard clamp minimum */
+  floor: number;
+  /** px the column's content needs, padding + safety margin included */
+  intrinsic: number;
+};
+
+const TABLE_COLS: TableColumnDef[] = [
+  { code: "id", label: "ID", share: 0.05, floor: 60, intrinsic: 132 },
+  { code: "task", label: "Task", share: 0.4, floor: 240, intrinsic: 240 },
+  { code: "description", label: "Description", share: 0.09, floor: 80, intrinsic: 128 },
+  { code: "status", label: "Status", share: 0.0625, floor: 80, intrinsic: 148 },
+  { code: "priority", label: "Priority", share: 0.0625, floor: 80, intrinsic: 148 },
+  { code: "due", label: "Due", share: 0.065, floor: 80, intrinsic: 144 },
+  { code: "remind", label: "Remind", share: 0.085, floor: 80, intrinsic: 196 },
+  { code: "assigned", label: "Assigned", share: 0.14, floor: 80, intrinsic: 148 },
+  { code: "actions", label: "", share: 0.045, floor: 80, intrinsic: 60 },
+];
+
+/** every column the Fields picker may toggle; task is never hideable and
+    actions is row chrome, not a field. */
+const TABLE_HIDEABLE = new Set([
+  "id",
+  "description",
+  "status",
+  "priority",
+  "due",
+  "remind",
+  "assigned",
+]);
+
+/** the default-share table width that keeps every visible column at or above
+    its intrinsic minimum: the widest `intrinsic / effective-share` ratio. */
+function tableDefaultWidth(cols: TableColumnDef[]): number {
+  const shareSum = cols.reduce((sum, c) => sum + c.share, 0) || 1;
+  return cols.reduce(
+    (max, c) => Math.max(max, Math.ceil(c.intrinsic / (c.share / shareSum))),
+    0
+  );
+}
+
+/** proportional widths that fill `total` px, honouring floors, with the
+    rounding debt collected on the widest column so the sum is exact. */
+function scaleWidths(
+  cols: TableColumnDef[],
+  desired: Record<string, number>,
+  total: number
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  const wantSum = cols.reduce(
+    (s, c) => s + (desired[c.code] !== undefined ? desired[c.code] : 0),
+    0
+  );
+  const k = wantSum > 0 ? total / wantSum : 0;
+  let acc = 0;
+  let widest = cols[0]?.code;
+  for (const c of cols) {
+    if (desired[c.code] === undefined) continue;
+    out[c.code] = Math.max(c.floor, Math.round((desired[c.code] ?? c.intrinsic) * k));
+    acc += out[c.code];
+    if (!widest || out[c.code] > out[widest]) widest = c.code;
+  }
+  if (widest && acc !== total) {
+    out[widest] = Math.max(
+      cols.find((c) => c.code === widest)?.floor ?? 0,
+      out[widest] + (total - acc)
+    );
+  }
+  return out;
+}
+
 
 
 /* ===========================================================================
@@ -1743,6 +1825,11 @@ const PAGE_CSS = `
   border-bottom: 1px solid var(--kb-hair-soft);
   background: linear-gradient(90deg, #e8f6fd, #ffffff);
 }
+.kb-sheet-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
 .kb-sheet-hd h3 {
   margin: 0;
   font-size: 11px;
@@ -1767,11 +1854,15 @@ const PAGE_CSS = `
 .kb-table {
   width: 100%;
   min-width: 940px;
-  /* Auto layout: every column keeps its intrinsic control width, so nothing
-     clips; Task's share is asserted as a width on its <col>, and the table is
-     allowed to exceed its container (it already scrolled before) rather than
-     squeezing the secondary columns into unreadable slivers. */
-  table-layout: auto;
+  /* Fixed layout (stage 30b): column widths come from the <colgroup>, so the
+     owner's drag can set explicit px without the browser re-flowing content
+     over them. The colgroup carries each visible column's width, floored at
+     its intrinsic minimum, so nothing clips — and when the sum exceeds the
+     sheet the table simply scrolls horizontally in its own box (it always
+     did); the approved 40% Task / 14% Assigned shares land exactly, at the
+     cost of that scroll, rather than squeezing every secondary column into
+     a clipped sliver. */
+  table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12.5px;
@@ -1793,6 +1884,84 @@ const PAGE_CSS = `
   white-space: nowrap;
 }
 .kb-etch { color: var(--kb-hair-strong); padding: 0 4px; font-weight: 400; }
+/* stage 30b: the resize grab strip on every header cell's right boundary.
+   Invisible until the header is hovered, --kb-ice while dragging; the last
+   column's strip still works (it just moves the column alone). */
+.kb-col-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+.kb-table thead:hover .kb-col-resize {
+  background: linear-gradient(
+    to right,
+    transparent 3px,
+    var(--kb-hair-strong) 3px,
+    var(--kb-hair-strong) 4px,
+    transparent 4px
+  );
+}
+.kb-table thead .kb-col-resize:hover,
+.kb-col-resize:focus-visible {
+  outline: none;
+  background: rgba(14, 165, 233, 0.35);
+}
+.kb-col-resize.is-resizing { background: var(--kb-ice) !important; }
+.kb-fields-wrap { position: relative; display: inline-flex; }
+.kb-fields-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.75);
+  color: var(--kb-ink-2);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.kb-fields-btn:hover,
+.kb-fields-btn:focus-visible {
+  outline: none;
+  border-color: rgba(14, 165, 233, 0.55);
+  color: var(--kb-ice-deep);
+}
+.kb-fields-count { color: var(--kb-ink-4); }
+.kb-fields-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  left: auto;
+  min-width: 178px;
+  z-index: 30;
+}
+.kb-fields-row[aria-checked="true"]::before { background: var(--kb-ice); }
+.kb-fields-row[aria-checked="false"]::before { background: var(--kb-hair-strong); }
+.kb-fields-row[aria-checked="false"] { color: var(--kb-ink-4); }
+.kb-fields-row.is-locked {
+  cursor: default;
+  color: var(--kb-ink-3);
+}
+.kb-fields-row.is-locked::before { background: var(--kb-teal); }
+.kb-fields-lock {
+  margin-left: auto;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--kb-ink-4);
+}
 .kb-table td {
   padding: 6px 12px;
   border-bottom: 1px solid var(--kb-hair-soft);
@@ -1814,6 +1983,7 @@ const PAGE_CSS = `
   letter-spacing: 0.04em;
 }
 .kb-table .cell-input {
+  width: 100%;
   min-height: 30px;
   padding: 5px 8px;
   border: 1px solid transparent;
@@ -1835,11 +2005,11 @@ const PAGE_CSS = `
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
 }
 .kb-table .cell-title { font-weight: 600; color: var(--kb-ink); }
-/* 40% of a narrow table is less than a readable title: hold the floor */
-.kb-table td.kb-cell-task, .kb-table th.kb-cell-task { min-width: 280px; }
+/* Fixed layout: the colgroup owns every column's width now, so the interim
+   content min-widths (task 280, rowid, date, ss, actions) are gone — they
+   would fight the explicit widths and re-introduce clipping. Inputs and
+   triggers stretch to the cell instead. */
 .kb-table td, .kb-table th { overflow-wrap: anywhere; }
-.kb-table td.kb-rowid { min-width: 58px; }
-.kb-table td:last-child { min-width: 48px; }
 
 /* blocked rows: amber rail + warm wash, the hover lift is preserved */
 .kb-table tbody tr.kb-row--blocked td { background: #fffdf6; }
@@ -1849,7 +2019,6 @@ const PAGE_CSS = `
 
 /* date cells: the DatePicker chip reads as a quiet cell until hovered, and an
    empty value renders as the muted "Not set" tag instead of a dead input */
-.kb-table .kb-cell-date { min-width: 112px; }
 .kb-table .kb-cell-date .dp-trigger { padding: 4px 8px; }
 .kb-table .kb-cell-date .dp-value { font-size: 10px; }
 
@@ -1883,7 +2052,6 @@ const PAGE_CSS = `
 .kb-row-del svg { display: block; }
 
 /* table cells: the sheet trigger reads as a quiet cell until hovered */
-.kb-table .kb-cell-ss { min-width: 116px; }
 .kb-table .kb-cell-ss .ss-trigger {
   min-height: 30px;
   padding: 4px 8px;
@@ -3116,6 +3284,19 @@ export function KanbanPage() {
   /* view-actions (⋯) menu, search and kind confirm */
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const viewMenuRef = useRef<HTMLSpanElement | null>(null);
+  /* ---------- stage 30b: the table's Fields picker and drag-to-resize */
+  const [fieldsMenuOpen, setFieldsMenuOpen] = useState(false);
+  const fieldsWrapRef = useRef<HTMLSpanElement | null>(null);
+  const fieldsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  /** live px widths while a resize drag (or keyboard nudge burst) is in
+      flight; committed to the view's config on pointer-up / debounce. */
+  const [liveWidths, setLiveWidths] = useState<Record<string, number> | null>(null);
+  /** the drag in progress: column code + start pointer x + start widths */
+  const dragRef = useRef<{ code: string; startX: number; start: Record<string, number> } | null>(null);
+  /** which handle currently shows the --kb-ice drag tint */
+  const [draggingCode, setDraggingCode] = useState<string | null>(null);
+  /** trailing debounce so a keyboard burst sends one PATCH, not sixteen */
+  const widthSaveTimer = useRef<number | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
 
@@ -3243,13 +3424,15 @@ export function KanbanPage() {
   }, [renamingViewId]);
 
   useEffect(() => {
-    if (!addViewMenuOpen && !viewMenuOpen && !splitMenuOpen) return;
+    if (!addViewMenuOpen && !viewMenuOpen && !splitMenuOpen && !fieldsMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (splitMenuOpen) splitCaretRef.current?.focus();
+        if (fieldsMenuOpen) fieldsTriggerRef.current?.focus();
         setAddViewMenuOpen(false);
         setViewMenuOpen(false);
         setSplitMenuOpen(false);
+        setFieldsMenuOpen(false);
       }
     };
     const onDown = (e: MouseEvent) => {
@@ -3263,6 +3446,9 @@ export function KanbanPage() {
       if (splitWrapRef.current && !splitWrapRef.current.contains(target)) {
         setSplitMenuOpen(false);
       }
+      if (fieldsWrapRef.current && !fieldsWrapRef.current.contains(target)) {
+        setFieldsMenuOpen(false);
+      }
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
@@ -3270,7 +3456,7 @@ export function KanbanPage() {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [addViewMenuOpen, viewMenuOpen, splitMenuOpen]);
+  }, [addViewMenuOpen, viewMenuOpen, splitMenuOpen, fieldsMenuOpen]);
 
   /* "/" focuses the ribbon search, the way the console reads */
   useEffect(() => {
@@ -3294,6 +3480,189 @@ export function KanbanPage() {
     if (cfg && typeof cfg === "object") return cfg;
     return {};
   }, [activeView]);
+
+  /* ---------- stage 30b: the active view's table, derived. Every column's
+     identity, floor and approved share lives in TABLE_COLS; this view only
+     decides which are visible and whether the owner has taken over widths. */
+
+  const hiddenCols = useMemo(() => new Set(viewConfig.tableHidden ?? []), [viewConfig]);
+  const visibleTableCols = useMemo(
+    () => TABLE_COLS.filter((c) => !hiddenCols.has(c.code)),
+    [hiddenCols]
+  );
+  /** renormalised default shares over the visible set (sum to 1) */
+  const effectiveShares = useMemo(() => {
+    const shareSum = visibleTableCols.reduce((s, c) => s + c.share, 0) || 1;
+    return new Map(visibleTableCols.map((c) => [c.code, c.share / shareSum]));
+  }, [visibleTableCols]);
+  /** default-share px widths at the intrinsic floor width (T0) */
+  const defaultWidths = useMemo(() => {
+    const t0 = tableDefaultWidth(visibleTableCols);
+    const out: Record<string, number> = {};
+    for (const c of visibleTableCols) {
+      out[c.code] = Math.max(c.floor, Math.round((effectiveShares.get(c.code) ?? 0) * t0));
+    }
+    return out;
+  }, [visibleTableCols, effectiveShares]);
+  /** what actually renders: the owner's committed widths (falling back to
+      defaults for codes they never touched), or live widths mid-drag */
+  const renderWidths = useMemo(() => {
+    const stored = viewConfig.tableWidths;
+    if (!stored || Object.keys(stored).length === 0) {
+      return liveWidths ?? defaultWidths;
+    }
+    const out: Record<string, number> = {};
+    for (const c of visibleTableCols) {
+      const w = liveWidths?.[c.code] ?? stored[c.code] ?? defaultWidths[c.code];
+      out[c.code] = Math.max(c.floor, w);
+    }
+    return out;
+  }, [viewConfig.tableWidths, liveWidths, visibleTableCols, defaultWidths]);
+  const tableTotal = visibleTableCols.reduce((s, c) => s + (renderWidths[c.code] ?? 0), 0);
+  /** true once the owner has any custom width for this view */
+  const hasCustomWidths =
+    !!viewConfig.tableWidths && Object.keys(viewConfig.tableWidths).length > 0;
+
+  /** Commit a width map (all visible codes) to THIS view's config. */
+  function commitWidths(widths: Record<string, number>) {
+    void saveConfig({ tableWidths: widths });
+  }
+
+  /** Trailing-debounced commit for keyboard bursts. */
+  function scheduleWidthSave(widths: Record<string, number>) {
+    if (widthSaveTimer.current !== null) window.clearTimeout(widthSaveTimer.current);
+    widthSaveTimer.current = window.setTimeout(() => {
+      widthSaveTimer.current = null;
+      commitWidths(widths);
+    }, 500);
+  }
+
+  /** nudge the column at `index` by dx, moving its right neighbour the other
+      way so the row total never jumps; both clamp at their floors (drag past
+      a floor and the remainder is dropped). */
+  function nudgeWidths(
+    start: Record<string, number>,
+    index: number,
+    dx: number
+  ): Record<string, number> {
+    const cols = visibleTableCols;
+    const next: Record<string, number> = { ...start };
+    const col = cols[index];
+    if (!col) return next;
+    const neighbour = cols[index + 1];
+    if (!neighbour) {
+      next[col.code] = Math.max(col.floor, Math.round((start[col.code] ?? 0) + dx));
+      return next;
+    }
+    const maxDelta = (start[neighbour.code] ?? 0) - neighbour.floor;
+    const minDelta = col.floor - (start[col.code] ?? 0);
+    const d = Math.min(Math.max(dx, minDelta), maxDelta);
+    next[col.code] = Math.round((start[col.code] ?? 0) + d);
+    next[neighbour.code] = Math.round((start[neighbour.code] ?? 0) - d);
+    return next;
+  }
+
+  /** pointerdown on a resize handle: snapshot the current rendered widths
+      (they are already px — share mode reads the same numbers), capture. */
+  function startResize(e: React.PointerEvent<HTMLDivElement>, code: string) {
+    e.preventDefault();
+    dragRef.current = { code, startX: e.clientX, start: { ...renderWidths } };
+    setDraggingCode(code);
+    setLiveWidths({ ...renderWidths });
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+
+  function moveResize(e: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const index = visibleTableCols.findIndex((c) => c.code === drag.code);
+    if (index < 0) return;
+    setLiveWidths(nudgeWidths(drag.start, index, e.clientX - drag.startX));
+  }
+
+  function endResize(e: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag) return;
+    dragRef.current = null;
+    setDraggingCode(null);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setLiveWidths((final) => {
+      if (final) commitWidths(final);
+      return null;
+    });
+  }
+
+  /** double-click a handle → that column returns to its approved share of the
+      current total; the right neighbour absorbs the delta (left, if last). */
+  function resetColumn(code: string) {
+    if (!hasCustomWidths) return;
+    const cols = visibleTableCols;
+    const index = cols.findIndex((c) => c.code === code);
+    if (index < 0) return;
+    const start = { ...renderWidths };
+    const col = cols[index];
+    const target = Math.max(
+      col.floor,
+      Math.round((effectiveShares.get(code) ?? 0) * tableTotal)
+    );
+    const delta = target - (start[code] ?? 0);
+    if (delta === 0) return;
+    const neighbour = cols[index + 1] ?? cols[index - 1];
+    if (neighbour) {
+      start[neighbour.code] = Math.max(
+        neighbour.floor,
+        (start[neighbour.code] ?? 0) - delta
+      );
+    }
+    start[code] = target;
+    commitWidths(start);
+  }
+
+  /** keyboard resize on a focused handle: 16px steps, 1px with Shift. */
+  function resizeByKey(e: React.KeyboardEvent<HTMLDivElement>, code: string) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 1 : 16) * (e.key === "ArrowRight" ? 1 : -1);
+    const index = visibleTableCols.findIndex((c) => c.code === code);
+    if (index < 0) return;
+    const next = nudgeWidths(renderWidths, index, step);
+    setLiveWidths(next);
+    scheduleWidthSave(next);
+  }
+
+  /** The Fields picker: toggle one field's visibility for THIS view, keeping
+      the row filling the same total width (hidden column's share is
+      redistributed; un-hidden takes its share back). */
+  function toggleField(code: string) {
+    const nextHidden = new Set(hiddenCols);
+    if (nextHidden.has(code)) nextHidden.delete(code);
+    else nextHidden.add(code);
+    const nextCols = TABLE_COLS.filter((c) => !nextHidden.has(c.code));
+    const shareSum = nextCols.reduce((s, c) => s + c.share, 0) || 1;
+    const shares = new Map(nextCols.map((c) => [c.code, c.share / shareSum]));
+    /* keep the current total so hiding a column widens the rest instead of
+       leaving a slot empty, and showing one squeezes them proportionally */
+    const desired: Record<string, number> = {};
+    for (const c of nextCols) {
+      desired[c.code] = Math.max(
+        c.floor,
+        Math.round((shares.get(c.code) ?? 0) * Math.max(tableTotal, tableDefaultWidth(nextCols)))
+      );
+    }
+    const widths = scaleWidths(nextCols, desired, Math.max(tableTotal, tableDefaultWidth(nextCols)));
+    void saveConfig({
+      tableHidden: Array.from(nextHidden),
+      tableWidths: widths,
+    });
+  }
+
+  /** Reset columns: back to approved shares, at the intrinsic floor width.
+      Hidden fields are NOT reset — that is a separate decision. */
+  function resetAllColumns() {
+    void saveConfig({ tableWidths: {} });
+  }
 
   /** The active board's lanes, in order. Empty until the board has loaded. */
   const statuses = useMemo<BoardStatus[]>(
@@ -3661,6 +4030,10 @@ export function KanbanPage() {
     sorts?: ViewSort[];
     filterLogic?: ViewFilterLogic;
     clearFilters?: boolean;
+    /** stage 30b: per-view table column widths (px by code); `{}` clears */
+    tableWidths?: Record<string, number>;
+    /** stage 30b: column codes this view hides (the Fields picker) */
+    tableHidden?: string[];
   }) {
     if (!boardId || !activeView) return;
     const merged = {
@@ -3673,6 +4046,11 @@ export function KanbanPage() {
       filterLogic: next.clearFilters
         ? "and"
         : next.filterLogic ?? viewConfig.filterLogic ?? "and",
+      /* carry the table presentation forward unless the caller replaces it;
+         `{}` is a deliberate clear (back to approved shares) so only
+         `undefined` falls back to what the view already has */
+      tableWidths: next.tableWidths !== undefined ? next.tableWidths : viewConfig.tableWidths,
+      tableHidden: next.tableHidden !== undefined ? next.tableHidden : viewConfig.tableHidden,
     };
     try {
       const res = await api<{ view: { id: string; config: Record<string, unknown> } }>(
@@ -4540,6 +4918,12 @@ export function KanbanPage() {
                     <div className="kb-menu" role="menu" aria-label="View actions">
                       <span className="kb-menu-note">
                         {view.name} · {kind} view
+                        {(() => {
+                          const hidden =
+                            ((view.config as ViewConfigBag | undefined)?.tableHidden ?? [])
+                              .length;
+                          return hidden > 0 ? ` · ${hidden} field${hidden === 1 ? "" : "s"} hidden` : "";
+                        })()}
                       </span>
                       <button
                         type="button"
@@ -5414,11 +5798,16 @@ export function KanbanPage() {
                               BLOCKED
                             </span>
                           )}
-                          {(() => {
-                            const level = priorityLevelAt(priorityLevels, card.priority);
-                            return level ? <PriorityChip level={level} /> : null;
-                          })()}
-                          {card.dueDate && (
+                          {/* The card face follows the field set of the view
+                              currently on screen (stage 30b): a view that
+                              hides Priority in its table hides the chip here
+                              too — one decision, one consequence. */}
+                          {!hiddenCols.has("priority") &&
+                            (() => {
+                              const level = priorityLevelAt(priorityLevels, card.priority);
+                              return level ? <PriorityChip level={level} /> : null;
+                            })()}
+                          {!hiddenCols.has("due") && card.dueDate && (
                             <span
                               className={`kb-chip kb-chip--due${
                                 isDueSoon(card) ? " is-soon" : ""
@@ -5427,7 +5816,7 @@ export function KanbanPage() {
                               {formatDue(card.dueDate)}
                             </span>
                           )}
-                          {card.remindAt && (
+                          {!hiddenCols.has("remind") && card.remindAt && (
                             <span
                               className="kb-chip kb-chip--remind"
                               title={`Remind at ${timeFor(card.remindAt)}`}
@@ -5435,18 +5824,22 @@ export function KanbanPage() {
                               REMIND {formatDue(card.remindAt)}
                             </span>
                           )}
-                          <span className="kb-id-tag" title={`Card ${cardTag(card.id)}`}>
-                            {cardTag(card.id)}
-                          </span>
+                          {!hiddenCols.has("id") && (
+                            <span className="kb-id-tag" title={`Card ${cardTag(card.id)}`}>
+                              {cardTag(card.id)}
+                            </span>
+                          )}
                         </div>
 
                         <h3 className="kb-card-title">{card.title}</h3>
 
-                        {card.description && (
+                        {!hiddenCols.has("description") && card.description && (
                           <p className="kb-card-desc">{card.description}</p>
                         )}
 
                         <div className="kb-card-meta">
+                          {!hiddenCols.has("assigned") && (
+                            <>
                           {assigneesOf(card)
                             .slice(0, 3)
                             .map((who) => (
@@ -5468,6 +5861,8 @@ export function KanbanPage() {
                             >
                               +{assigneesOf(card).length - 3}
                             </span>
+                          )}
+                            </>
                           )}
                           {(card.tags ?? []).slice(0, 3).map((tag) => (
                             <span
@@ -5606,9 +6001,84 @@ export function KanbanPage() {
             <section className="kb-sheet">
               <div className="kb-sheet-hd">
                 <h3>{activeView?.name ?? "All tasks"}</h3>
-                <span className="kb-hint">
-                  {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} ·{" "}
-                  {mobileTable ? "tap a row to open" : "cell editing on blur"}
+                <span className="kb-sheet-tools">
+                  <span className="kb-fields-wrap" ref={fieldsWrapRef}>
+                    <button
+                      type="button"
+                      ref={fieldsTriggerRef}
+                      className="kb-fields-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={fieldsMenuOpen}
+                      onClick={() => setFieldsMenuOpen((open) => !open)}
+                    >
+                      Fields
+                      {hiddenCols.size > 0 && (
+                        <span className="kb-fields-count" aria-hidden="true">
+                          · {hiddenCols.size}
+                        </span>
+                      )}
+                    </button>
+                    {fieldsMenuOpen && (
+                      <div
+                        className="kb-menu kb-fields-menu"
+                        role="menu"
+                        aria-label="Table fields"
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setFieldsMenuOpen(false);
+                            fieldsTriggerRef.current?.focus();
+                          }
+                        }}
+                      >
+                        <span className="kb-menu-note">
+                          {hiddenCols.size > 0
+                            ? `${hiddenCols.size} field${hiddenCols.size === 1 ? "" : "s"} hidden`
+                            : "All fields shown"}
+                        </span>
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked="true"
+                          aria-disabled="true"
+                          className="kb-fields-row is-locked"
+                          tabIndex={-1}
+                        >
+                          Task
+                          <span className="kb-fields-lock">always on</span>
+                        </button>
+                        {TABLE_COLS.filter((c) => TABLE_HIDEABLE.has(c.code)).map((c) => (
+                          <button
+                            key={c.code}
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={!hiddenCols.has(c.code)}
+                            className="kb-fields-row"
+                            onClick={() => toggleField(c.code)}
+                          >
+                            {c.label}
+                          </button>
+                        ))}
+                        <span className="kb-menu-divider" aria-hidden="true" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="kb-fields-row"
+                          onClick={() => {
+                            resetAllColumns();
+                            setFieldsMenuOpen(false);
+                            fieldsTriggerRef.current?.focus();
+                          }}
+                        >
+                          Reset columns
+                        </button>
+                      </div>
+                    )}
+                  </span>
+                  <span className="kb-hint">
+                    {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} ·{" "}
+                    {mobileTable ? "tap a row to open" : "drag a header edge to resize"}
+                  </span>
                 </span>
               </div>
               <div className="kb-sheet-scroll">
@@ -5635,16 +6105,19 @@ export function KanbanPage() {
                         <span className="kb-mlist-title">{card.title}</span>
                       </span>
                       <span className="kb-mlist-chips">
-                        <span className="kb-chip kb-mlist-chip">
-                          {laneOf(card.column)?.label ?? card.column}
-                        </span>
-                        {(() => {
-                          const level = priorityLevelAt(priorityLevels, card.priority);
-                          return level ? (
-                            <PriorityChip level={level} className="kb-mlist-chip" />
-                          ) : null;
-                        })()}
-                        {card.dueDate && (
+                        {!hiddenCols.has("status") && (
+                          <span className="kb-chip kb-mlist-chip">
+                            {laneOf(card.column)?.label ?? card.column}
+                          </span>
+                        )}
+                        {!hiddenCols.has("priority") &&
+                          (() => {
+                            const level = priorityLevelAt(priorityLevels, card.priority);
+                            return level ? (
+                              <PriorityChip level={level} className="kb-mlist-chip" />
+                            ) : null;
+                          })()}
+                        {!hiddenCols.has("due") && card.dueDate && (
                           <span
                             className={`kb-chip kb-chip--due kb-mlist-chip${
                               isDueSoon(card) ? " is-soon" : ""
@@ -5654,7 +6127,7 @@ export function KanbanPage() {
                           </span>
                         )}
                       </span>
-                      {card.description && (
+                      {!hiddenCols.has("description") && card.description && (
                         <span className="kb-mlist-desc">{card.description}</span>
                       )}
                     </button>
@@ -5664,32 +6137,42 @@ export function KanbanPage() {
             ) : (
               <>
             <table className="kb-table">
-              {/* Approved shares: Task takes 40% (it was the narrowest real
-                  column at 8%), Assigned drops 24% -> 14%, and the rest keep
-                  their proportion. Actions stays auto so its buttons never
-                  squash. */}
+              {/* Widths come from the view: approved shares (renormalised
+                  over the visible fields) unless the owner has dragged some —
+                  then explicit px per code. The table keeps every column at
+                  or above its intrinsic minimum, so it may be wider than the
+                  sheet and scrolls in its own box. */}
               <colgroup>
-                <col style={{ width: "5%" }} />
-                <col style={{ width: "40%" }} />
-                <col style={{ width: "9%" }} />
-                <col style={{ width: "6.25%" }} />
-                <col style={{ width: "6.25%" }} />
-                <col style={{ width: "6.5%" }} />
-                <col style={{ width: "8.5%" }} />
-                <col style={{ width: "14%" }} />
-                <col style={{ width: "4.5%" }} />
+                {visibleTableCols.map((c) => (
+                  <col
+                    key={c.code}
+                    style={{ width: `${Math.round(renderWidths[c.code] ?? 0)}px` }}
+                  />
+                ))}
               </colgroup>
               <thead>
                 <tr>
-                  <th>ID<span className="kb-etch"> ·</span></th>
-                  <th>Task<span className="kb-etch"> ·</span></th>
-                  <th>Description<span className="kb-etch"> ·</span></th>
-                  <th>Status<span className="kb-etch"> ·</span></th>
-                  <th>Priority<span className="kb-etch"> ·</span></th>
-                  <th>Due<span className="kb-etch"> ·</span></th>
-                  <th>Remind<span className="kb-etch"> ·</span></th>
-                  <th>Assigned<span className="kb-etch"> ·</span></th>
-                  <th aria-label="Actions" />
+                  {visibleTableCols.map((c) => (
+                    <th key={c.code} className={c.code === "task" ? "kb-cell-task" : undefined}>
+                      {c.label && (
+                        <span className="kb-th-label">{c.label}</span>
+                      )}
+                      {c.label && <span className="kb-etch"> ·</span>}
+                      <div
+                        className={`kb-col-resize${draggingCode === c.code ? " is-resizing" : ""}`}
+                        role="separator"
+                        aria-orientation="vertical"
+                        tabIndex={0}
+                        aria-label={`Resize ${c.label || "actions"} column`}
+                        onPointerDown={(e) => startResize(e, c.code)}
+                        onPointerMove={moveResize}
+                        onPointerUp={endResize}
+                        onPointerCancel={endResize}
+                        onDoubleClick={() => resetColumn(c.code)}
+                        onKeyDown={(e) => resizeByKey(e, c.code)}
+                      />
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -5703,6 +6186,7 @@ export function KanbanPage() {
                     td.description !== (card.description ?? "");
                   return (
                     <tr key={card.id} data-card-id={card.id} className={card.blocked ? "kb-row--blocked" : undefined}>
+                      {!hiddenCols.has("id") && (
                       <td className="kb-rowid" title={`Card ${cardTag(card.id)}`}>
                         {cardTag(card.id)}
                         {card.blocked && (
@@ -5718,6 +6202,8 @@ export function KanbanPage() {
                           </span>
                         )}
                       </td>
+                      )}
+                      {!hiddenCols.has("task") && (
                       <td className="kb-cell-task">
                         <input
                           className="cell-input cell-title"
@@ -5739,6 +6225,8 @@ export function KanbanPage() {
                           }}
                         />
                       </td>
+                      )}
+                      {!hiddenCols.has("description") && (
                       <td>
                         <input
                           className="cell-input"
@@ -5762,6 +6250,8 @@ export function KanbanPage() {
                           }}
                         />
                       </td>
+                      )}
+                      {!hiddenCols.has("status") && (
                       <td>
                         <SelectSheet
                           mode="single"
@@ -5779,6 +6269,8 @@ export function KanbanPage() {
                           }}
                         />
                       </td>
+                      )}
+                      {!hiddenCols.has("priority") && (
                       <td>
                         <SelectSheet
                           mode="single"
@@ -5798,6 +6290,8 @@ export function KanbanPage() {
                           }}
                         />
                       </td>
+                      )}
+                      {!hiddenCols.has("due") && (
                       <td>
                         <DatePicker
                           mode="date"
@@ -5813,6 +6307,8 @@ export function KanbanPage() {
                           }
                         />
                       </td>
+                      )}
+                      {!hiddenCols.has("remind") && (
                       <td>
                         <DatePicker
                           mode="datetime"
@@ -5822,6 +6318,8 @@ export function KanbanPage() {
                           onChange={(next) => void patchCard(card, { remindAt: next })}
                         />
                       </td>
+                      )}
+                      {!hiddenCols.has("assigned") && (
                       <td>
                         <SelectSheet
                           mode="multi"
@@ -5855,6 +6353,7 @@ export function KanbanPage() {
                           }}
                         />
                       </td>
+                      )}
                       <td>
                         {dirty && <span className="muted"> •</span>}
                         <button

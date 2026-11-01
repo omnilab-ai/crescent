@@ -235,6 +235,14 @@ const viewConfigSchema = z
     filterLogic: z.enum(["and", "or"]).optional(),
     /** the root group's sub-groups; absent on every pre-groups config */
     filterGroups: z.array(viewFilterGroupSchema).optional(),
+    /** explicit px width per table column code (stage 30b); `{}` or absent
+        means the approved share defaults. Unknown keys are stripped, so it
+        must be declared here or per-view widths die silently. */
+    tableWidths: z
+      .record(z.string().max(24), z.number().min(40).max(4000))
+      .optional(),
+    /** column codes this view hides (stage 30b Fields picker) */
+    tableHidden: z.array(z.string().max(24)).max(20).optional(),
   })
   .optional();
 
