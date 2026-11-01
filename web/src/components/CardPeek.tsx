@@ -662,7 +662,8 @@ export const PEEK_CSS = `
   display: grid;
   grid-template-columns: minmax(0, 1fr) 248px;
   flex: 1 1 auto;
-  min-height: 0;
+  /* the dock and description need this much before the comments get any */
+  min-height: 300px;
   overflow: hidden;
 }
 .pk-brief { overflow-y: auto; padding: 16px 26px 20px; min-width: 0; overscroll-behavior: contain; }
@@ -1257,11 +1258,15 @@ export const PEEK_CSS = `
 .pk-save .led { width: 6px; height: 6px; border-radius: 50%; background: var(--pk-ice-bright); box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.18); flex: none; }
 
 /* ---------------- comments compartment ---------------- */
+/* The thread used to be capped at 288px (a 173px reading window) while the
+   card detail above it scrolled on its own. The cap is gone: the compartment
+   takes a little over half the pane and the detail column keeps the rest. */
 .pk-compart {
-  flex: none;
+  flex: 1 1 42%;
+  min-height: 200px;
+  max-height: 46%;
   display: flex;
   flex-direction: column;
-  max-height: 288px;
   border-top: 1px solid var(--pk-hair);
   background: rgba(247, 250, 253, 0.6);
 }
@@ -1269,8 +1274,9 @@ export const PEEK_CSS = `
 .pk-comp-head .t { font-family: var(--pk-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.26em; text-transform: uppercase; color: var(--pk-ink-2); }
 .pk-comp-head .n { font-family: var(--pk-mono); font-size: 9px; font-weight: 600; color: var(--pk-ice-deep); background: #e6f7ff; border: 1px solid #bae6fd; border-radius: 99px; padding: 0 7px; }
 .pk-comp-head .quiet { margin-left: auto; font-family: var(--pk-mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pk-ink-4); }
-.pk-comp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.pk-thread { border-bottom: 1px solid var(--pk-hair-2); }
+.pk-comp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  scroll-snap-type: y proximity; scroll-padding-top: 8px; }
+.pk-thread { border-bottom: 1px solid var(--pk-hair-2); scroll-snap-align: start; scroll-margin-top: 8px; }
 .pk-thread:last-child { border-bottom: none; }
 .pk-comment { display: flex; gap: 11px; padding: 11px 26px; min-width: 0; }
 .pk-cavatar {
@@ -1986,6 +1992,8 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const [descOverflow, setDescOverflow] = useState(false);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  /* the thread opens at its newest message; history is read by scrolling up */
+  const compScrollRef = useRef<HTMLDivElement | null>(null);
   const descRef = useRef<HTMLTextAreaElement | null>(null);
   /* Android/iOS back closes the sheet instead of leaving the board: while it
      is mounted the sheet owns exactly one history entry. */
@@ -2927,6 +2935,14 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     );
   }, [comments]);
 
+  /* Open on the newest message, and stay pinned when one is posted: reading a
+     thread should not start at the oldest comment in a 50-message card. */
+  useEffect(() => {
+    const el = compScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [card?.id, threads.length]);
+
+
   const repliesFor = (id: string) =>
     comments
       .filter((cm) => cm.parentId === id)
@@ -3741,7 +3757,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                 <span className="n">{comments.length}</span>
                 <span className="quiet">threaded</span>
               </div>
-              <div className="pk-comp-scroll">
+              <div className="pk-comp-scroll" ref={compScrollRef}>
                 {threads.length === 0 && <p className="pk-empty">Be the first to comment.</p>}
                 {threads.map((cm) => (
                   <div key={cm.id} className="pk-thread">
@@ -3814,7 +3830,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                     }}
                   />
                   <button type="submit" className="pk-dispatch" disabled={!commentText.trim()}>
-                    Dispatch
+                    Post
                   </button>
                 </form>
                 <div className="pk-footnote">Enter adds a line · Ctrl/Cmd+Enter sends · Esc closes the brief</div>
