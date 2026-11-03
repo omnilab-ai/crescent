@@ -543,7 +543,7 @@ export const PEEK_CSS = `
   display: flex;
   align-items: flex-start;
   gap: 16px;
-  padding: 18px 24px 14px;
+  padding: 13px 24px 11px;
   border-bottom: 1px solid var(--pk-hair);
 }
 .pk-headmain { min-width: 0; flex: 1 1 auto; }
@@ -557,7 +557,7 @@ export const PEEK_CSS = `
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 7px;
+  margin-bottom: 5px;
 }
 .pk-eb::before { content: ""; width: 22px; height: 1px; background: var(--pk-ice); flex: none; }
 .pk-eb .ref { color: var(--pk-ink-4); letter-spacing: 0.14em; }
@@ -1357,7 +1357,7 @@ export const PEEK_CSS = `
   border-left: 1px solid var(--pk-hair);
   background: rgba(247, 250, 253, 0.6);
 }
-.pk-comp-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 26px; border-bottom: 1px solid var(--pk-hair-2); }
+.pk-comp-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 26px; border-bottom: 1px solid var(--pk-hair-2); }
 .pk-comp-head .t { font-family: var(--pk-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.26em; text-transform: uppercase; color: var(--pk-ink-2); }
 .pk-comp-head .n { font-family: var(--pk-mono); font-size: 9px; font-weight: 600; color: var(--pk-ice-deep); background: #e6f7ff; border: 1px solid #bae6fd; border-radius: 99px; padding: 0 7px; }
 .pk-comp-head .quiet { margin-left: auto; font-family: var(--pk-mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pk-ink-4); }
@@ -1432,13 +1432,13 @@ export const PEEK_CSS = `
 .pk-replyhint button { appearance: none; border: none; background: none; color: var(--pk-ink-4); cursor: pointer; padding: 0 3px; }
 .pk-replyhint button:hover { color: var(--pk-rose); }
 .pk-replyhint button svg { width: 10px; height: 10px; display: block; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
-.pk-composer { display: flex; align-items: flex-end; gap: 10px; padding: 9px 26px 11px; }
+.pk-composer { display: flex; align-items: flex-end; gap: 10px; padding: 7px 26px 9px; }
 .pk-composer .pk-cavatar { width: 22px; height: 22px; font-size: 8.5px; }
 .pk-comp-in {
   flex: 1 1 auto;
   min-width: 0;
   max-height: 84px;
-  padding: 6px 2px;
+  padding: 5px 2px;
   border: none;
   border-bottom: 1px solid var(--pk-hair);
   background: transparent;
@@ -1481,9 +1481,10 @@ export const PEEK_CSS = `
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 26px 9px;
+  padding: 4px 26px 6px;
   font-family: var(--pk-mono);
   font-size: 8px;
+  line-height: 1.4;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--pk-ink-4);
@@ -2441,7 +2442,31 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
      measured, not guessed — the fade only renders while it really overflows */
   useLayoutEffect(() => {
     const node = linkScrollRef.current;
-    setLinkScrollable(Boolean(node && node.scrollHeight > node.clientHeight + 1));
+    if (!node) {
+      setLinkScrollable(false);
+      return;
+    }
+    /* the dropdown hangs from the description header, so on a short peek it
+       can reach past the sheet's bottom edge (.pk-pane clips with
+       overflow:hidden — the foot button and rows simply vanish). Clamp the
+       scroll area to the room actually left between the chip and the pane's
+       bottom edge; the CSS min(292px, 42vh) stays as the generous default. */
+    const chip = linkChipRef.current;
+    const pane = paneRef.current;
+    if (linksOpen && chip && pane) {
+      const panel = node.closest(".pk-linkspanel");
+      if (panel) {
+        const chipBottom = chip.getBoundingClientRect().bottom;
+        const paneBottom = pane.getBoundingClientRect().bottom;
+        /* panel parts other than the scroll list: paddings, gap, foot, borders */
+        const fixed = (panel as HTMLElement).offsetHeight - node.offsetHeight;
+        const avail = paneBottom - 8 /* breathing inset */ -
+          chipBottom /* the anchor adds 6px under the chip */ - 6 - fixed;
+        const cap = parseFloat(getComputedStyle(node).maxHeight) || 292;
+        node.style.maxHeight = `${Math.round(Math.max(96, Math.min(cap, avail)))}px`;
+      }
+    }
+    setLinkScrollable(Boolean(node.scrollHeight > node.clientHeight + 1));
   }, [linksOpen, linkFormOpen, links.length, relations.length]);
 
   /* "Removed … from N cards" (or an endpoint error) fades on its own */
