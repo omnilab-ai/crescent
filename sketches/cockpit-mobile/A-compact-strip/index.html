@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390, initial-scale=1, viewport-fit=cover">
+<title>Crescent · Cockpit mobile · A Compact Strip</title>
+<style>
+  :root{
+    --frost-ink:#0f172a;
+    --frost-ink-2:rgba(15,23,42,.62);
+    --frost-ink-3:rgba(15,23,42,.45);
+    --frost-hair:rgba(15,23,42,.10);
+    --frost-teal:#14b8a6;
+    --frost-teal-wash:rgba(20,184,166,.10);
+    --frost-ice:#0ea5e9;
+    --frost-ice-wash:rgba(14,165,233,.08);
+    --frost-rose:#ef4444;
+    --frost-amber:#f59e0b;
+    --frost-canvas:#fbfbfa;
+    --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+    --sans:-apple-system,'Segoe UI',Inter,sans-serif;
+    --panel-shadow:rgba(15,23,42,.10) 0 10px 30px -18px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;background:#e9e9e6}
+  body{
+    font-family:var(--sans);
+    display:flex;align-items:center;justify-content:center;
+    min-height:100vh;
+    color:var(--frost-ink);
+  }
+  .mono{font-family:var(--mono)}
+
+  /* ---------- device frame: exactly 390 x 844 ---------- */
+  .device{
+    position:relative;
+    width:390px;height:844px;
+    background:var(--frost-canvas);
+    overflow:hidden;
+    box-shadow:0 40px 90px -40px rgba(15,23,42,.45);
+  }
+  .screen{
+    position:absolute;inset:0;
+    overflow-y:auto;overflow-x:hidden;
+    -webkit-overflow-scrolling:touch;
+    scrollbar-width:none;
+    padding:0 16px 74px;
+  }
+  .screen::-webkit-scrollbar{display:none;width:0;height:0}
+
+  /* ---------- top bar ---------- */
+  .topbar{
+    display:flex;align-items:baseline;justify-content:space-between;
+    padding:18px 0 14px;
+  }
+  .brand{display:flex;align-items:baseline;gap:7px;min-width:0}
+  .brand h1{
+    margin:0;font-size:17px;line-height:1;font-weight:600;
+    letter-spacing:-.01em;color:var(--frost-ink);
+  }
+  .brand .route{
+    font-family:var(--mono);font-size:9px;letter-spacing:.06em;
+    color:var(--frost-ink-3);
+  }
+  .live{
+    display:flex;align-items:center;gap:6px;
+    font-family:var(--mono);font-size:9px;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--frost-ink-2);
+  }
+  .live i{
+    width:5px;height:5px;border-radius:50%;background:var(--frost-teal);
+    box-shadow:0 0 0 3px var(--frost-teal-wash);
+  }
+
+  /* ---------- A: the 104px compact strip ---------- */
+  .strip{
+    position:relative;
+    height:104px;
+    border-radius:12px;
+    padding:0 14px 0 13px;   /* left inset tuned so the moon aligns with panel body text */
+    display:flex;align-items:center;justify-content:space-between;
+    background:
+      radial-gradient(120% 150% at 6% 0%, rgba(56,189,248,.10) 0%, rgba(56,189,248,0) 58%),
+      linear-gradient(112deg,#0b1a2b 0%,#0d2338 48%,#123049 100%);
+    border:1px solid rgba(255,255,255,.10);
+    box-shadow:var(--panel-shadow), inset 0 1px 0 rgba(255,255,255,.06);
+    overflow:hidden;
+    isolation:isolate;
+  }
+  .strip .star{
+    position:absolute;border-radius:50%;background:#fff;z-index:0;
+    pointer-events:none;
+  }
+  .s1{width:1.6px;height:1.6px;top:19px;left:158px;opacity:.55}
+  .s2{width:1.2px;height:1.2px;top:34px;left:186px;opacity:.35}
+  .s3{width:2px;height:2px;top:70px;left:132px;opacity:.28}
+  .s4{width:1.2px;height:1.2px;top:14px;left:96px;opacity:.22}
+
+  .moon{position:relative;z-index:1;flex:0 0 auto;margin-right:12px}
+  .timeblock{position:relative;z-index:1;flex:1 1 auto;min-width:0}
+  .clock{
+    font-family:var(--mono);
+    font-size:26px;line-height:1;font-weight:500;
+    letter-spacing:.01em;color:#f4f8fb;
+    font-variant-numeric:tabular-nums;
+    text-shadow:0 1px 14px rgba(186,230,253,.18);
+  }
+  .subline{
+    margin-top:7px;
+    font-size:9.5px;line-height:1.2;letter-spacing:.01em;
+    color:rgba(226,240,250,.66);white-space:nowrap;
+  }
+  .tzline{
+    margin-top:4px;
+    font-family:var(--mono);font-size:9px;line-height:1;
+    letter-spacing:.08em;
+    color:rgba(186,214,236,.46);
+  }
+
+  .microstats{
+    position:relative;z-index:1;
+    display:flex;flex-direction:column;align-items:flex-end;gap:9px;
+    padding-left:10px;flex:0 0 auto;
+  }
+  .ms{
+    display:flex;align-items:center;gap:5px;
+    font-family:var(--mono);font-size:9.5px;line-height:1;
+    letter-spacing:.02em;color:rgba(226,240,250,.72);
+    white-space:nowrap;
+  }
+  .ms i{width:4px;height:4px;border-radius:50%;background:var(--frost-teal);
+        box-shadow:0 0 6px rgba(20,184,166,.8)}
+  .ms b{font-weight:500;color:#eaf4fb}
+  .ms.muted{color:rgba(226,240,250,.58)}
+
+  /* ---------- panels ---------- */
+  .panel{
+    margin-top:12px;
+    background:#fff;
+    border:1px solid var(--frost-hair);
+    border-radius:12px;
+    box-shadow:var(--panel-shadow);
+    overflow:hidden;
+  }
+  .phead{
+    display:flex;align-items:center;justify-content:space-between;
+    height:38px;padding:0 10px 0 12px;
+    border-bottom:1px solid rgba(15,23,42,.06);
+  }
+  .phead h2{
+    margin:0;font-family:var(--mono);font-size:9.5px;font-weight:500;
+    letter-spacing:.12em;color:var(--frost-ink-2);
+  }
+  .phead .meta{
+    font-family:var(--mono);font-size:9px;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--frost-ink-3);
+  }
+  .add{
+    width:22px;height:22px;
+    display:grid;place-items:center;
+    background:transparent;border:1px solid var(--frost-hair);border-radius:6px;
+    color:var(--frost-ink-2);cursor:pointer;
+    font-family:var(--mono);font-size:13px;line-height:1;padding:0 0 1px;
+    transition:background .12s ease,color .12s ease,border-color .12s ease;
+  }
+  .add:hover{background:var(--frost-teal-wash);border-color:rgba(20,184,166,.35);color:#0d9488}
+  .add:active{transform:translateY(.5px)}
+
+  /* memos */
+  .memos{list-style:none;margin:0;padding:0}
+  .memo{
+    display:flex;align-items:center;gap:10px;
+    min-height:41px;padding:8px 10px 8px 12px;
+    border-bottom:1px solid rgba(15,23,42,.06);
+    animation:rowin .16s ease-out both;
+  }
+  .memo:last-child{border-bottom:0}
+  @keyframes rowin{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
+  .memo .txt{
+    flex:1 1 auto;min-width:0;
+    font-size:12.5px;line-height:1.25;letter-spacing:-.005em;
+    color:var(--frost-ink);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .memo .del{
+    flex:0 0 auto;
+    width:14px;height:14px;padding:0;
+    margin-right:0;
+    display:grid;place-items:center;
+    background:transparent;border:0;cursor:pointer;
+    color:rgba(15,23,42,.34);
+    transition:color .12s ease;
+  }
+  .memo .del:hover{color:var(--frost-rose)}
+  .memo .del svg{display:block}
+  .memo.editing{background:rgba(20,184,166,.035)}
+  .memo input{
+    flex:1 1 auto;min-width:0;padding:0;border:0;background:transparent;
+    font-family:var(--sans);font-size:12.5px;line-height:1.25;
+    letter-spacing:-.005em;color:var(--frost-ink);outline:none;
+  }
+  .memo input::placeholder{color:rgba(15,23,42,.30)}
+  .memo.empty{
+    justify-content:center;min-height:52px;
+    font-family:var(--mono);font-size:9px;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--frost-ink-3);
+  }
+
+  /* mission cards */
+  .cards{list-style:none;margin:0;padding:0}
+  .card{
+    padding:11px 12px 12px;
+    border-bottom:1px solid rgba(15,23,42,.06);
+  }
+  .card:last-child{border-bottom:0}
+  .card .row1{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+  .card .title{
+    font-size:12.5px;line-height:1.25;font-weight:500;letter-spacing:-.005em;
+    color:var(--frost-ink);
+  }
+  .status{
+    flex:0 0 auto;
+    display:inline-flex;align-items:center;gap:4px;
+    height:17px;padding:0 6px;border-radius:5px;
+    font-family:var(--mono);font-size:9px;letter-spacing:.02em;
+    white-space:nowrap;
+  }
+  .status.prog{background:var(--frost-ice-wash);color:#0284c7;border:1px solid rgba(14,165,233,.20)}
+  .status.todo{background:rgba(15,23,42,.04);color:var(--frost-ink-2);border:1px solid rgba(15,23,42,.09)}
+  .status.block{background:rgba(239,68,68,.07);color:#dc2626;border:1px solid rgba(239,68,68,.18)}
+  .chips{display:flex;gap:5px;margin-top:8px}
+  .chip{
+    display:inline-flex;align-items:center;height:16px;padding:0 5px;
+    border:1px solid var(--frost-hair);border-radius:4px;
+    font-family:var(--mono);font-size:8.5px;letter-spacing:.08em;
+    color:var(--frost-ink-2);background:#fcfcfb;
+  }
+  .chip.cy{border-color:rgba(20,184,166,.28);color:#0f766e;background:rgba(20,184,166,.06)}
+
+  /* chronology */
+  .chron{list-style:none;margin:0;padding:0}
+  .ev{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    min-height:38px;padding:9px 12px;
+    border-bottom:1px solid rgba(15,23,42,.06);
+  }
+  .ev:last-child{border-bottom:0}
+  .ev .name{font-size:12.5px;line-height:1.2;color:var(--frost-ink);
+            overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ev .when{
+    flex:0 0 auto;font-family:var(--mono);font-size:9px;letter-spacing:.06em;
+    color:var(--frost-ink-3);white-space:nowrap;
+  }
+  .ev.pay .when{color:#b45309}
+  .ev.flight .when{color:#0284c7}
+
+  /* ---------- bottom nav ---------- */
+  .tabbar{
+    position:absolute;left:0;right:0;bottom:0;
+    height:57px;
+    display:grid;grid-template-columns:repeat(7,1fr);
+    align-items:center;
+    background:rgba(251,251,250,.94);
+    backdrop-filter:saturate(1.4) blur(12px);
+    border-top:1px solid var(--frost-hair);
+    box-shadow:0 -8px 24px -20px rgba(15,23,42,.5);
+    z-index:5;
+  }
+  .tab{
+    height:57px;border:0;background:transparent;cursor:pointer;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+    padding:0;color:var(--frost-ink-3);
+  }
+  .tab svg{display:block;stroke:currentColor;fill:none;stroke-width:1.4;
+           stroke-linecap:round;stroke-linejoin:round}
+  .tab span{
+    font-family:var(--mono);font-size:8.5px;line-height:1;letter-spacing:.03em;
+    text-transform:uppercase;
+  }
+  .tab.on{color:#0d9488}
+  .tab.on span{color:#0d9488}
+  .tab.on::before{
+    content:"";position:absolute;top:0;width:18px;height:1.5px;
+    background:var(--frost-teal);border-radius:0 0 2px 2px;
+  }
+  .tab{position:relative}
+
+  /* keyboard affordances */
+  .add:focus-visible,.del:focus-visible{
+    outline:2px solid rgba(20,184,166,.45);outline-offset:2px;border-radius:3px;
+  }
+  .tab:focus-visible{
+    outline:2px solid rgba(20,184,166,.45);outline-offset:-3px;border-radius:8px;
+  }
+</style>
+</head>
+<body>
+<div class="device" id="device">
+  <div class="screen" id="screen">
+
+    <div class="topbar">
+      <div class="brand">
+        <h1>Cockpit</h1>
+        <span class="route">/cockpit</span>
+      </div>
+      <div class="live"><i></i>2 AGENTS</div>
+    </div>
+
+    <!-- A · compact strip -->
+    <section class="strip" aria-label="Clock and status">
+      <span class="star s1"></span><span class="star s2"></span>
+      <span class="star s3"></span><span class="star s4"></span>
+
+      <div class="moon" aria-hidden="true">
+        <svg width="34" height="34" viewBox="0 0 34 34">
+          <defs>
+            <radialGradient id="moonFace" cx="38%" cy="32%" r="72%">
+              <stop offset="0%" stop-color="#fdfcf6"/>
+              <stop offset="62%" stop-color="#eef0ea"/>
+              <stop offset="100%" stop-color="#cfd6d4"/>
+            </radialGradient>
+            <radialGradient id="moonHalo" cx="50%" cy="50%" r="50%">
+              <stop offset="60%" stop-color="rgba(186,230,253,.20)"/>
+              <stop offset="100%" stop-color="rgba(186,230,253,0)"/>
+            </radialGradient>
+          </defs>
+          <circle cx="17" cy="17" r="17" fill="url(#moonHalo)"/>
+          <circle cx="17" cy="17" r="12.6" fill="url(#moonFace)"/>
+          <circle cx="12.6" cy="13.4" r="2.5" fill="#cfd6d2" opacity=".55"/>
+          <circle cx="20.4" cy="11.2" r="1.5" fill="#cfd6d2" opacity=".45"/>
+          <circle cx="21.6" cy="20.6" r="3.1" fill="#cfd6d2" opacity=".5"/>
+          <circle cx="13.4" cy="21.8" r="1.7" fill="#cfd6d2" opacity=".4"/>
+          <circle cx="17" cy="17" r="12.6" fill="none" stroke="rgba(255,255,255,.34)" stroke-width=".6"/>
+        </svg>
+      </div>
+
+      <div class="timeblock">
+        <div class="clock">16:03</div>
+        <div class="subline">Sun 25 Oct · Full moon · 100%</div>
+        <div class="tzline">Europe/Berlin</div>
+      </div>
+
+      <div class="microstats">
+        <div class="ms"><i></i>2 agents</div>
+        <div class="ms muted">0 comms</div>
+      </div>
+    </section>
+
+    <!-- memo board -->
+    <section class="panel" id="memoPanel">
+      <div class="phead">
+        <h2>Memo Board</h2>
+        <button class="add" id="addMemo" aria-label="Add memo" title="Add memo">+</button>
+      </div>
+      <ul class="memos" id="memoList">
+        <li class="memo"><span class="txt">Renew crescent domain before Nov 1</span><button class="del" aria-label="Delete memo"><svg width="9" height="9" viewBox="0 0 9 9"><path d="M1 1l7 7M8 1l-7 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button></li>
+        <li class="memo"><span class="txt">Ask Jason about Q4 payout split</span><button class="del" aria-label="Delete memo"><svg width="9" height="9" viewBox="0 0 9 9"><path d="M1 1l7 7M8 1l-7 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button></li>
+        <li class="memo"><span class="txt">Book dentist — Thursday</span><button class="del" aria-label="Delete memo"><svg width="9" height="9" viewBox="0 0 9 9"><path d="M1 1l7 7M8 1l-7 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button></li>
+      </ul>
+    </section>
+
+    <!-- mission board -->
+    <section class="panel" id="missionPanel">
+      <div class="phead">
+        <h2>Mission Board</h2>
+      </div>
+      <ul class="cards">
+        <li class="card" id="card1">
+          <div class="row1">
+            <span class="title">Ship name feature to prod</span>
+            <span class="status prog">In progress</span>
+          </div>
+          <div class="chips"><span class="chip cy">CY</span><span class="chip">HERMES</span></div>
+        </li>
+        <li class="card" id="card2">
+          <div class="row1">
+            <span class="title">Draft Q4 retainer</span>
+            <span class="status todo">Todo</span>
+          </div>
+        </li>
+        <li class="card" id="card3">
+          <div class="row1">
+            <span class="title">Audit vault access</span>
+            <span class="status block">Blocked</span>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <!-- chronology -->
+    <section class="panel" id="chronoPanel">
+      <div class="phead">
+        <h2>Chronology</h2>
+      </div>
+      <ul class="chron">
+        <li class="ev"><span class="name">Team sync</span><span class="when">Tue 10:00</span></li>
+        <li class="ev pay"><span class="name">Payout approval due</span><span class="when">Mon 3 Nov</span></li>
+        <li class="ev flight"><span class="name">Flight to HKG</span><span class="when">Fri 18:40</span></li>
+      </ul>
+    </section>
+
+  </div>
+
+  <nav class="tabbar" aria-label="Primary">
+    <button class="tab on" aria-current="page">
+      <svg width="17" height="17" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.2"/><path d="M10 5.6V10l3 1.9"/></svg>
+      <span>Cockpit</span>
+    </button>
+    <button class="tab">
+      <svg width="17" height="17" viewBox="0 0 20 20"><rect x="3" y="4" width="4" height="12" rx="1"/><rect x="8.2" y="4" width="4" height="8" rx="1"/><rect x="13.4" y="4" width="4" height="10" rx="1"/></svg>
+      <span>Board</span>
+    </button>
+    <button class="tab">
+      <svg width="17" height="17" viewBox="0 0 20 20"><rect x="3.2" y="4.6" width="13.6" height="12" rx="2"/><path d="M3.2 8.2h13.6M7 3v3M13 3v3"/></svg>
+      <span>Calendar</span>
+    </button>
+    <button class="tab">
+      <svg width="17" height="17" viewBox="0 0 20 20"><path d="M5.4 3.4h6.2l3.4 3.4v9.8H5.4z"/><path d="M11.4 3.4v3.6h3.6M7.8 11h4.8M7.8 13.6h3.4"/></svg>
+      <span>Docs</span>
+    </button>
+    <button class="tab">
+      <svg width="17" height="17" viewBox="0 0 20 20"><rect x="4.4" y="8.6" width="11.2" height="8" rx="1.8"/><path d="M7.2 8.6V6.8a2.8 2.8 0 015.6 0v1.8"/></svg>
+      <span>Vault</span>
+    </button>
+    <button class="tab">
+      <svg width="17" height="17" viewBox="0 0 20 20"><circle cx="7.4" cy="7.8" r="2.6"/><circle cx="13.6" cy="9.4" r="2.1"/><path d="M3.4 16.2c0-2.2 1.8-3.6 4-3.6s4 1.4 4 3.6M11.8 16.2c0-1.6.8-2.6 1.8-2.6 1.4 0 2.6 1 2.6 2.6"/></svg>
+      <span>Agents</span>
+    </button>
+    <button class="tab">
+      <svg width="17" height="17" viewBox="0 0 20 20"><path d="M4 6.6h12M4 13.4h12"/><circle cx="8" cy="6.6" r="1.9" fill="#fbfbfa"/><circle cx="13" cy="13.4" r="1.9" fill="#fbfbfa"/></svg>
+      <span>Setup</span>
+    </button>
+  </nav>
+</div>
+
+<script>
+(function(){
+  var list = document.getElementById('memoList');
+  var addBtn = document.getElementById('addMemo');
+
+  function delIcon(){
+    var s = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    s.setAttribute('width','9'); s.setAttribute('height','9'); s.setAttribute('viewBox','0 0 9 9');
+    var p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d','M1 1l7 7M8 1l-7 7');
+    p.setAttribute('stroke','currentColor');
+    p.setAttribute('stroke-width','1.2');
+    p.setAttribute('stroke-linecap','round');
+    s.appendChild(p);
+    return s;
+  }
+
+  function delButton(){
+    var b = document.createElement('button');
+    b.className = 'del';
+    b.setAttribute('aria-label','Delete memo');
+    b.appendChild(delIcon());
+    return b;
+  }
+
+  function syncEmpty(){
+    var rows = list.querySelectorAll('.memo:not(.empty)');
+    var empty = list.querySelector('.memo.empty');
+    if(rows.length === 0 && !empty){
+      var li = document.createElement('li');
+      li.className = 'memo empty';
+      li.textContent = 'No memos';
+      list.appendChild(li);
+    } else if(rows.length > 0 && empty){
+      empty.remove();
+    }
+  }
+
+  function plainRow(text){
+    var li = document.createElement('li');
+    li.className = 'memo';
+    var span = document.createElement('span');
+    span.className = 'txt';
+    span.textContent = text;
+    li.appendChild(span);
+    li.appendChild(delButton());
+    return li;
+  }
+
+  function commit(input){
+    var li = input.closest('.memo');
+    if(!li || !li.isConnected || !li.classList.contains('editing')) return;  // idempotent: blur + escape can both fire
+    var text = input.value.trim();
+    li.classList.remove('editing');           // drop the flag FIRST: detaching a focused input re-enters commit
+    if(!text){ if(li.isConnected) li.remove(); syncEmpty(); return; }
+    li.innerHTML = '';
+    var span = document.createElement('span');
+    span.className = 'txt';
+    span.textContent = text;
+    li.appendChild(span);
+    li.appendChild(delButton());
+  }
+
+  addBtn.addEventListener('click', function(){
+    if(list.querySelector('.memo.editing input')){
+      list.querySelector('.memo.editing input').focus();
+      return;
+    }
+    var empty = list.querySelector('.memo.empty');
+    if(empty) empty.remove();
+
+    var li = document.createElement('li');
+    li.className = 'memo editing';
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = 'Memo';
+    input.setAttribute('aria-label','New memo');
+    li.appendChild(input);
+    li.appendChild(delButton());
+    list.insertBefore(li, list.firstChild);
+    input.focus();
+
+    input.addEventListener('keydown', function(e){
+      if(e.key === 'Enter'){ e.preventDefault(); input.blur(); }
+      if(e.key === 'Escape'){ e.preventDefault(); input.value = ''; commit(input); }
+    });
+    input.addEventListener('blur', function(){ commit(input); });
+  });
+
+  // clicking anywhere outside an open editor commits it (blur alone misses non-focusable targets)
+  document.addEventListener('pointerdown', function(e){
+    var open = document.querySelector('.memo.editing input');
+    if(!open) return;
+    if(open.closest('.memo').contains(e.target)) return;
+    commit(open);
+  }, true);
+
+  // deleting a row that is still being typed into must win over the blur-commit
+  list.addEventListener('pointerdown', function(e){
+    var btn = e.target.closest('.del');
+    if(!btn) return;
+    var row = btn.closest('.memo');
+    if(row && row.classList.contains('editing')){
+      e.preventDefault();
+      row.classList.remove('editing');
+      row.remove();
+      syncEmpty();
+    }
+  });
+
+  list.addEventListener('click', function(e){
+    var btn = e.target.closest('.del');
+    if(!btn) return;
+    var row = btn.closest('.memo');
+    if(row) row.remove();
+    syncEmpty();
+  });
+})();
+</script>
+</body>
+</html>

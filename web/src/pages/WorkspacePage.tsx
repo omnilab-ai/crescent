@@ -7,20 +7,38 @@ import { useAuth } from "../hooks/useAuth";
 import { useI18n } from "../i18n";
 import { displayNameOf } from "../lib/user";
 import type { PageAttachment, PageBlock, PageNode } from "../types";
-import { BlockView, BLOCK_CSS, LooseFiles, isUuid, normalizeContent, pageIdOf } from "./workstation/blocks";
+import { BlockView, BLOCK_CSS, LooseFiles, isUuid, normalizeContent, pageIdOf, pillKind } from "./workstation/blocks";
 import { PageInfo, INFO_CSS } from "./workstation/info";
 import { BlockPalette, PALETTE_CSS } from "./workstation/palette";
-import { StudioTree as StudioTreePanel, TREE_CSS } from "./workstation/tree";
+import {
+  CommandBar,
+  DirectoryDrawer,
+  DirectoryRail,
+  DocGlyph,
+  Explorer,
+  FolderGlyph,
+  FolderIcon,
+  TREE_CSS,
+  buildRows,
+  folderIconId,
+  type CommandOption,
+  type ExplorerSelection,
+} from "./workstation/tree";
 import {
   addFolder,
   backfillPageFolders,
+  childFolders,
   dissolveFolder,
   emptyBlock,
   emptyTree,
   folderById,
+  folderChain,
+  folderCounts,
   folderOf,
   folderNameOf,
+  forgetTag,
   metaLine,
+  migrateDatasets,
   moveFolder,
   relativeDay,
   renameFolder,
@@ -30,6 +48,7 @@ import {
   setFolder,
   setParent,
   setTags,
+  tagCounts,
   togglePin,
   isPinned,
   uid,
@@ -41,16 +60,17 @@ import {
 /* ==========================================================================
    WORKSTATION — "Studio"
 
-   238px page tree | the editor | 272px page info, 13px gutters, white panels at
-   88% over the frost wash. The shell owns the frame (.fc-page / .fc-head); the
-   grid below is the module itself.
+   56px icon rail | tabbed centre (command bar + explorer / editor) | 272px page
+   info, 13px gutters, white panels at 88% over the frost wash. The shell owns
+   the frame (.fc-page / .fc-head); the grid below is the module itself.
 
    Data rules (unchanged from the previous module, on purpose):
      · flat page rows from /api/user/pages — nesting is view state, never a row
      · pin / collection / nest / tags live in user_prefs.prefs.wkStudio
+     · the workstation tag vocabulary is its own list in that same bag
      · blocks are the flat family in types.ts; unknown shapes are dropped
      · files join their block by block_id, and page-level files still render
-     · phone: tree and info rail are hidden, the add row sticks above the tabs
+     · phone: the rail folds into a drawer, the info rail is hidden
    ========================================================================== */
 
 const CSS = `
@@ -66,13 +86,25 @@ ${BLOCK_CSS}
 .wk-btn.primary:hover { filter: brightness(1.05); color: #fff; }
 .wk-btn:disabled { opacity: 0.5; cursor: default; }
 
-.wk-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 238px minmax(0, 1fr) 272px; grid-template-rows: minmax(0, 1fr); gap: 13px; }
+.wk-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 56px minmax(0, 1fr) 272px; grid-template-rows: minmax(0, 1fr); gap: 13px; }
 .wk-grid > * { min-width: 0; }
 .wk-panel { min-height: 0; display: flex; flex-direction: column; background: rgba(255, 255, 255, 0.88); border: 1px solid var(--frost-hair); border-radius: 14px; overflow: hidden; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03); }
+.wk-panel.wk-rail { overflow: visible; }
+.wk-panel-centre { position: relative; }
+.wk-page-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wk-centre-empty { flex: 1; display: grid; gap: 6px; place-items: center; padding: 60px 20px; text-align: center; color: var(--frost-ink-3); }
+.wk-centre-empty b { font-size: 13.4px; font-weight: 540; color: var(--frost-ink-2); }
+.wk-centre-empty span { font-size: 12px; }
+
+/* ---------- failed action ---------- */
+.wk-notice { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border: 1px solid var(--frost-rose); border-radius: 10px; background: var(--frost-rose-wash); }
+.wk-notice .msg { flex: 1; min-width: 0; font-size: 12.4px; line-height: 1.45; color: var(--frost-ink-2); overflow-wrap: anywhere; }
+.wk-notice button { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--frost-ink-3); font-size: 14px; line-height: 1; cursor: pointer; }
+.wk-notice button:hover { background: var(--frost-ice-wash); color: var(--frost-ink); }
 
 /* ---------- editor ---------- */
 .wk-ed-bar { position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--frost-hair-soft); min-height: 40px; }
-.wk-ed-saved { display: inline-flex; align-items: center; gap: 5px; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #0b6d60; }
+.wk-ed-saved { display: inline-flex; align-items: center; gap: 5px; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--frost-teal); }
 .wk-ed-saved.saving { color: var(--frost-ink-3); }
 .wk-ed-saved.error { color: #b91c1c; }
 .wk-ed-tools { margin-left: auto; display: flex; align-items: center; gap: 3px; }
@@ -94,8 +126,8 @@ ${BLOCK_CSS}
 .wk-sub { margin: 0 0 18px; font-family: var(--frost-mono); font-size: 8.5px; letter-spacing: 0.06em; color: var(--frost-ink-3); }
 .wk-blocks { position: relative; }
 .wk-brow { position: relative; }
-.wk-brow .wk-gutter { position: absolute; left: -28px; top: 4px; display: flex; align-items: center; gap: 1px; opacity: 0; transition: opacity 120ms ease; }
-.wk-brow:hover .wk-gutter, .wk-brow:focus-within .wk-gutter { opacity: 1; }
+.wk-brow .wk-gutter { position: absolute; left: -28px; top: 4px; display: flex; align-items: center; gap: 1px; opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+.wk-brow:hover .wk-gutter, .wk-brow:focus-within .wk-gutter { opacity: 1; pointer-events: auto; }
 .wk-gbtn { width: 15px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--frost-ink-3); font-size: 11px; line-height: 1; cursor: pointer; }
 .wk-gbtn:hover { background: rgba(15, 23, 42, 0.07); color: var(--frost-ink); }
 .wk-gbtn.handle { cursor: grab; letter-spacing: 0; }
@@ -119,6 +151,11 @@ ${BLOCK_CSS}
 .wk-pick-tab { height: 26px; padding: 0 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--frost-ink-3); cursor: pointer; }
 .wk-pick-tab.on { border-color: var(--frost-hair); background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
 .wk-pick-x { margin-left: auto; border: 0; background: transparent; color: var(--frost-ink-3); font-size: 15px; cursor: pointer; }
+.wk-pick-search { padding: 8px 10px; border-bottom: 1px solid var(--frost-hair-soft); }
+.wk-pick-search input { width: 100%; height: 30px; padding: 0 9px; border: 1px solid var(--frost-hair); border-radius: 7px; background: var(--frost-panel-flat); font-size: 12.4px; color: var(--frost-ink); outline: none; }
+.wk-pick-search input:focus { border-color: var(--frost-ice-deep); box-shadow: 0 0 0 3px var(--frost-glow); }
+.wk-pick-search input::placeholder { color: var(--frost-ink-3); }
+.wk-pick-row .h { margin-left: auto; flex: none; font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.04em; color: var(--frost-ink-3); }
 .wk-pick-body { overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px; }
 .wk-pick-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 9px; border: 0; border-radius: 7px; background: transparent; text-align: left; font-size: 12.4px; color: var(--frost-ink-2); cursor: pointer; }
 .wk-pick-row:hover { background: var(--frost-ice-wash); color: var(--frost-ink); }
@@ -130,14 +167,17 @@ ${BLOCK_CSS}
 @media (max-width: 900px) {
   .fc-page.wk-studio { height: auto; min-height: 100%; padding: 12px 0 0; gap: 10px; }
   .wk-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0; }
-  .wk-panel-tree, .wk-panel-info { display: none; }
-  .wk-panel-editor { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  .wk-panel-info { display: none; }
+  .wk-panel-centre { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  .wk-panel-centre .wk-tabbar { padding-left: 8px; }
   .wk-ed-bar { padding: 6px 14px; border-bottom: 1px solid var(--frost-hair); background: rgba(255, 255, 255, 0.9); }
   .wk-ed-tool { width: 44px; height: 44px; }
   /* the head actions and the picker rows are finger targets on a phone */
   .wk-btn { min-height: 44px; }
   .wk-pick-tab { min-height: 44px; padding: 0 12px; font-size: 9px; }
+  .wk-pick-search input { height: 44px; font-size: 13px; }
   .wk-pick-x { width: 44px; height: 44px; }
+  .wk-notice button { width: 44px; height: 44px; }
   .wk-pick-row { min-height: 44px; }
   .wk-ed-scroll { padding: 12px 16px 104px; }
   .wk-ed { width: 100%; }
@@ -161,10 +201,32 @@ ${BLOCK_CSS}
 }
 `;
 
-const SEARCH_DELAY = 220;
+/** The server's own message from a failed Response, else the caller's text. */
+async function resMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as { message?: unknown };
+    return body && typeof body.message === "string" && body.message ? body.message : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 type PickTab = "page" | "task" | "event";
-type PickOption = { href: string; label: string; kind: PickTab };
+type PickOption = { href: string; label: string; kind: PickTab | "folder"; hint?: string };
+
+/* A folder tab keeps its own back/forward history. `titleId` is the folder the
+   tab was opened for (the rail row); descending inside it only moves
+   `folderId`, exactly like Explorer keeps the window title. */
+type FolderTab = {
+  key: string;
+  kind: "folder";
+  folderId: string | null;
+  titleId: string | null;
+  history: (string | null)[];
+  index: number;
+};
+type PageTab = { key: string; kind: "page"; pageId: string };
+type WorkspaceTab = FolderTab | PageTab;
 
 export function WorkspacePage() {
   const navigate = useNavigate();
@@ -185,18 +247,25 @@ export function WorkspacePage() {
   const [editing, setEditing] = useState<number | null>(null);
   const [titleEditing, setTitleEditing] = useState(false);
 
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<string[] | null>(null);
+  const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [selection, setSelection] = useState<ExplorerSelection>(null);
+  const [cmd, setCmd] = useState("");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [reuse, setReuse] = useState<{ title: string; at: number } | null>(null);
+  const cmdRef = useRef<HTMLInputElement>(null);
+  const openedInitial = useRef(false);
+
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [pick, setPick] = useState<{ index: number; tab: PickTab } | null>(null);
   const [preview, setPreview] = useState<PageAttachment | null>(null);
   const [previewOpener, setPreviewOpener] = useState<HTMLElement | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PageNode | null>(null);
   const [deleteFolderTarget, setDeleteFolderTarget] = useState<StudioFolder | null>(null);
-  const [reveal, setReveal] = useState<{ id: string; at: number } | null>(null);
   const [pageMenuOpen, setPageMenuOpen] = useState(false);
   const pageMenuRef = useRef<HTMLDivElement | null>(null);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [actionError, setActionError] = useState<string | null>(null);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
 
@@ -205,6 +274,17 @@ export function WorkspacePage() {
   const loadedId = useRef<string | null>(null);
   const treeTimer = useRef<number | null>(null);
   const treeLoaded = useRef(false);
+  const noticeTimer = useRef<number | null>(null);
+
+  /* Every failed mutation lands here. A silent catch reads as a success, so the
+     action is reported with the server's own message when it has one. */
+  const fail = (message: string) => {
+    setActionError(message);
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setActionError(null), 9000);
+  };
+  const problem = (err: unknown, fallback: string) =>
+    fail(err instanceof Error && err.message ? err.message : fallback);
 
   // page-actions menu: close on outside click or Escape
   useEffect(() => {
@@ -258,16 +338,18 @@ export function WorkspacePage() {
         setPages(list);
         // folders: [] is unambiguous — it only happens on a bag written before
         // folders existed (Archive is undeletable, so a folder-native bag can
-        // never empty out). One migration: seed the three collections and map
-        // every legacy section into them. Root-filed pages stay at root: the
-        // backfill never runs again once folders exist.
+        // never empty out). One migration: seed the root directories and map
+        // every legacy section into them. The orphaned `sec:datasets` seed is
+        // then folded into a real Datasets folder (or dropped when empty) and
+        // the whole result is written exactly once, through the normal save.
         const sanitized = sanitizeTree((prefsBody.prefs ?? {}).wkStudio);
         treeLoaded.current = true;
-        saveTree(
+        const seeded =
           sanitized.folders.length === 0
             ? backfillPageFolders(seedFolders(sanitized), list)
-            : sanitized,
-        );
+            : sanitized;
+        const migrated = migrateDatasets(seeded);
+        saveTree(migrated, migrated !== sanitized);
         const wanted = new URLSearchParams(window.location.search).get("page");
         const first = list.find((p) => p.id === wanted) ?? list[0] ?? null;
         setSelectedId(first ? first.id : null);
@@ -329,38 +411,6 @@ export function WorkspacePage() {
     setSaveState("idle");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected]);
-
-  /* tree search — the same server endpoint the old shelf used */
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setResults(null);
-      return;
-    }
-    let alive = true;
-    setResults([]);
-    const timer = window.setTimeout(() => {
-      (async () => {
-        try {
-          const body = await api<{ results?: Array<{ id?: string; pageId?: string }> }>(
-            `/api/user/pages/search?q=${encodeURIComponent(q)}&limit=20`,
-          );
-          if (!alive) return;
-          setResults(
-            (Array.isArray(body.results) ? body.results : [])
-              .map((r) => r.pageId ?? r.id)
-              .filter((id): id is string => typeof id === "string"),
-          );
-        } catch {
-          if (alive) setResults([]);
-        }
-      })();
-    }, SEARCH_DELAY);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [query]);
 
   /* "/" anywhere outside a field opens the palette */
   useEffect(() => {
@@ -467,35 +517,31 @@ export function WorkspacePage() {
 
   /* ---------------------------------------------------------- tree ops */
 
-  const saveTree = (next: StudioTree) => {
+  const saveTree = (next: StudioTree, persist = true) => {
     setTree(next);
-    if (!treeLoaded.current) return;
+    if (!treeLoaded.current || !persist) return;
     if (treeTimer.current) window.clearTimeout(treeTimer.current);
     treeTimer.current = window.setTimeout(() => {
       void api("/api/user/prefs", {
         method: "PATCH",
         body: JSON.stringify({ wkStudio: next }),
-      }).catch(() => {
-        /* view state only — a failed write must never block the editor */
+      }).catch((err: unknown) => {
+        /* the editor keeps working, but the failure is never a silent one */
+        problem(err, t("ws.notSaved"));
       });
     }, 500);
   };
 
   /* ------------------------------------------------------- folder ops */
 
-  const createFolder = (parentId: string | null, name: string) => {
+  const createFolder = (parentId: string | null, name: string, icon?: string) => {
     const id = uid();
-    saveTree(addFolder(tree, { id, name, parentId }));
-    setReveal({ id: parentId ?? id, at: Date.now() });
+    const folder: StudioFolder = { id, name, parentId, ...(icon ? { icon } : {}) };
+    saveTree(addFolder(tree, folder));
   };
 
   const renameFolderOp = (folderId: string, name: string) => {
     const next = renameFolder(tree, folderId, name);
-    if (next !== tree) saveTree(next);
-  };
-
-  const moveFolderOp = (folderId: string, parentId: string | null) => {
-    const next = moveFolder(tree, folderId, parentId);
     if (next !== tree) saveTree(next);
   };
 
@@ -519,11 +565,15 @@ export function WorkspacePage() {
           credentials: "include",
           body: form,
         });
-        if (!res.ok) continue;
+        if (!res.ok) {
+          fail(await resMessage(res, `${file.name} could not be uploaded.`));
+          continue;
+        }
         const body = (await res.json()) as { attachment?: PageAttachment };
         if (body.attachment) created.push({ ...body.attachment, pageTitle: selected?.title ?? "" });
-      } catch {
-        /* skip this file, keep the rest */
+      } catch (err) {
+        /* skip this file, keep the rest — and say which one failed */
+        problem(err, `${file.name} could not be uploaded.`);
       }
     }
     if (created.length) setFiles((prev) => [...prev, ...created]);
@@ -536,10 +586,14 @@ export function WorkspacePage() {
         method: "DELETE",
         credentials: "include",
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        fail(await resMessage(res, "The file could not be removed."));
+        return;
+      }
       setFiles((prev) => prev.filter((f) => f.id !== att.id));
-    } catch {
-      /* keep the row */
+    } catch (err) {
+      /* keep the row — and say why it stayed */
+      problem(err, "The file could not be removed.");
     }
   };
 
@@ -548,10 +602,97 @@ export function WorkspacePage() {
     setPreview(att);
   };
 
+  /* ----------------------------------------------------------- tabs */
+
+  const folderTitle = (folderId: string | null): string => {
+    const folder = folderId ? folderById(tree, folderId) : null;
+    return folder ? folderNameOf(folder, t) : t("ws.topLevel");
+  };
+
+  const openPageTab = (pageId: string) => {
+    const key = `page:${pageId}`;
+    setTabs((prev) =>
+      prev.some((tab) => tab.key === key)
+        ? prev
+        : [...prev, { key, kind: "page", pageId }],
+    );
+    setActiveKey(key);
+    setSelection({ kind: "page", id: pageId });
+    setCmd("");
+  };
+
+  /** Rail click. An existing tab is focused — never duplicated. */
+  const openFolderTab = (folderId: string | null, notify = true) => {
+    const key = folderId ? `folder:${folderId}` : "folder:top";
+    if (tabs.some((tab) => tab.key === key)) {
+      setActiveKey(key);
+      setCmd("");
+      if (notify) setReuse({ title: folderTitle(folderId), at: Date.now() });
+      return;
+    }
+    setTabs((prev) =>
+      prev.some((tab) => tab.key === key)
+        ? prev
+        : [
+            ...prev,
+            {
+              key,
+              kind: "folder",
+              folderId,
+              titleId: folderId,
+              history: [folderId],
+              index: 0,
+            },
+          ],
+    );
+    setActiveKey(key);
+    setSelection(null);
+    setCmd("");
+  };
+
+  const closeTab = (key: string) => {
+    const at = tabs.findIndex((tab) => tab.key === key);
+    const next = tabs[at + 1] ?? tabs[at - 1] ?? null;
+    setTabs((prev) => prev.filter((tab) => tab.key !== key));
+    if (activeKey === key) setActiveKey(next?.key ?? null);
+  };
+
+  const activeTab = tabs.find((tab) => tab.key === activeKey) ?? null;
+
+  const navigateFolder = (next: string | null) => {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.key !== activeKey || tab.kind !== "folder" || tab.folderId === next) return tab;
+        const history = [...tab.history.slice(0, tab.index + 1), next];
+        return { ...tab, folderId: next, history, index: history.length - 1 };
+      }),
+    );
+    setSelection(null);
+    setCmd("");
+  };
+
+  const stepHistory = (delta: number) => {
+    setTabs((prev) =>
+      prev.map((tab) => {
+        if (tab.key !== activeKey || tab.kind !== "folder") return tab;
+        const index = Math.max(0, Math.min(tab.history.length - 1, tab.index + delta));
+        return index === tab.index ? tab : { ...tab, index, folderId: tab.history[index] };
+      }),
+    );
+    setSelection(null);
+  };
+
+  const goUp = () => {
+    if (activeTab?.kind !== "folder") return;
+    const folder = activeTab.folderId ? folderById(tree, activeTab.folderId) : null;
+    navigateFolder(folder?.parentId ?? null);
+  };
+
   /* ------------------------------------------------------- page actions */
 
   const openPage = (id: string) => {
     setSelectedId(id);
+    openPageTab(id);
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -571,23 +712,23 @@ export function WorkspacePage() {
       const page = body.page;
       if (!page) return;
       setPages((prev) => [...prev, page]);
-      // File it: an explicit folder wins; otherwise land in the Research seed
-      // (today's default section) when it still exists, else at root.
+      // File it: an explicit folder wins (the rail's NEW row passes the open
+      // folder); otherwise land in Research when it still exists, else root.
       const target =
-        typeof folderId === "string"
-          ? folderId
-          : folderById(tree, seedFolderId("research"))
+        folderId === undefined
+          ? folderById(tree, seedFolderId("research"))
             ? seedFolderId("research")
-            : null;
+            : null
+          : folderId;
       if (target && folderById(tree, target)) {
         saveTree(setFolder(tree, page.id, target));
-        setReveal({ id: target, at: Date.now() });
       }
       openPage(page.id);
       loadedId.current = null;
       window.setTimeout(() => setTitleEditing(true), 40);
-    } catch {
-      /* keep the module usable */
+    } catch (err) {
+      /* keep the module usable — but never as if the page had been created */
+      problem(err, "The page could not be created.");
     }
   };
 
@@ -607,10 +748,15 @@ export function WorkspacePage() {
         method: "DELETE",
         credentials: "include",
       });
-      if (!res.ok && res.status !== 404) return;
+      if (!res.ok && res.status !== 404) {
+        fail(await resMessage(res, "The page could not be deleted."));
+        return;
+      }
       const rest = pages.filter((p) => p.id !== page.id);
       setPages(rest);
       setFiles((prev) => prev.filter((f) => f.pageId !== page.id));
+      setTabs((prev) => prev.filter((tab) => !(tab.kind === "page" && tab.pageId === page.id)));
+      setSelection((cur) => (cur?.kind === "page" && cur.id === page.id ? null : cur));
       if (selectedId === page.id) {
         loadedId.current = null;
         setSelectedId(rest[0]?.id ?? null);
@@ -629,8 +775,9 @@ export function WorkspacePage() {
           ),
         ),
       });
-    } catch {
-      /* leave the row in place */
+    } catch (err) {
+      /* leave the row in place — and say the delete did not happen */
+      problem(err, "The page could not be deleted.");
     }
   };
 
@@ -638,6 +785,10 @@ export function WorkspacePage() {
     const pageId = pageIdOf(href);
     if (pageId) {
       openPage(pageId);
+      return;
+    }
+    if (href.startsWith("folder:")) {
+      openFolderTab(href.slice("folder:".length));
       return;
     }
     if (href.startsWith("task:")) {
@@ -655,6 +806,48 @@ export function WorkspacePage() {
     window.open(href, "_blank", "noopener");
   };
 
+  /* ------------------------------------------------------------ tabs init */
+
+  /* First folder tab after load: the deep-linked page wins, otherwise the
+     first root directory (Research on a fresh bag). */
+  useEffect(() => {
+    if (loading || openedInitial.current) return;
+    openedInitial.current = true;
+    const wanted = searchParams.get("page");
+    if (wanted && pages.some((p) => p.id === wanted)) {
+      const key = `page:${wanted}`;
+      setTabs([{ key, kind: "page", pageId: wanted }]);
+      setActiveKey(key);
+      return;
+    }
+    const roots = childFolders(tree, null).filter((f) => f.id !== seedFolderId("archive"));
+    const first = roots[0]?.id ?? null;
+    const key = first ? `folder:${first}` : "folder:top";
+    setTabs([{ key, kind: "folder", folderId: first, titleId: first, history: [first], index: 0 }]);
+    setActiveKey(key);
+  }, [loading, pages, tree, searchParams]);
+
+  /* The "already open · focusing" pill is a receipt, not a permanent state. */
+  useEffect(() => {
+    if (!reuse) return;
+    const at = reuse.at;
+    const id = window.setTimeout(() => {
+      setReuse((cur) => (cur && cur.at === at ? null : cur));
+    }, 2600);
+    return () => window.clearTimeout(id);
+  }, [reuse]);
+
+  /* Closing or deleting the active tab must always leave a live one. */
+  useEffect(() => {
+    if (tabs.length === 0) {
+      if (activeKey !== null) setActiveKey(null);
+      return;
+    }
+    if (!activeKey || !tabs.some((tab) => tab.key === activeKey)) {
+      setActiveKey(tabs[tabs.length - 1].key);
+    }
+  }, [tabs, activeKey]);
+
   /* ------------------------------------------------------------ render */
 
   const infoHistory = useMemo(() => {
@@ -668,10 +861,105 @@ export function WorkspacePage() {
 
   const parentPage = selected ? pages.find((p) => p.id === tree.parent[selected.id]) ?? null : null;
   const selectedFolderId = selected ? folderOf(tree, selected.id) : null;
-  const selectedFolder = selectedFolderId ? folderById(tree, selectedFolderId) : null;
-  /* The crumb mirrors the tree: a folder name when the page sits in one,
-     otherwise the root group's own label — never the legacy section. */
-  const crumbLabel = selectedFolder ? folderNameOf(selectedFolder, t) : t("ws.pages");
+  const selectedChain = folderChain(tree, selectedFolderId);
+  /* While a page tab is active the rail follows the page's folder; while a
+     folder tab is active it follows that tab. Either way path and selection
+     come from the same chain, so they can never disagree. */
+  const chipFolderId = activeTab?.kind === "folder" ? activeTab.folderId : selectedFolderId;
+  const openFolderIds = tabs
+    .filter((tab): tab is FolderTab => tab.kind === "folder")
+    .map((tab) => tab.folderId);
+  const wsTagCounts = useMemo(() => tagCounts(tree), [tree]);
+
+  const tabLabel = (tab: WorkspaceTab): string => {
+    if (tab.kind === "folder") return folderTitle(tab.titleId);
+    const page = pages.find((p) => p.id === tab.pageId);
+    return page?.title || t("ws.untitled");
+  };
+
+  const tabCount = (tab: WorkspaceTab): number =>
+    tab.kind === "folder" && tab.folderId ? folderCounts(pages, tree, tab.folderId) : 0;
+
+  const activateTab = (tab: WorkspaceTab) => {
+    setActiveKey(tab.key);
+    setCmd("");
+    if (tab.kind === "page") {
+      setSelectedId(tab.pageId);
+      setSelection({ kind: "page", id: tab.pageId });
+    }
+  };
+
+  /* The command bar's dropdown: every folder and page the query matches, plus
+     the commands the bar can run. Enter runs the highlighted row only — the
+     list itself never navigates. */
+  const cmdOptions = useMemo<CommandOption[]>(() => {
+    const q = cmd.trim();
+    if (!q) return [];
+    const needle = q.toLowerCase();
+    const folderId = activeTab?.kind === "folder" ? activeTab.folderId : null;
+
+    const matches: CommandOption[] = buildRows(pages, tree, folderId, q, t)
+      .slice(0, 40)
+      .map((row): CommandOption => {
+        const ownId = row.kind === "page" ? folderOf(tree, row.id) : null;
+        const own = ownId ? folderById(tree, ownId) : null;
+        return {
+          key: `${row.kind}:${row.id}`,
+          kind: row.kind,
+          label: row.name,
+          hint:
+            row.kind === "folder"
+              ? t("ws.countPages", { count: row.count })
+              : own
+                ? folderNameOf(own, t)
+                : t("ws.topLevel"),
+          run: () => (row.kind === "folder" ? openFolderTab(row.id, false) : openPage(row.id)),
+        };
+      });
+
+    const commands: CommandOption[] = [
+      {
+        key: "cmd:new-page",
+        kind: "command",
+        label: t("ws.newPage"),
+        hint: folderTitle(folderId),
+        run: () => void createPage(folderId),
+      },
+      {
+        key: "cmd:new-tab",
+        kind: "command",
+        label: "New tab",
+        hint: t("ws.topLevel"),
+        run: () => openFolderTab(null, false),
+      },
+      {
+        key: "cmd:top",
+        kind: "command",
+        label: t("ws.topLevel"),
+        run: () => openFolderTab(null, false),
+      },
+      {
+        key: "cmd:archive",
+        kind: "command",
+        label: t("ws.sections.archive"),
+        run: () => openFolderTab(seedFolderId("archive"), false),
+      },
+    ];
+    if (activeTab?.kind === "page") {
+      commands.push({
+        key: "cmd:add-block",
+        kind: "command",
+        label: t("ws.addBlock"),
+        run: () => {
+          setCmd("");
+          setPaletteOpen(true);
+        },
+      });
+    }
+
+    return [...matches, ...commands.filter((command) => command.label.toLowerCase().includes(needle))];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cmd, pages, tree, tabs, activeTab, t]);
 
   const saveLabel = !selected
     ? ""
@@ -695,37 +983,147 @@ export function WorkspacePage() {
         </div>
       ) : null}
 
-      <div className="wk-grid">
-        <aside className="wk-panel wk-panel-tree" aria-label={t("ws.pages")}>
-          <StudioTreePanel
-            pages={pages}
-            tree={tree}
-            selectedId={selectedId}
-            query={query}
-            results={results}
-            onQuery={setQuery}
-            onOpen={openPage}
-            onNew={() => void createPage()}
-            onPin={(id: string) => saveTree(togglePin(tree, id))}
-            onParent={(id, parentId) => saveTree(setParent(tree, id, parentId))}
-            onDelete={(id) => {
-              const page = pages.find((p) => p.id === id);
-              if (page) setDeleteTarget(page);
-            }}
-            onNewFolder={createFolder}
-            onRenameFolder={renameFolderOp}
-            onMoveFolder={moveFolderOp}
-            onDeleteFolder={(id) => {
-              const folder = folderById(tree, id);
-              if (folder) setDeleteFolderTarget(folder);
-            }}
-            onNewPageInFolder={(folderId) => void createPage(folderId)}
-            onMovePageToFolder={(pageId, folderId) => saveTree(setFolder(tree, pageId, folderId))}
-            reveal={reveal}
-          />
-        </aside>
+      {actionError ? (
+        <div className="wk-notice" role="alert">
+          <span className="msg">{actionError}</span>
+          <button type="button" aria-label={t("common.close")} onClick={() => setActionError(null)}>
+            ×
+          </button>
+        </div>
+      ) : null}
 
-        <section className="wk-panel wk-panel-editor" aria-label={t("ws.editor")}>
+      <div className="wk-grid">
+        <DirectoryRail
+          pages={pages}
+          tree={tree}
+          activeFolderId={chipFolderId}
+          openFolderIds={openFolderIds}
+          onFind={() => cmdRef.current?.focus()}
+          onNew={() => void createPage(activeTab?.kind === "folder" ? activeTab.folderId : selectedFolderId)}
+          onOpenFolder={(folderId) => openFolderTab(folderId)}
+        />
+
+        <section className="wk-panel wk-panel-centre" aria-label={t("ws.editor")}>
+          <div className="wk-tabbar" role="tablist">
+            <button type="button" className="wk-drawer-chip" onClick={() => setDrawerOpen(true)}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+              Folders
+            </button>
+            {tabs.map((tab) => {
+              const tabFolderId = tab.kind === "folder" ? tab.titleId ?? tab.folderId : null;
+              const tabIcon =
+                tab.kind === "folder" ? folderIconId(tabFolderId ? folderById(tree, tabFolderId) : null) : null;
+              return (
+              <div
+                key={tab.key}
+                className={`wk-tab${tab.key === activeKey ? " on" : ""}`}
+                role="tab"
+                aria-selected={tab.key === activeKey}
+                tabIndex={0}
+                title={tabLabel(tab)}
+                onClick={() => activateTab(tab)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    activateTab(tab);
+                  }
+                }}
+              >
+                <span className="tci">
+                  {tab.kind === "folder" ? (
+                    tabIcon ? <FolderIcon id={tabIcon} /> : <FolderGlyph />
+                  ) : (
+                    <DocGlyph />
+                  )}
+                </span>
+                <span className="tn">{tabLabel(tab)}</span>
+                {tab.kind === "folder" && tabCount(tab) > 0 ? (
+                  <span className="ct">{tabCount(tab)}</span>
+                ) : null}
+                <button
+                  type="button"
+                  className="x"
+                  aria-label={t("ws.close")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(tab.key);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              );
+            })}
+            <button
+              type="button"
+              className="wk-tab-new"
+              title="New tab"
+              aria-label="New tab"
+              onClick={() => openFolderTab(null, false)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+            {reuse ? (
+              <span className="wk-reuse">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
+                  <path d="m5 13 4 4L19 7" />
+                </svg>
+                {reuse.title} already open · focusing
+              </span>
+            ) : null}
+          </div>
+
+          <CommandBar
+            value={cmd}
+            placeholder="Jump to a folder or page, or type a command…"
+            inputRef={cmdRef}
+            options={cmdOptions}
+            onChange={setCmd}
+            onRun={(option) => option.run()}
+          />
+
+          {activeTab?.kind === "folder" ? (
+            <Explorer
+              pages={pages}
+              tree={tree}
+              folderId={activeTab.folderId}
+              selection={selection}
+              query={cmd}
+              canBack={activeTab.index > 0}
+              canForward={activeTab.index < activeTab.history.length - 1}
+              onSelect={setSelection}
+              onNavigate={navigateFolder}
+              onOpenPage={openPage}
+              onOpenPageNew={openPageTab}
+              onOpenFolderNew={(folderId) => openFolderTab(folderId, false)}
+              onBack={() => stepHistory(-1)}
+              onForward={() => stepHistory(1)}
+              onUp={goUp}
+              onNewPage={(folderId) => void createPage(folderId)}
+              onCreateFolder={createFolder}
+              onRenameFolder={renameFolderOp}
+              onMoveFolder={(folderId, parentId) => {
+                const next = moveFolder(tree, folderId, parentId);
+                if (next !== tree) saveTree(next);
+              }}
+              onDeleteFolder={(folderId) => {
+                const folder = folderById(tree, folderId);
+                if (folder) setDeleteFolderTarget(folder);
+              }}
+              onPin={(pageId) => saveTree(togglePin(tree, pageId))}
+              onMovePage={(pageId, folderId) => saveTree(setFolder(tree, pageId, folderId))}
+              onNestPage={(pageId, parentId) => saveTree(setParent(tree, pageId, parentId))}
+              onDeletePage={(pageId) => {
+                const page = pages.find((p) => p.id === pageId);
+                if (page) setDeleteTarget(page);
+              }}
+            />
+          ) : activeTab?.kind === "page" ? (
+            <div className="wk-page-tab">
           <div className="wk-ed-bar">
             <span className={`wk-ed-saved${saveState === "saving" ? " saving" : ""}${saveState === "error" ? " error" : ""}`}>
               {loading ? t("ws.loading") : saveLabel}
@@ -813,16 +1211,21 @@ export function WorkspacePage() {
             ) : (
               <article className="wk-ed">
                 <div className="wk-crumb">
-                  <span>{crumbLabel.toUpperCase()}</span>
+                  {selectedChain.length === 0 ? <span>{t("ws.topLevel").toUpperCase()}</span> : null}
+                  {selectedChain.map((folder) => (
+                    <span key={folder.id} style={{ display: "contents" }}>
+                      <span>{folderNameOf(folder, t).toUpperCase()}</span>
+                      <span className="sep">›</span>
+                    </span>
+                  ))}
                   {parentPage ? (
                     <>
-                      <span className="sep">›</span>
                       <button type="button" onClick={() => openPage(parentPage.id)}>
                         {parentPage.title || t("ws.untitled")}
                       </button>
+                      <span className="sep">›</span>
                     </>
                   ) : null}
-                  <span className="sep">›</span>
                   <span className="cur">{title || t("ws.untitled")}</span>
                 </div>
 
@@ -918,6 +1321,15 @@ export function WorkspacePage() {
                           >
                             ＋
                           </button>
+                          <button
+                            type="button"
+                            className="wk-gbtn"
+                            aria-label={t("common.delete")}
+                            title={t("common.delete")}
+                            onClick={() => removeBlock(index)}
+                          >
+                            ×
+                          </button>
                         </div>
                         <BlockView
                           block={block}
@@ -925,7 +1337,18 @@ export function WorkspacePage() {
                             (f) => block.type !== "attachment" || f.blockId === block.id,
                           )}
                           editing={editing === index}
-                          onEdit={() => setEditing(index)}
+                          onEdit={() => {
+                            /* A link block's edit target is its picker, not a
+                               text cursor — clicking it must reopen Link to…,
+                               on the tab the existing link already points at. */
+                            if (block.type === "shortcut") {
+                              const kind = block.href ? pillKind(block.href) : "page";
+                              setPick({ index, tab: kind === "task" || kind === "event" ? kind : "page" });
+                              return;
+                            }
+                            setEditing(index);
+                          }}
+                          onRemove={() => removeBlock(index)}
                           onChange={(next) => patchBlock(index, next)}
                           onDone={() => setEditing((cur) => (cur === index ? null : cur))}
                           onToggleTodo={() => {
@@ -974,6 +1397,13 @@ export function WorkspacePage() {
               </article>
             )}
           </div>
+            </div>
+          ) : (
+            <div className="wk-centre-empty">
+              <b>{t("ws.noPages")}</b>
+              <span>{t("ws.pickPageHint")}</span>
+            </div>
+          )}
         </section>
 
         <aside className="wk-panel wk-panel-info" aria-label={t("ws.pageInfo")}>
@@ -983,11 +1413,14 @@ export function WorkspacePage() {
               folderId={selectedFolderId}
               folders={tree.folders}
               tags={tree.tags[selected.id] ?? []}
+              tagLibrary={tree.tagNames}
+              tagCounts={wsTagCounts}
               files={pageFiles}
               history={infoHistory}
               owner={owner}
               onFolder={(folderId) => saveTree(setFolder(tree, selected.id, folderId))}
-              onTags={(tags) => saveTree(setTags(tree, selected.id, tags))}
+              onTags={(next) => saveTree(setTags(tree, selected.id, next))}
+              onForgetTag={(tag) => saveTree(forgetTag(tree, tag))}
               onPreview={(att) => openPreview(att, null)}
               onOpenLinked={navigateHref}
             />
@@ -1000,7 +1433,15 @@ export function WorkspacePage() {
         </aside>
       </div>
 
-      {selected ? (
+      <DirectoryDrawer
+        open={drawerOpen}
+        pages={pages}
+        tree={tree}
+        onClose={() => setDrawerOpen(false)}
+        onOpenFolder={(folderId) => openFolderTab(folderId, false)}
+      />
+
+      {selected && activeTab?.kind === "page" ? (
         <button type="button" className="wk-mobile-add" onClick={() => setPaletteOpen(true)}>
           <span className="plus" aria-hidden="true">
             ＋
@@ -1015,6 +1456,7 @@ export function WorkspacePage() {
         <LinkPicker
           tab={pick.tab}
           pages={pages}
+          tree={tree}
           onTab={(tab) => setPick((cur) => (cur ? { ...cur, tab } : cur))}
           onClose={() => setPick(null)}
           onPick={(option) => {
@@ -1073,6 +1515,7 @@ export function WorkspacePage() {
 type LinkPickerProps = {
   tab: PickTab;
   pages: PageNode[];
+  tree: StudioTree;
   onTab: (tab: PickTab) => void;
   onClose: () => void;
   onPick: (option: PickOption) => void;
@@ -1080,12 +1523,15 @@ type LinkPickerProps = {
 
 const PICK_TABS: PickTab[] = ["page", "task", "event"];
 
-/** Link-to… — pages are already in memory; cards and events load on first open. */
-function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
+/** Link-to… — pages and folders are already in memory; cards and events load
+    on first open. The search box narrows whichever tab is open, so a target
+    you cannot name exactly is still findable by any fragment of its name. */
+function LinkPicker({ tab, pages, tree, onTab, onClose, onPick }: LinkPickerProps) {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<PickOption[]>([]);
   const [events, setEvents] = useState<PickOption[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1138,12 +1584,43 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
     };
   }, [loaded]);
 
-  const options: PickOption[] =
-    tab === "page"
-      ? pages.map((p) => ({ href: `page:${p.id}`, label: p.title || t("ws.untitled"), kind: "page" as const }))
-      : tab === "task"
-        ? tasks
-        : events;
+  const pageOption = (p: PageNode): PickOption => {
+    const folderId = folderOf(tree, p.id);
+    const folder = folderId ? folderById(tree, folderId) : null;
+    return {
+      href: `page:${p.id}`,
+      label: p.title || t("ws.untitled"),
+      kind: "page",
+      hint: folder ? folderNameOf(folder, t) : t("ws.topLevel"),
+    };
+  };
+
+  const folderOption = (f: StudioFolder): PickOption => ({
+    href: `folder:${f.id}`,
+    label: folderNameOf(f, t),
+    kind: "folder",
+    hint: t("ws.countPages", { count: folderCounts(pages, tree, f.id) }),
+  });
+
+  const needle = query.trim().toLowerCase();
+  /* The page tab searches through the app's own row builder — the same
+     machinery the command bar and the explorer use — so one query matches
+     folder names and page titles alike; without one the list opens on the
+     folders first, then every page. */
+  const pageOptions: PickOption[] = needle
+    ? buildRows(pages, tree, null, query, t).flatMap((row) => {
+        if (row.kind === "folder") {
+          const folder = folderById(tree, row.id);
+          return folder ? [folderOption(folder)] : [];
+        }
+        return row.page ? [pageOption(row.page)] : [];
+      })
+    : [...tree.folders.map(folderOption), ...pages.map(pageOption)];
+  const all: PickOption[] = tab === "page" ? pageOptions : tab === "task" ? tasks : events;
+  const options =
+    tab === "page" || !needle
+      ? all
+      : all.filter((option) => option.label.toLowerCase().includes(needle));
 
   return (
     <>
@@ -1156,7 +1633,10 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
               type="button"
               className={`wk-pick-tab${tab === option ? " on" : ""}`}
               aria-pressed={tab === option}
-              onClick={() => onTab(option)}
+              onClick={() => {
+                setQuery("");
+                onTab(option);
+              }}
             >
               {t(`ws.pick.${option}`)}
             </button>
@@ -1165,20 +1645,36 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
             ×
           </button>
         </div>
+        <div className="wk-pick-search">
+          <input
+            type="search"
+            value={query}
+            autoFocus
+            placeholder={t(
+              tab === "page" ? "links.searchPage" : tab === "task" ? "links.searchTask" : "links.searchEvent",
+            )}
+            aria-label={t(
+              tab === "page" ? "links.searchPage" : tab === "task" ? "links.searchTask" : "links.searchEvent",
+            )}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              /* One exact match: Enter takes it. Otherwise let the user pick. */
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (options.length === 1) onPick(options[0]);
+              }
+            }}
+          />
+        </div>
         <div className="wk-pick-body">
           {options.length === 0 ? (
-            <p className="wk-pick-none">
-              {tab === "page"
-                ? t("ws.pick.nonePage")
-                : tab === "task"
-                  ? t("ws.pick.noneTask")
-                  : t("ws.pick.noneEvent")}
-            </p>
+            <p className="wk-pick-none">{needle ? t("links.searchNothing") : pickEmptyLabel(tab, t)}</p>
           ) : (
             options.map((option) => (
               <button key={option.href} type="button" className="wk-pick-row" onClick={() => onPick(option)}>
                 <span className="k">{option.kind.toUpperCase()}</span>
                 <span className="t">{option.label}</span>
+                {option.hint ? <span className="h">{option.hint}</span> : null}
               </button>
             ))
           )}
@@ -1186,4 +1682,8 @@ function LinkPicker({ tab, pages, onTab, onClose, onPick }: LinkPickerProps) {
       </div>
     </>
   );
+}
+
+function pickEmptyLabel(tab: PickTab, t: (key: string) => string): string {
+  return tab === "page" ? t("ws.pick.nonePage") : tab === "task" ? t("ws.pick.noneTask") : t("ws.pick.noneEvent");
 }

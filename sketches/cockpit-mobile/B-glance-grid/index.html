@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=390, height=844, initial-scale=1, viewport-fit=cover" />
+<title>Crescent · Cockpit — B / Glance Grid</title>
+<style>
+  :root{
+    --frost-ink:#0f172a;
+    --frost-ink-2:rgba(15,23,42,.62);
+    --frost-ink-3:rgba(15,23,42,.45);
+    --frost-hair:rgba(15,23,42,.10);
+    --frost-teal:#14b8a6;
+    --frost-teal-wash:rgba(20,184,166,.10);
+    --frost-ice:#0ea5e9;
+    --frost-rose:#ef4444;
+    --frost-amber:#f59e0b;
+    --frost-canvas:#fbfbfa;
+    --panel:#ffffff;
+    --night:#0b1a2b;
+    --shadow:0 10px 30px -18px rgba(15,23,42,.10);
+    --mono:'JetBrains Mono','SFMono-Regular',ui-monospace,'Menlo','Roboto Mono',monospace;
+    --sans:-apple-system,'SF Pro Text','Segoe UI',Inter,system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:#eceeec;
+    display:grid;
+    place-items:center;
+    min-height:100vh;
+    font-family:var(--sans);
+    color:var(--frost-ink);
+    -webkit-font-smoothing:antialiased;
+  }
+  .phone{
+    position:relative;
+    width:390px;
+    height:844px;
+    background:var(--frost-canvas);
+    overflow:hidden;
+    isolation:isolate;
+  }
+  .screen{
+    position:absolute;
+    inset:0;
+    overflow-y:auto;
+    overflow-x:hidden;
+    scrollbar-width:none;
+    -ms-overflow-style:none;
+    padding-bottom:58px;
+  }
+  .screen::-webkit-scrollbar{display:none;width:0;height:0}
+
+  /* ── header ─────────────────────────────────────────── */
+  header{
+    position:sticky;
+    top:0;
+    z-index:30;
+    height:44px;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    padding:0 16px;
+    background:rgba(251,251,250,.94);
+    backdrop-filter:saturate(1.4) blur(10px);
+    border-bottom:1px solid var(--frost-hair);
+  }
+  .h-left{display:flex;align-items:baseline;gap:6px;min-width:0}
+  .h-title{
+    font-size:15px;
+    font-weight:600;
+    letter-spacing:-.01em;
+    line-height:1;
+  }
+  .h-path{
+    font-family:var(--mono);
+    font-size:9px;
+    letter-spacing:.04em;
+    color:var(--frost-ink-3);
+    line-height:1;
+  }
+  .h-right{display:flex;align-items:center;gap:10px}
+  .live{
+    display:inline-flex;align-items:center;gap:4px;
+    font-family:var(--mono);font-size:8.5px;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--frost-teal);
+  }
+  .live i{
+    width:4px;height:4px;border-radius:50%;background:var(--frost-teal);
+    box-shadow:0 0 0 2.5px var(--frost-teal-wash);
+  }
+  .agents-count{
+    font-family:var(--mono);font-size:8.5px;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--frost-ink-3);
+  }
+
+  /* ── shared ─────────────────────────────────────────── */
+  .label{
+    font-family:var(--mono);
+    font-size:9px;
+    line-height:1;
+    letter-spacing:.12em;
+    text-transform:uppercase;
+    color:var(--frost-ink-3);
+  }
+  .label.on-night{color:rgba(255,255,255,.44)}
+  section{padding:0 16px}
+  .block{margin-top:14px}
+  .block-head{
+    display:flex;align-items:center;justify-content:space-between;
+    height:20px;margin-bottom:7px;
+  }
+  .head-right{display:flex;align-items:center;gap:8px}
+  .count{
+    font-family:var(--mono);font-size:9px;letter-spacing:.08em;
+    color:var(--frost-ink-3);
+  }
+  .add{
+    width:18px;height:18px;display:grid;place-items:center;
+    border:1px solid var(--frost-hair);border-radius:50%;
+    background:#fff;color:var(--frost-ink-2);
+    font-family:var(--mono);font-size:11px;line-height:1;
+    cursor:pointer;padding:0;transition:transform .12s ease,background .12s ease,color .12s;
+  }
+  .add:hover{background:var(--frost-teal-wash);color:var(--frost-teal);border-color:rgba(20,184,166,.3)}
+  .add:active{transform:scale(.92)}
+  .panel{
+    background:var(--panel);
+    border:1px solid var(--frost-hair);
+    border-radius:12px;
+    box-shadow:var(--shadow);
+    overflow:hidden;
+  }
+
+  /* ── 2×2 grid ───────────────────────────────────────── */
+  .grid{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:8px;
+    padding:12px 16px 0;
+    align-items:stretch;
+  }
+  .tile{
+    position:relative;
+    min-height:86px;
+    border-radius:12px;
+    border:1px solid var(--frost-hair);
+    background:var(--panel);
+    box-shadow:var(--shadow);
+    padding:9px 11px 10px;
+    display:flex;
+    flex-direction:column;
+    text-align:left;
+    overflow:hidden;
+    font:inherit;color:inherit;
+    transition:border-color .16s ease, box-shadow .16s ease, transform .12s ease;
+  }
+  .tile:active{transform:scale(.994)}
+  .t-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .t-value{
+    font-family:var(--mono);
+    font-size:22px;
+    line-height:1.05;
+    letter-spacing:-.02em;
+    margin-top:auto;
+    color:var(--frost-ink);
+  }
+  .t-value.sm{
+    font-family:var(--sans);
+    font-size:14.5px;
+    font-weight:600;
+    letter-spacing:-.01em;
+    line-height:1.15;
+  }
+  .t-sub{
+    font-family:var(--mono);
+    font-size:9px;
+    line-height:1.3;
+    letter-spacing:.04em;
+    color:var(--frost-ink-3);
+    margin-top:4px;
+    display:flex;align-items:center;gap:4px;
+    white-space:nowrap;
+  }
+  .t-sub i{width:4px;height:4px;border-radius:50%;background:var(--frost-teal);flex:none}
+
+  /* clock tile — the only dark one */
+  .tile-clock{
+    background:var(--night);
+    border-color:rgba(255,255,255,.07);
+    box-shadow:0 14px 30px -20px rgba(11,26,43,.55);
+    color:#f8fafc;
+  }
+  .tile-clock .t-value{color:#f8fafc}
+  .tile-clock .t-sub{color:rgba(255,255,255,.5)}
+  .stars{
+    position:absolute;inset:0;
+    pointer-events:none;
+    background-image:
+      radial-gradient(circle at 82% 16%, rgba(255,255,255,.72) 0.7px, transparent 1.4px),
+      radial-gradient(circle at 63% 34%, rgba(255,255,255,.42) 0.6px, transparent 1.3px),
+      radial-gradient(circle at 91% 62%, rgba(255,255,255,.55) 0.7px, transparent 1.4px),
+      radial-gradient(circle at 74% 84%, rgba(255,255,255,.30) 0.6px, transparent 1.3px),
+      radial-gradient(circle at 47% 12%, rgba(255,255,255,.38) 0.6px, transparent 1.2px),
+      radial-gradient(circle at 96% 38%, rgba(255,255,255,.24) 0.5px, transparent 1.1px),
+      radial-gradient(circle at 58% 68%, rgba(255,255,255,.22) 0.5px, transparent 1.1px);
+    opacity:.9;
+  }
+  .glow{
+    position:absolute;width:90px;height:90px;right:-34px;top:-38px;
+    background:radial-gradient(circle,rgba(20,184,166,.22),rgba(20,184,166,0) 68%);
+    pointer-events:none;
+  }
+  .spark{
+    position:absolute;width:1.5px;height:1.5px;border-radius:50%;
+    background:#e6fffb;box-shadow:0 0 4px rgba(230,255,251,.8);
+  }
+
+  /* agents tile — expandable */
+  .tile-agents{cursor:pointer}
+  .tile-agents:hover{border-color:rgba(15,23,42,.16)}
+  .tile-agents .chev{
+    width:10px;height:10px;flex:none;
+    border-right:1.2px solid var(--frost-ink-3);
+    border-bottom:1.2px solid var(--frost-ink-3);
+    transform:rotate(45deg);
+    transition:transform .22s cubic-bezier(.4,0,.2,1);
+    margin-bottom:2px;
+  }
+  .tile-agents.open .chev{transform:rotate(225deg);margin-bottom:0;margin-top:2px}
+  .tile-agents.open{border-color:rgba(20,184,166,.34);box-shadow:0 10px 30px -18px rgba(15,23,42,.14)}
+  .agent-rows{
+    display:grid;
+    grid-template-rows:0fr;
+    transition:grid-template-rows .26s cubic-bezier(.4,0,.2,1), opacity .18s ease;
+    opacity:0;
+    margin-top:0;
+  }
+  .tile-agents.open .agent-rows{grid-template-rows:1fr;opacity:1;margin-top:8px}
+  .tile-agents.open .hint{opacity:0;height:0;margin-top:0;overflow:hidden}
+  .agent-rows > div{overflow:hidden}
+  .agent{
+    display:flex;align-items:center;gap:5px;
+    padding-top:6px;
+    border-top:1px solid var(--frost-hair);
+    font-family:var(--mono);
+    font-size:8.5px;
+    letter-spacing:.02em;
+    color:var(--frost-ink-2);
+    white-space:nowrap;
+  }
+  .agent:first-child{border-top:0;padding-top:0}
+  .agent + .agent{margin-top:6px}
+  .dot{width:5px;height:5px;border-radius:50%;flex:none}
+  .dot.teal{background:var(--frost-teal);box-shadow:0 0 0 2.5px var(--frost-teal-wash)}
+  .dot.rose{background:var(--frost-rose);box-shadow:0 0 0 2.5px rgba(239,68,68,.12)}
+  .agent b{font-weight:500;color:var(--frost-ink);letter-spacing:.02em}
+  .agent span{margin-left:auto;color:var(--frost-ink-3);font-size:8px}
+
+  /* ── memo board ─────────────────────────────────────── */
+  .memo-row{
+    display:flex;align-items:center;gap:10px;
+    padding:9px 11px 9px 12px;
+    border-top:1px solid var(--frost-hair);
+    transition:opacity .18s ease, transform .18s ease, max-height .22s ease, padding .22s ease;
+    max-height:60px;
+  }
+  .memo-row:first-child{border-top:0}
+  .memo-text{
+    flex:1;min-width:0;
+    font-size:12px;
+    line-height:1.35;
+    letter-spacing:-.005em;
+    color:var(--frost-ink);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .memo-x{
+    width:16px;height:16px;flex:none;
+    display:grid;place-items:center;
+    background:transparent;border:0;padding:0;
+    color:rgba(15,23,42,.28);
+    font-family:var(--mono);font-size:14px;line-height:1;
+    cursor:pointer;border-radius:4px;
+    transition:color .12s ease,background .12s ease;
+  }
+  .memo-x:hover{color:var(--frost-rose);background:rgba(239,68,68,.07)}
+  .memo-row.gone{
+    opacity:0;transform:translateX(6px);
+    max-height:0;padding-top:0;padding-bottom:0;
+    overflow:hidden;pointer-events:none;
+  }
+  .memo-empty{
+    padding:12px;
+    font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--frost-ink-3);
+  }
+
+  /* ── mission board ──────────────────────────────────── */
+  .missions{display:flex;flex-direction:column;gap:6px}
+  .mission{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:var(--panel);
+    border:1px solid var(--frost-hair);
+    border-radius:10px;
+    box-shadow:var(--shadow);
+    padding:9px 11px;
+    min-height:38px;
+  }
+  .mission-title{
+    font-size:12px;line-height:1.3;letter-spacing:-.005em;
+    color:var(--frost-ink);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .pill{
+    flex:none;
+    font-family:var(--mono);font-size:8px;letter-spacing:.1em;text-transform:uppercase;
+    padding:3px 6px;border-radius:5px;line-height:1;
+    border:1px solid transparent;
+  }
+  .pill.progress{color:#0d9488;background:var(--frost-teal-wash);border-color:rgba(20,184,166,.22)}
+  .pill.todo{color:var(--frost-ink-3);background:rgba(15,23,42,.035);border-color:var(--frost-hair)}
+  .pill.blocked{color:var(--frost-rose);background:rgba(239,68,68,.08);border-color:rgba(239,68,68,.2)}
+
+  /* ── chronology ─────────────────────────────────────── */
+  .chrono{
+    display:flex;
+    align-items:center;
+    gap:9px;
+    padding:7px 0;
+    border-top:1px solid var(--frost-hair);
+    font-size:11.5px;
+    line-height:1.3;
+    letter-spacing:-.005em;
+    color:var(--frost-ink-2);
+  }
+  .chrono:first-child{border-top:0}
+  .chrono i{
+    width:4px;height:4px;border-radius:50%;flex:none;
+    background:rgba(15,23,42,.22);
+  }
+  .chrono.soon i{background:var(--frost-teal);box-shadow:0 0 0 2.5px var(--frost-teal-wash)}
+
+  /* ── activity strip ─────────────────────────────────── */
+  .activity{display:flex;align-items:center;gap:7px;padding:2px 0 0}
+  .cells{display:flex;gap:3px;flex:1}
+  .cell{
+    height:9px;flex:1;border-radius:2px;
+    background:rgba(15,23,42,.06);
+    border:1px solid rgba(15,23,42,.05);
+  }
+  .cell.l1{background:rgba(20,184,166,.14);border-color:rgba(20,184,166,.14)}
+  .cell.l2{background:rgba(20,184,166,.30);border-color:rgba(20,184,166,.22)}
+  .cell.l3{background:rgba(20,184,166,.52);border-color:rgba(20,184,166,.34)}
+  .cell.l4{background:rgba(20,184,166,.80);border-color:rgba(20,184,166,.5)}
+  .cell.l5{background:var(--frost-teal);border-color:var(--frost-teal)}
+  .act-cap{
+    font-family:var(--mono);font-size:8px;letter-spacing:.1em;
+    text-transform:uppercase;color:var(--frost-ink-3);
+  }
+
+  /* ── bottom nav ─────────────────────────────────────── */
+  nav{
+    position:absolute;
+    left:0;right:0;bottom:0;
+    z-index:40;
+    height:58px;
+    display:grid;
+    grid-template-columns:repeat(7,1fr);
+    align-items:center;
+    background:rgba(251,251,250,.95);
+    backdrop-filter:saturate(1.4) blur(12px);
+    border-top:1px solid var(--frost-hair);
+  }
+  .nav-item{
+    position:relative;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+    height:100%;
+    font-family:var(--mono);
+    font-size:7px;
+    letter-spacing:.06em;
+    text-transform:uppercase;
+    color:var(--frost-ink-3);
+    background:none;border:0;padding:0;cursor:pointer;
+    transition:color .14s ease;
+  }
+  .nav-item:hover{color:var(--frost-ink-2)}
+  .nav-item .n-dot{
+    width:3px;height:3px;border-radius:50%;
+    background:rgba(15,23,42,.2);
+  }
+  .nav-item.active{color:var(--frost-ink)}
+  .nav-item.active .n-dot{background:var(--frost-teal);box-shadow:0 0 0 2.5px var(--frost-teal-wash)}
+  .nav-item.active::before{
+    content:"";
+    position:absolute;top:0;left:50%;transform:translateX(-50%);
+    width:16px;height:1.5px;border-radius:0 0 2px 2px;
+    background:var(--frost-teal);
+  }
+</style>
+</head>
+<body>
+<div class="phone" id="phone">
+  <div class="screen" id="screen">
+
+    <header>
+      <div class="h-left">
+        <span class="h-title">Cockpit</span>
+        <span class="h-path">/cockpit</span>
+      </div>
+      <div class="h-right">
+        <span class="live"><i></i>LIVE</span>
+        <span class="agents-count">2 AGENTS</span>
+      </div>
+    </header>
+
+    <!-- 2×2 glance grid -->
+    <div class="grid">
+      <div class="tile tile-clock">
+        <div class="stars"></div>
+        <div class="glow"></div>
+        <span class="spark" style="left:52px;top:26px"></span>
+        <span class="spark" style="left:118px;top:14px;opacity:.7"></span>
+        <span class="spark" style="left:136px;top:50px;opacity:.55"></span>
+        <div class="t-top"><span class="label on-night">Clock</span></div>
+        <div class="t-value" id="clockValue">16:03</div>
+        <div class="t-sub">Sun 25 Oct</div>
+      </div>
+
+      <div class="tile tile-agents" id="tileAgents" role="button" tabindex="0" aria-expanded="false" aria-label="Agents — 2, expand">
+        <div class="t-top">
+          <span class="label">Agents</span>
+          <span class="chev" aria-hidden="true"></span>
+        </div>
+        <div class="t-value">2</div>
+        <div class="t-sub hint" style="transition:opacity .16s ease">tap to expand</div>
+        <div class="agent-rows">
+          <div>
+            <div class="agent"><i class="dot teal"></i><b>Hermes</b><span>4m ago</span></div>
+            <div class="agent"><i class="dot rose"></i><b>Morning Cron</b><span>1h ago</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tile">
+        <div class="t-top"><span class="label">Comms</span></div>
+        <div class="t-value">0</div>
+        <div class="t-sub"><i></i>All clear</div>
+      </div>
+
+      <div class="tile">
+        <div class="t-top"><span class="label">Next up</span></div>
+        <div class="t-value sm">Team sync</div>
+        <div class="t-sub">Tue 10:00</div>
+      </div>
+    </div>
+
+    <!-- Memo board -->
+    <section class="block">
+      <div class="block-head">
+        <span class="label">Memo Board</span>
+        <div class="head-right">
+          <span class="count" id="memoCount">3</span>
+          <button class="add" id="memoAdd" title="Add memo" aria-label="Add memo">+</button>
+        </div>
+      </div>
+      <div class="panel" id="memoList">
+        <div class="memo-row">
+          <span class="memo-text">Renew crescent domain before Nov 1</span>
+          <button class="memo-x" aria-label="Delete memo">×</button>
+        </div>
+        <div class="memo-row">
+          <span class="memo-text">Ask Jason about Q4 payout split</span>
+          <button class="memo-x" aria-label="Delete memo">×</button>
+        </div>
+        <div class="memo-row">
+          <span class="memo-text">Book dentist — Thursday</span>
+          <button class="memo-x" aria-label="Delete memo">×</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mission board -->
+    <section class="block">
+      <div class="block-head">
+        <span class="label">Mission Board</span>
+        <span class="count">3</span>
+      </div>
+      <div class="missions">
+        <div class="mission">
+          <span class="mission-title">Ship name feature to prod</span>
+          <span class="pill progress">In progress</span>
+        </div>
+        <div class="mission">
+          <span class="mission-title">Draft Q4 retainer</span>
+          <span class="pill todo">Todo</span>
+        </div>
+        <div class="mission">
+          <span class="mission-title">Audit vault access</span>
+          <span class="pill blocked">Blocked</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chronology -->
+    <section class="block">
+      <div class="block-head">
+        <span class="label">Chronology</span>
+        <span class="count">7D</span>
+      </div>
+      <div class="panel" style="padding:4px 12px">
+        <div class="chrono soon"><i></i>Team sync — Tue 10:00</div>
+        <div class="chrono"><i></i>Payout approval due — Mon 3 Nov</div>
+        <div class="chrono"><i></i>Flight to HKG — Fri 18:40</div>
+      </div>
+    </section>
+
+    <!-- Activity strip -->
+    <section class="block" style="margin-top:14px">
+      <div class="block-head" style="margin-bottom:6px">
+        <span class="label">Activity</span>
+        <span class="count">7D</span>
+      </div>
+      <div class="activity">
+        <span class="act-cap">less</span>
+        <div class="cells">
+          <div class="cell"></div>
+          <div class="cell l1"></div>
+          <div class="cell l3"></div>
+          <div class="cell l2"></div>
+          <div class="cell l5"></div>
+        </div>
+        <span class="act-cap">more</span>
+      </div>
+    </section>
+
+  </div>
+
+  <nav>
+    <button class="nav-item active"><span class="n-dot"></span>COCKPIT</button>
+    <button class="nav-item"><span class="n-dot"></span>BOARD</button>
+    <button class="nav-item"><span class="n-dot"></span>CALENDAR</button>
+    <button class="nav-item"><span class="n-dot"></span>DOCS</button>
+    <button class="nav-item"><span class="n-dot"></span>VAULT</button>
+    <button class="nav-item"><span class="n-dot"></span>AGENTS</button>
+    <button class="nav-item"><span class="n-dot"></span>SETUP</button>
+  </nav>
+</div>
+
+<script>
+(function () {
+  /* ── Agents tile: inline expand ───────────────────── */
+  var tile = document.getElementById('tileAgents');
+  function toggleAgents() {
+    var open = tile.classList.toggle('open');
+    tile.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  tile.addEventListener('click', toggleAgents);
+  tile.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAgents(); }
+  });
+
+  /* ── Memos: delete + add ──────────────────────────── */
+  var list = document.getElementById('memoList');
+  var counter = document.getElementById('memoCount');
+
+  function syncMemos() {
+    var rows = list.querySelectorAll('.memo-row');
+    counter.textContent = rows.length;
+    var empty = list.querySelector('.memo-empty');
+    if (!rows.length && !empty) {
+      empty = document.createElement('div');
+      empty.className = 'memo-empty';
+      empty.textContent = 'No memos';
+      list.appendChild(empty);
+    } else if (rows.length && empty) {
+      empty.remove();
+    }
+  }
+
+  list.addEventListener('click', function (e) {
+    var btn = e.target.closest('.memo-x');
+    if (!btn) return;
+    var row = btn.closest('.memo-row');
+    row.style.maxHeight = row.offsetHeight + 'px';
+    void row.offsetHeight;
+    row.classList.add('gone');
+    setTimeout(function () { row.remove(); syncMemos(); }, 230);
+  });
+
+  document.getElementById('memoAdd').addEventListener('click', function () {
+    var empty = list.querySelector('.memo-empty');
+    if (empty) empty.remove();
+    var row = document.createElement('div');
+    row.className = 'memo-row';
+    row.innerHTML = '<span class="memo-text">New memo</span>' +
+      '<button class="memo-x" aria-label="Delete memo">×</button>';
+    list.insertBefore(row, list.firstChild);
+    syncMemos();
+  });
+})();
+</script>
+</body>
+</html>

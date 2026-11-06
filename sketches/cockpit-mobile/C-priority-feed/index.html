@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cockpit — Priority Feed</title>
+<style>
+  :root{
+    --frost-ink:#0f172a;
+    --frost-ink-2:rgba(15,23,42,.62);
+    --frost-ink-3:rgba(15,23,42,.45);
+    --frost-hair:rgba(15,23,42,.10);
+    --frost-teal:#14b8a6;
+    --frost-teal-wash:rgba(20,184,166,.10);
+    --frost-ice:#0ea5e9;
+    --frost-rose:#ef4444;
+    --frost-amber:#f59e0b;
+    --frost-canvas:#fbfbfa;
+    --panel:#ffffff;
+    --shadow:rgba(15,23,42,.10) 0 10px 30px -18px;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;
+    --row-h:64px;
+  }
+
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:#e9e9e6;
+    font-family:var(--sans);
+    color:var(--frost-ink);
+    display:flex;align-items:center;justify-content:center;
+    min-height:100vh;
+    padding:0;
+  }
+
+  /* ---------- device frame: exactly 390 x 844 ---------- */
+  .frame{
+    position:relative;
+    width:390px;height:844px;
+    background:var(--frost-canvas);
+    overflow:hidden;
+    display:flex;flex-direction:column;
+    isolation:isolate;
+  }
+  .frame::after{ /* soft canvas light, no chrome */
+    content:"";position:absolute;inset:0;pointer-events:none;z-index:0;
+    background:
+      radial-gradient(120% 60% at 50% -10%,rgba(20,184,166,.055),transparent 60%),
+      radial-gradient(90% 40% at 100% 0%,rgba(14,165,233,.045),transparent 55%);
+  }
+
+  /* ---------- header 44px ---------- */
+  header{
+    position:relative;z-index:2;
+    height:44px;flex:0 0 44px;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:0 18px;
+    border-bottom:1px solid var(--frost-hair);
+  }
+  .brand{
+    font-size:15px;font-weight:650;letter-spacing:-.015em;color:var(--frost-ink);
+    display:flex;align-items:center;gap:7px;
+  }
+  .brand .pip{
+    width:6px;height:6px;border-radius:50%;
+    background:var(--frost-teal);
+    box-shadow:0 0 0 3px var(--frost-teal-wash);
+  }
+  .path{
+    font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;
+    color:var(--frost-ink-3);
+    text-transform:lowercase;
+  }
+
+  /* ---------- status rail 30px ---------- */
+  .rail{
+    position:relative;z-index:2;
+    height:30px;flex:0 0 30px;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:0 18px;
+    border-bottom:1px solid var(--frost-hair);
+    background:rgba(255,255,255,.55);
+  }
+  .rail .cell{
+    font-family:var(--mono);font-size:9px;letter-spacing:0;
+    color:var(--frost-ink-2);white-space:nowrap;
+    font-variant-numeric:tabular-nums;
+    display:flex;align-items:center;height:11px;
+    padding-right:10px;
+    border-right:1px solid var(--frost-hair);
+  }
+  .rail .cell:last-child{border-right:0;padding-right:0}
+  .rail .cell.now{color:var(--frost-ink);font-weight:600;letter-spacing:.04em}
+
+  /* ---------- scroll body ---------- */
+  .body{
+    position:relative;z-index:1;
+    flex:1 1 auto;min-height:0;
+    display:flex;flex-direction:column;
+    overflow-y:auto;overflow-x:hidden;
+    scrollbar-width:none;-ms-overflow-style:none;
+    padding:0 16px 0;
+  }
+  .body::-webkit-scrollbar{display:none;width:0;height:0}
+
+  .eyebrow-row{
+    display:flex;align-items:center;gap:10px;
+    height:68px;flex:0 0 68px;
+    padding:0;
+  }
+  .eyebrow{
+    font-family:var(--mono);font-size:10px;font-weight:600;
+    letter-spacing:.2em;text-transform:uppercase;color:var(--frost-ink);
+  }
+  .eyebrow-rule{flex:1 1 auto;height:1px;background:var(--frost-hair)}
+  .eyebrow-count{
+    font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--frost-ink-3);
+  }
+
+  /* ---------- feed panel (one unified surface) ---------- */
+  .feed{
+    flex:0 0 auto;
+    background:var(--panel);
+    border:1px solid var(--frost-hair);
+    border-radius:12px;
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    padding-bottom:6px;
+  }
+
+  .group-head{
+    display:flex;align-items:center;justify-content:space-between;
+    height:62px;
+    padding:0 14px 0 29px;
+    background:linear-gradient(180deg,rgba(15,23,42,.024),rgba(15,23,42,0) 78%);
+  }
+  .group-head.second{border-top:1px solid var(--frost-hair)}
+  .group-head .g-label{
+    font-family:var(--mono);font-size:9px;font-weight:600;
+    letter-spacing:.14em;text-transform:uppercase;color:var(--frost-ink-3);
+  }
+  .group-head .g-count{
+    font-family:var(--mono);font-size:9px;letter-spacing:.1em;color:rgba(15,23,42,.30);
+    font-variant-numeric:tabular-nums;
+  }
+
+  .row{
+    position:relative;
+    display:flex;align-items:center;gap:11px;
+    width:100%;text-align:left;
+    height:var(--row-h);
+    padding:0 14px 0 16px;
+    background:transparent;border:0;
+    font-family:inherit;color:inherit;
+    cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:manipulation;
+    transition:background .16s ease;
+  }
+  .row + .row{border-top:1px solid var(--frost-hair)}
+  .row:active{background:rgba(15,23,42,.035)}
+  .row:focus-visible{outline:2px solid var(--frost-teal);outline-offset:-2px}
+
+  /* 2px kind bar */
+  .row .kind{
+    position:relative;flex:0 0 2px;
+    width:2px;height:30px;border-radius:1px;
+    background:var(--frost-ink-3);
+    transition:opacity .2s ease,height .2s ease;
+  }
+  .row .kind.task{background:var(--frost-teal)}
+  .row .kind.event{background:var(--frost-ice)}
+  .row .kind.deadline{background:var(--frost-amber)}
+  .row .kind.memo{background:rgba(15,23,42,.28)}
+
+  .row .text{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px}
+  .row .title{
+    font-size:14px;font-weight:600;letter-spacing:-.012em;line-height:1.15;
+    color:var(--frost-ink);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    transition:color .2s ease;
+  }
+  .row .meta{
+    font-family:var(--mono);font-size:9.5px;letter-spacing:.045em;
+    color:var(--frost-ink-3);line-height:1;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    display:flex;align-items:center;gap:6px;
+  }
+  .row .meta .sep{
+    display:inline-block;color:rgba(15,23,42,.30);
+    font-size:9.5px;line-height:1;
+  }
+  .row .flag{
+    display:inline-flex;align-items:center;gap:5px;
+  }
+  .row .flag::before{
+    content:"";width:4px;height:4px;border-radius:50%;background:currentColor;opacity:.6;
+  }
+  .row .flag.blocked{color:var(--frost-rose)}
+  .row .flag.progress{color:var(--frost-teal)}
+
+  .row .chev{
+    flex:0 0 14px;width:14px;height:14px;color:rgba(15,23,42,.28);
+    transition:transform .16s ease,color .16s ease,opacity .2s ease;
+  }
+  .row:hover .chev{color:var(--frost-ink-2);transform:translateX(2px)}
+
+  /* done state */
+  .row.done{opacity:.4}
+  .row.done .title{
+    text-decoration:line-through;
+    text-decoration-thickness:1px;
+    text-decoration-color:rgba(15,23,42,.45);
+  }
+  .row.done .kind{opacity:.55;height:18px}
+  .row.done .chev{opacity:.4}
+
+  /* ---------- activity drawer ---------- */
+  .drawer{
+    flex:0 0 auto;
+    margin-top:38px;
+    background:var(--panel);
+    border:1px solid var(--frost-hair);
+    border-radius:12px;
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    transition:box-shadow .2s ease;
+  }
+  .drawer-btn{
+    display:flex;align-items:center;gap:8px;
+    width:100%;height:56px;padding:0 14px;
+    background:transparent;border:0;cursor:pointer;
+    font-family:var(--mono);font-size:10px;letter-spacing:.045em;
+    color:var(--frost-ink-2);text-align:left;
+    font-variant-numeric:tabular-nums;
+  }
+  .drawer-btn .d-label{
+    font-weight:600;color:var(--frost-ink);letter-spacing:.1em;text-transform:uppercase;font-size:9.5px;
+  }
+  .drawer-btn .d-dot{width:5px;height:5px;border-radius:50%;background:var(--frost-teal)}
+  .drawer-btn .d-rest{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .drawer-btn .arrow{
+    font-family:var(--sans);font-size:12px;color:var(--frost-ink-3);
+    transition:transform .22s ease;
+  }
+  .drawer.open .arrow{transform:rotate(-90deg)}
+  .drawer-btn:active{background:rgba(15,23,42,.03)}
+  .drawer-btn:focus-visible{outline:2px solid var(--frost-teal);outline-offset:-2px}
+
+  .drawer-body{
+    display:grid;grid-template-rows:0fr;
+    transition:grid-template-rows .26s cubic-bezier(.3,.8,.3,1);
+  }
+  .drawer.open .drawer-body{grid-template-rows:1fr}
+  .drawer-body > .inner{overflow:hidden;min-height:0}
+  .heat-wrap{
+    padding:0 14px 12px;
+    border-top:1px solid var(--frost-hair);
+    margin-top:0;
+    opacity:0;transition:opacity .2s ease .04s;
+  }
+  .drawer.open .heat-wrap{opacity:1}
+
+  .heat-top{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:9px 0 8px;
+    font-family:var(--mono);font-size:9px;letter-spacing:.12em;text-transform:uppercase;
+    color:var(--frost-ink-3);
+  }
+  .heat-top .k{color:var(--frost-ink-2)}
+  .heat{
+    display:grid;
+    grid-template-columns:repeat(32,1fr);
+    gap:2px;
+  }
+  .heat i{
+    display:block;aspect-ratio:1/1;border-radius:1.5px;
+    background:rgba(15,23,42,.055);
+  }
+  .heat i[data-l="1"]{background:rgba(20,184,166,.22)}
+  .heat i[data-l="2"]{background:rgba(20,184,166,.42)}
+  .heat i[data-l="3"]{background:rgba(20,184,166,.68)}
+  .heat i[data-l="4"]{background:var(--frost-teal)}
+  .heat-foot{
+    display:flex;align-items:center;justify-content:space-between;
+    padding-top:9px;
+    font-family:var(--mono);font-size:9px;letter-spacing:.06em;color:rgba(15,23,42,.35);
+  }
+  .heat-foot .scale{display:flex;align-items:center;gap:3px}
+  .heat-foot .scale b{font-weight:400;font-size:8px;letter-spacing:.1em;text-transform:uppercase;color:rgba(15,23,42,.32)}
+  .heat-foot .scale i{width:7px;height:7px;border-radius:1px;background:rgba(20,184,166,.22)}
+  .heat-foot .scale i[data-l="2"]{background:rgba(20,184,166,.42)}
+  .heat-foot .scale i[data-l="3"]{background:rgba(20,184,166,.68)}
+  .heat-foot .scale i[data-l="4"]{background:var(--frost-teal)}
+
+
+
+  /* ---------- bottom nav ---------- */
+  nav{
+    position:relative;z-index:3;
+    flex:0 0 auto;
+    height:64px;
+    display:flex;align-items:stretch;
+    padding:0 6px;
+    background:rgba(251,251,250,.92);
+    backdrop-filter:blur(12px);
+    border-top:1px solid var(--frost-hair);
+  }
+  .nav-item{
+    flex:1 1 0;min-width:0;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+    background:transparent;border:0;cursor:pointer;
+    padding:0 1px;
+    font-family:var(--mono);font-size:8px;letter-spacing:.015em;
+    text-transform:uppercase;color:var(--frost-ink-3);
+    text-decoration:none;
+  }
+  .nav-item .bar{
+    width:0;height:2px;border-radius:1px;background:var(--frost-teal);
+    transition:width .2s ease;
+  }
+  .nav-item.active{color:var(--frost-ink);font-weight:600}
+  .nav-item.active .bar{width:14px}
+  .nav-item:active{color:var(--frost-ink-2)}
+  @media (prefers-reduced-motion:reduce){
+    *{transition-duration:.01ms !important;animation-duration:.01ms !important}
+  }
+  .home-ind{
+    position:absolute;left:50%;bottom:6px;transform:translateX(-50%);
+    width:104px;height:4px;border-radius:2px;background:rgba(15,23,42,.16);
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div class="frame">
+
+  <header>
+    <div class="brand"><span class="pip"></span>Cockpit</div>
+    <div class="path">/cockpit</div>
+  </header>
+
+  <div class="rail">
+    <div class="cell now">16:03</div>
+    <div class="cell">Sun 25 Oct</div>
+    <div class="cell">Full moon 100%</div>
+    <div class="cell">2 agents</div>
+    <div class="cell">0 comms</div>
+  </div>
+
+  <main class="body">
+    <div class="eyebrow-row">
+      <span class="eyebrow">Next</span>
+      <span class="eyebrow-rule"></span>
+      <span class="eyebrow-count">6 open</span>
+    </div>
+
+    <section class="feed" aria-label="Priority feed">
+
+      <div class="group-head">
+        <span class="g-label">Today</span>
+        <span class="g-count">03</span>
+      </div>
+
+      <button class="row" data-kind="deadline" aria-pressed="false">
+        <span class="kind deadline"></span>
+        <span class="text">
+          <span class="title">Payout approval due</span>
+          <span class="meta"><span>Mon 3 Nov</span><span class="sep">·</span><span>finance</span></span>
+        </span>
+        <svg class="chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+
+      <button class="row" data-kind="task" aria-pressed="false">
+        <span class="kind task"></span>
+        <span class="text">
+          <span class="title">Ship name feature to prod</span>
+          <span class="meta"><span class="flag progress">In progress</span><span class="sep">·</span><span>assigned Carson</span></span>
+        </span>
+        <svg class="chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+
+      <button class="row" data-kind="event" aria-pressed="false">
+        <span class="kind event"></span>
+        <span class="text">
+          <span class="title">Team sync</span>
+          <span class="meta"><span>Tue 10:00</span><span class="sep">·</span><span>calendar</span></span>
+        </span>
+        <svg class="chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+
+      <div class="group-head second">
+        <span class="g-label">This week</span>
+        <span class="g-count">03</span>
+      </div>
+
+      <button class="row" data-kind="memo" aria-pressed="false">
+        <span class="kind memo"></span>
+        <span class="text">
+          <span class="title">Renew crescent domain before Nov 1</span>
+          <span class="meta"><span>memo</span></span>
+        </span>
+        <svg class="chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+
+      <button class="row" data-kind="task" aria-pressed="false">
+        <span class="kind task"></span>
+        <span class="text">
+          <span class="title">Audit vault access</span>
+          <span class="meta"><span class="flag blocked">Blocked</span><span class="sep">·</span><span>Hermes</span></span>
+        </span>
+        <svg class="chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+
+      <button class="row" data-kind="event" aria-pressed="false">
+        <span class="kind event"></span>
+        <span class="text">
+          <span class="title">Flight to HKG</span>
+          <span class="meta"><span>Fri 18:40</span><span class="sep">·</span><span>travel</span></span>
+        </span>
+        <svg class="chev" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+
+    </section>
+
+    <section class="drawer" id="drawer">
+      <button class="drawer-btn" id="drawerBtn" aria-expanded="false" aria-controls="drawerBody">
+        <span class="d-dot"></span>
+        <span class="d-label">Activity</span>
+        <span class="d-rest">· 5 agents · open telemetry</span>
+        <span class="arrow">→</span>
+      </button>
+      <div class="drawer-body" id="drawerBody">
+        <div class="inner">
+          <div class="heat-wrap">
+            <div class="heat-top"><span class="k">Agent telemetry</span><span>32d</span></div>
+            <div class="heat" id="heat" aria-hidden="true"></div>
+            <div class="heat-foot">
+              <span>5 agents · 0 comms</span>
+              <span class="scale"><b>less</b><i data-l="1"></i><i data-l="2"></i><i data-l="3"></i><i data-l="4"></i><b>more</b></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <nav aria-label="Primary">
+    <a class="nav-item active" aria-current="page" href="#"><span class="bar"></span>COCKPIT</a>
+    <a class="nav-item" href="#"><span class="bar"></span>BOARD</a>
+    <a class="nav-item" href="#"><span class="bar"></span>CALENDAR</a>
+    <a class="nav-item" href="#"><span class="bar"></span>DOCS</a>
+    <a class="nav-item" href="#"><span class="bar"></span>VAULT</a>
+    <a class="nav-item" href="#"><span class="bar"></span>AGENTS</a>
+    <a class="nav-item" href="#"><span class="bar"></span>SETUP</a>
+    <div class="home-ind"></div>
+  </nav>
+
+</div>
+
+<script>
+  // ---- feed rows: tap to mark done (strike + 40%) ----
+  document.querySelectorAll('.row').forEach(function (row) {
+    row.addEventListener('click', function () {
+      var done = row.classList.toggle('done');
+      row.setAttribute('aria-pressed', done ? 'true' : 'false');
+    });
+  });
+
+  // ---- activity drawer: tap to expand heatmap ----
+  var drawer = document.getElementById('drawer');
+  var btn = document.getElementById('drawerBtn');
+  document.getElementById('drawerBody').addEventListener('transitionend', function (e) {
+    if (e.propertyName === 'grid-template-rows' && drawer.classList.contains('open')) {
+      document.querySelector('.body').scrollTop = document.querySelector('.body').scrollHeight;
+    }
+  });
+
+  btn.addEventListener('click', function () {
+    var open = drawer.classList.toggle('open');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    var body = document.querySelector('.body');
+    if (open) {
+      buildHeat();
+      // keep the expanded block fully visible: the feed slides up as the drawer opens
+      [40, 140, 300].forEach(function (t) {
+        setTimeout(function () { body.scrollTop = body.scrollHeight; }, t);
+      });
+    } else {
+      body.scrollTop = 0;
+    }
+  });
+
+  // ---- deterministic heatmap (30 x 7) ----
+  var built = false;
+  function buildHeat() {
+    if (built) return;
+    built = true;
+    var el = document.getElementById('heat');
+    var seed = 20261025;
+    function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
+    var cells = 32 * 5;
+    for (var i = 0; i < cells; i++) {
+      var v = rnd();
+      var lvl = 0;
+      if (v > 0.92) lvl = 4;
+      else if (v > 0.80) lvl = 3;
+      else if (v > 0.62) lvl = 2;
+      else if (v > 0.38) lvl = 1;
+      var d = document.createElement('i');
+      if (lvl) d.setAttribute('data-l', String(lvl));
+      el.appendChild(d);
+    }
+  }
+</script>
+</body>
+</html>

@@ -46,6 +46,12 @@ export const BLOCK_CSS = `
 .wk-blk-pill:hover { background: var(--frost-ice-wash-2); }
 .wk-blk-pill .k { font-family: var(--frost-mono); font-size: 7.5px; letter-spacing: 0.09em; color: var(--frost-ice-deep); }
 .wk-blk-pill .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* link element: pill + edit + remove, so an existing link is never a dead end */
+.wk-shortcut { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; margin: 2px 0 8px; }
+.wk-shortcut .wk-blk-pill { margin: 0; }
+.wk-sbtn { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--frost-hair); border-radius: 8px; background: var(--frost-panel-flat); font-family: var(--frost-mono); font-size: 7.5px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--frost-ink-3); cursor: pointer; }
+.wk-sbtn:hover { border-color: var(--frost-ice-deep); background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
+.wk-sbtn.danger:hover { border-color: var(--frost-rose); background: var(--frost-rose-wash); color: var(--frost-rose); }
 .wk-blk-att { display: flex; align-items: center; gap: 9px; max-width: 520px; padding: 9px 11px; margin-bottom: 8px; border: 1px solid var(--frost-hair); border-radius: 10px; background: #fff; }
 .wk-blk-att .fi { flex: none; width: 26px; height: 26px; border-radius: 7px; background: #f1f5f9; display: grid; place-items: center; font-family: var(--frost-mono); font-size: 7.5px; letter-spacing: 0.04em; color: var(--frost-ink-2); }
 .wk-blk-att .nm { font-size: 12.2px; font-weight: 520; color: var(--frost-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -53,6 +59,12 @@ export const BLOCK_CSS = `
 .wk-blk-att .open { margin-left: auto; flex: none; border: 0; background: transparent; font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--frost-ice-deep); cursor: pointer; padding: 4px 2px; }
 .wk-blk-att .open.danger { color: var(--frost-ink-3); }
 .wk-blk-att .open.danger:hover { color: #b91c1c; }
+/* Image attachments get a real thumbnail above their row: same hairline and
+   radius as the row itself, capped so a tall photo never owns the page. */
+.wk-blk-thumb { display: block; width: fit-content; max-width: 520px; margin: 0 0 8px; padding: 0; border: 1px solid var(--frost-hair); border-radius: 10px; background: #fff; overflow: hidden; cursor: zoom-in; line-height: 0; }
+.wk-blk-thumb img { display: block; max-width: 100%; max-height: 260px; object-fit: contain; }
+.wk-blk-thumb:hover { border-color: var(--frost-ice-deep); }
+.wk-blk-thumb:focus-visible { outline: 2px solid var(--frost-glow); outline-offset: 3px; }
 
 /* phone: the marks stay 14px but the hit areas grow to a thumb-sized box */
 @media (max-width: 900px) {
@@ -60,6 +72,7 @@ export const BLOCK_CSS = `
   .wk-blk-box::after { content: ""; position: absolute; inset: -9px; border-radius: 8px; }
   .wk-blk-att .open { min-height: 34px; padding: 8px 7px; font-size: 8.5px; }
   .wk-blk-att .open + .open { margin-left: 0; }
+  .wk-sbtn { min-height: 34px; padding: 8px 10px; font-size: 8.5px; }
 }
 .wk-blk-drop { display: flex; align-items: center; gap: 8px; max-width: 520px; padding: 9px 11px; border: 1px dashed var(--frost-hair); border-radius: 9px; font-size: 12px; color: var(--frost-ink-3); }
 .wk-blk-drop.over { border-color: var(--frost-ice-deep); background: var(--frost-ice-wash); color: var(--frost-ice-deep); }
@@ -73,10 +86,11 @@ export const BLOCK_CSS = `
 
 /* ------------------------------------------------------------------ types */
 
-type PillKind = "page" | "task" | "event" | "link";
+type PillKind = "page" | "folder" | "task" | "event" | "link";
 
 export function pillKind(href: string): PillKind {
   if (href.startsWith("page:") || href.startsWith("/docs?page=")) return "page";
+  if (href.startsWith("folder:")) return "folder";
   if (href.startsWith("task:") || href.startsWith("/kanban?card=")) return "task";
   if (href.startsWith("event:") || href.startsWith("/chronology?event=")) return "event";
   return "link";
@@ -92,6 +106,39 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
+}
+
+/** The four image types the docs upload allowlist accepts. */
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** True only for the raster types a browser can show inline. SVG is not on the
+    upload allowlist and never becomes an <img> here. */
+export function isImageAttachment(att: PageAttachment): boolean {
+  return IMAGE_MIMES.has((att.mime || "").trim().toLowerCase());
+}
+
+/** The file endpoint with the disposition that makes <img> render the bytes. */
+export function attachmentFileUrl(id: string): string {
+  return `/api/user/attachments/${encodeURIComponent(id)}/file?inline=1`;
+}
+
+/** Thumbnail above an image attachment's row; click opens the normal preview. */
+function AttachmentThumb({
+  att,
+  onPreview,
+}: {
+  att: PageAttachment;
+  onPreview: (att: PageAttachment, opener: HTMLElement | null) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="wk-blk-thumb"
+      onClick={(e) => onPreview(att, e.currentTarget)}
+    >
+      <img src={attachmentFileUrl(att.id)} alt={att.filename} loading="lazy" />
+    </button>
+  );
 }
 
 /**
@@ -239,6 +286,8 @@ type Props = {
   onRemoveAttachment: (att: PageAttachment) => void;
   onUpload: (blockId: string | null, picked: File[]) => void;
   onOpenHref: (href: string) => void;
+  /** Remove this block — the gutter × and the link row both call it. */
+  onRemove: () => void;
   /** Enter inside a text block: split and continue below. */
   onSplit: () => void;
   /** Backspace in an empty text block: swallow this row. */
@@ -257,6 +306,7 @@ export function BlockView({
   onRemoveAttachment,
   onUpload,
   onOpenHref,
+  onRemove,
   onSplit,
   onBackspaceEmpty,
 }: Props) {
@@ -417,25 +467,40 @@ export function BlockView({
   }
 
   if (block.type === "shortcut") {
+    /* One row: the pill opens the target, and the two controls beside it make
+       the element editable at last — change where it points, or drop it. */
     if (!block.href) {
       return (
-        <button type="button" className="wk-blk-pill" onClick={onEdit}>
-          <span className="k">LINK</span>
-          <span className="t">Pick a page, card or event…</span>
-        </button>
+        <span className="wk-shortcut">
+          <button type="button" className="wk-blk-pill" onClick={onEdit}>
+            <span className="k">LINK</span>
+            <span className="t">Pick a page, card or event…</span>
+          </button>
+          <button type="button" className="wk-sbtn danger" onClick={onRemove}>
+            {t("ws.block.remove")}
+          </button>
+        </span>
       );
     }
     const kind = pillKind(block.href);
     return (
-      <button
-        type="button"
-        className="wk-blk-pill"
-        onClick={() => onOpenHref(block.href)}
-        title={block.href}
-      >
-        <span className="k">{kind.toUpperCase()}</span>
-        <span className="t">{block.label || block.href}</span>
-      </button>
+      <span className="wk-shortcut">
+        <button
+          type="button"
+          className="wk-blk-pill"
+          onClick={() => onOpenHref(block.href)}
+          title={block.href}
+        >
+          <span className="k">{kind.toUpperCase()}</span>
+          <span className="t">{block.label || block.href}</span>
+        </button>
+        <button type="button" className="wk-sbtn" onClick={onEdit}>
+          {t("common.edit")}
+        </button>
+        <button type="button" className="wk-sbtn danger" onClick={onRemove}>
+          {t("ws.block.remove")}
+        </button>
+      </span>
     );
   }
 
@@ -456,27 +521,30 @@ export function BlockView({
         }}
       >
         {mine.map((att) => (
-          <div key={att.id} className="wk-blk-att">
-            <span className="fi" aria-hidden="true">
-              {fileKind(att)}
-            </span>
-            <span style={{ minWidth: 0 }}>
-              <span className="nm" title={att.filename} style={{ display: "block" }}>
-                {att.filename}
+          <div key={att.id}>
+            {isImageAttachment(att) ? <AttachmentThumb att={att} onPreview={onPreview} /> : null}
+            <div className="wk-blk-att">
+              <span className="fi" aria-hidden="true">
+                {fileKind(att)}
               </span>
-              <span className="mt">{fileMeta(att, t)}</span>
-            </span>
-            <button type="button" className="open" onClick={(e) => onPreview(att, e.currentTarget)}>
-              {t("ws.block.open")}
-            </button>
-            <button
-              type="button"
-              className="open danger"
-              onClick={() => onRemoveAttachment(att)}
-              aria-label={t("ws.removeFile", { name: att.filename })}
-            >
-              {t("ws.block.remove")}
-            </button>
+              <span style={{ minWidth: 0 }}>
+                <span className="nm" title={att.filename} style={{ display: "block" }}>
+                  {att.filename}
+                </span>
+                <span className="mt">{fileMeta(att, t)}</span>
+              </span>
+              <button type="button" className="open" onClick={(e) => onPreview(att, e.currentTarget)}>
+                {t("ws.block.open")}
+              </button>
+              <button
+                type="button"
+                className="open danger"
+                onClick={() => onRemoveAttachment(att)}
+                aria-label={t("ws.removeFile", { name: att.filename })}
+              >
+                {t("ws.block.remove")}
+              </button>
+            </div>
           </div>
         ))}
         <div className={`wk-blk-drop${dropOver ? " over" : ""}`}>
@@ -535,29 +603,32 @@ export function LooseFiles({
   return (
     <div>
       {files.map((att) => (
-        <div key={att.id} className="wk-blk-att">
-          <span className="fi" aria-hidden="true">
-            {fileKind(att)}
-          </span>
-          <span style={{ minWidth: 0 }}>
-            <span className="nm" title={att.filename} style={{ display: "block" }}>
-              {att.filename}
+        <div key={att.id}>
+          {isImageAttachment(att) ? <AttachmentThumb att={att} onPreview={onPreview} /> : null}
+          <div className="wk-blk-att">
+            <span className="fi" aria-hidden="true">
+              {fileKind(att)}
             </span>
-            <span className="mt">
-              {fileKind(att)} · {formatBytes(att.size)}
+            <span style={{ minWidth: 0 }}>
+              <span className="nm" title={att.filename} style={{ display: "block" }}>
+                {att.filename}
+              </span>
+              <span className="mt">
+                {fileKind(att)} · {formatBytes(att.size)}
+              </span>
             </span>
-          </span>
-          <button type="button" className="open" onClick={(e) => onPreview(att, e.currentTarget)}>
-            {t("ws.block.open")}
-          </button>
-          <button
-            type="button"
-            className="open danger"
-            onClick={() => onRemove(att)}
-            aria-label={t("ws.removeFile", { name: att.filename })}
-          >
-            {t("ws.block.remove")}
-          </button>
+            <button type="button" className="open" onClick={(e) => onPreview(att, e.currentTarget)}>
+              {t("ws.block.open")}
+            </button>
+            <button
+              type="button"
+              className="open danger"
+              onClick={() => onRemove(att)}
+              aria-label={t("ws.removeFile", { name: att.filename })}
+            >
+              {t("ws.block.remove")}
+            </button>
+          </div>
         </div>
       ))}
     </div>

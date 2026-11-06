@@ -48,6 +48,12 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
         navigateFallback: "index.html",
+        // /api/* must never get the SPA fallback: attachment files opened as a
+        // top-level document (window.open of .../file?inline=1) are navigations,
+        // and serving index.html there boots the app at the API URL — it then
+        // redirects to Cockpit instead of showing the file. Denylist sends those
+        // to the network, where Hono serves the real bytes.
+        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
             // API is never cached — auth/scope decisions must be live.
