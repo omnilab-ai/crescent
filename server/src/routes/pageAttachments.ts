@@ -18,6 +18,9 @@ import type { AppEnv } from "../lib/types.js";
    them), the disk name is a generated uuid plus a *validated* extension, and
    the client's filename never becomes a path. It only ever comes back out
    through Content-Disposition as a percent-encoded RFC 5987 value.
+
+   The agent companion (bearer token + docs scope) lives in
+   routes/agentPageAttachments.ts and reuses this file's storage + allowlist.
    -------------------------------------------------------------------------- */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -311,3 +314,23 @@ pageAttachmentRoutes.delete("/attachments/:id", requireUserSession, async (c) =>
   });
   return c.body(null, 204);
 });
+
+/* ------------------------------------------------------------------ shared */
+//
+// Additive exports for the agent-bearer companion router. Nothing above this
+// line changes: same storage instance, same directory, same allowlist, so a
+// file uploaded through /api/agent is byte-for-byte the same kind of object as
+// one uploaded through /api/user and is served with identical headers.
+
+export {
+  storage as pageAttachmentStorage,
+  MAX_BYTES,
+  ALLOWED_EXT,
+  MIME_BY_EXT,
+  uuidSchema,
+  extOf,
+  safeFilename,
+  dispositionFilename,
+  publicAttachment,
+  unlinkQuietly,
+};
