@@ -198,8 +198,10 @@ export type Card = {
   position: number;
   createdAt: string;
   updatedAt: string;
-  /** Last time the card entered a terminal state; null = never completed. */
-  completedAt?: string | null;
+  /** The recurring template this occurrence was materialised from. */
+  recurringId?: string | null;
+  /** The scheduled instant this occurrence represents. */
+  occurrenceAt?: string | null;
   /** Custom field values keyed by field id (board detail endpoint). */
   customFields?: Record<string, unknown>;
   /** Two-way relations from the symmetric `links` table, batched into the
@@ -209,6 +211,33 @@ export type Card = {
   /** Comment count batched into the board payload; the card face shows a
    *  pill only when >= 1. */
   commentCount?: number;
+  unreadCommentCount?: number;
+};
+
+/**
+ * A recurring task TEMPLATE — the series object the owner manages. Cards are
+ * occurrences, never templates.
+ */
+export type RecurringTask = {
+  id: string;
+  boardId: string;
+  title: string;
+  description: string | null;
+  column: CardColumn;
+  priority: number;
+  tags: string[];
+  assignees: string[];
+  rule: "daily" | "weekly" | "monthly" | "monthly-weekday" | "yearly";
+  interval: number;
+  weekday: number | null;
+  occurrence: number | null;
+  until: string | null;
+  /** Computed, never user-typed. */
+  startsAt: string;
+  nextAt: string;
+  paused: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type CardComment = {
@@ -256,7 +285,7 @@ export type CockpitEvent = {
   id: string;
   title: string;
   starts_at: string;
-  kind: "event" | "reminder";
+  kind: "event" | "reminder" | "deadline";
   /** The Command Deck timeline needs the end of a block to draw its duration
    *  and to decide whether it is done; older rows carry null. */
   ends_at?: string | null;
@@ -270,6 +299,16 @@ export type CockpitEvent = {
   notes?: string | null;
   color?: string | null;
   timezone?: string | null;
+};
+
+/** The card column a deleted linked event clears, as the DELETE endpoint reports it. */
+export type ClearedTaskField = "remind_at" | "due_date";
+
+/** DELETE /api/user/events/:id — the response carries the card field it cleared. */
+export type EventDeleteResult = {
+  deleted?: boolean;
+  id?: string;
+  clearedTaskField?: ClearedTaskField | null;
 };
 
 /** One user-defined priority level (`user_prefs.prefs.priorities`). */
@@ -332,8 +371,6 @@ export type CockpitData = {
     open_cards: number;
     due_today: number;
     unread: number;
-    /** Cards moved to Done since local midnight — the queue ring's numerator. */
-    done_today?: number;
     crew_online: number;
     crew_total: number;
   };

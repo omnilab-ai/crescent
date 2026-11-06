@@ -14,9 +14,8 @@
  * same request, and a stale "which lane is closed" answer would silently
  * resurrect finished tasks into a reminder feed.
  */
-import { and, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { boardStatuses, cards, type CardColumn } from "../db/schema.js";
+import { boardStatuses, type CardColumn } from "../db/schema.js";
 
 export async function loadClosedStatusKeys(): Promise<CardColumn[]> {
   const rows = await db
@@ -49,31 +48,6 @@ export async function loadClosedStatusKeys(): Promise<CardColumn[]> {
   // the legacy union; every value here comes from a status row, which is the
   // only source cards.column is ever written from.
   return [...closed] as CardColumn[];
-}
-
-/**
- * One-off, idempotent backfill for `completed_at`.
- *
- * The stamp only landed once the closed-state rule existed, so cards that
- * were already in a closed state before that have no completion moment and
- * silently fall out of every "finished" count (Done · 7d, the cockpit ring)
- * — while still counting as closed for Open. `updated_at` is the closest
- * thing such a row has to a finish moment: it moves for unrelated edits, but
- * for a card nobody has touched since it finished it IS the finish.
- *
- * Guarded by `completed_at IS NULL`, so the boot run — and every run after
- * it — is a no-op on rows that already carry a stamp. Never fatal.
- * Returns how many rows were stamped.
- */
-export async function backfillCompletedAt(): Promise<number> {
-  const closedKeys = await loadClosedStatusKeys();
-  if (closedKeys.length === 0) return 0;
-  const rows = await db
-    .update(cards)
-    .set({ completedAt: sql`updated_at` })
-    .where(and(isNull(cards.completedAt), inArray(cards.column, closedKeys)))
-    .returning({ id: cards.id });
-  return rows.length;
 }
 
 /** Every board's statuses, keyed by board id — for surfaces that need labels. */

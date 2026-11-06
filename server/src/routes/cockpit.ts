@@ -118,24 +118,11 @@ cockpitRoutes.get("/cockpit", async (c) => {
     .from(messages)
     .where(and(eq(messages.ownerId, user.id), isNull(messages.readAt)));
 
-  // Cards finished since local midnight — the queue's ring reads "done vs
-  // done + still due", which needs a real completion count rather than a
-  // decorative number. Counted from completed_at (the moment the card entered
-  // a terminal state), not updated_at, which moves for unrelated edits.
-  // A finished card IS in a closed state, so this counts IN closedKeys —
-  // `notInArray` (the open-card filter's shape, copied here by mistake in
-  // stage 12) excluded every card it should have counted and pinned the ring
-  // to zero. Found by the stage-12C reviewer; proven at API+DB level.
-  const [doneTodayRow] = await db
-    .select({ value: count() })
-    .from(cards)
-    .where(and(isNull(cards.archivedAt), inArray(cards.column, closedKeys), gte(cards.completedAt, day.start)));
-
   // ---- reminders today: open cards carrying a remind_at inside the day ----
   // The "reminders today" tile merges these with the calendar's reminder-kind
   // events (the client already expands those into its flight-plan blocks, so
-  // it folds them in itself). Only open cards count — a done card's reminder
-  // has already been answered.
+  // it folds them in itself). Only open cards count — a closed card's reminder
+  // is no longer active.
   const reminderCardRows = await db
     .select({
       id: cards.id,
@@ -421,7 +408,6 @@ cockpitRoutes.get("/cockpit", async (c) => {
       open_cards: pendingRow?.value ?? 0,
       due_today: dueTodayRow?.value ?? 0,
       unread: unreadRow?.value ?? 0,
-      done_today: doneTodayRow?.value ?? 0,
       crew_online: telemetry.filter((a) => a.last_at && now.getTime() - Date.parse(a.last_at) < 15 * 60_000)
         .length,
       crew_total: crew.length,

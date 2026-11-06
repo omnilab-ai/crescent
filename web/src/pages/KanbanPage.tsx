@@ -17,6 +17,7 @@ import { Modal } from "../components/Modal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CardPeek } from "../components/CardPeek";
 import { RecurringTaskPopup } from "../components/RecurringTaskPopup";
+import { RecurringManager } from "../components/RecurringManager";
 import { LinkChip } from "../components/LinkChips";
 import { SelectSheet } from "../components/SelectSheet";
 import { DatePicker } from "../components/DatePicker";
@@ -310,18 +311,21 @@ type TableColumnDef = {
   floor: number;
   /** px the column's content needs, padding + safety margin included */
   intrinsic: number;
+  /** auto-fit ceiling: a long value wraps inside the cell instead of
+      blowing the column out to the full table width */
+  cap: number;
 };
 
 const TABLE_COLS: TableColumnDef[] = [
-  { code: "id", label: "ID", share: 0.05, floor: 60, intrinsic: 132 },
-  { code: "task", label: "Task", share: 0.4, floor: 240, intrinsic: 240 },
-  { code: "description", label: "Description", share: 0.09, floor: 80, intrinsic: 128 },
-  { code: "status", label: "Status", share: 0.0625, floor: 80, intrinsic: 148 },
-  { code: "priority", label: "Priority", share: 0.0625, floor: 80, intrinsic: 148 },
-  { code: "due", label: "Due", share: 0.065, floor: 80, intrinsic: 144 },
-  { code: "remind", label: "Remind", share: 0.085, floor: 80, intrinsic: 196 },
-  { code: "assigned", label: "Assigned", share: 0.14, floor: 80, intrinsic: 148 },
-  { code: "actions", label: "", share: 0.045, floor: 80, intrinsic: 60 },
+  { code: "id", label: "ID", share: 0.05, floor: 60, intrinsic: 132, cap: 220 },
+  { code: "task", label: "Task", share: 0.4, floor: 240, intrinsic: 240, cap: 480 },
+  { code: "description", label: "Description", share: 0.09, floor: 80, intrinsic: 128, cap: 360 },
+  { code: "status", label: "Status", share: 0.0625, floor: 80, intrinsic: 148, cap: 240 },
+  { code: "priority", label: "Priority", share: 0.0625, floor: 80, intrinsic: 148, cap: 220 },
+  { code: "due", label: "Due", share: 0.065, floor: 80, intrinsic: 144, cap: 240 },
+  { code: "remind", label: "Remind", share: 0.085, floor: 80, intrinsic: 196, cap: 300 },
+  { code: "assigned", label: "Assigned", share: 0.14, floor: 80, intrinsic: 148, cap: 320 },
+  { code: "actions", label: "", share: 0.045, floor: 80, intrinsic: 60, cap: 140 },
 ];
 
 /** every column the Fields picker may toggle; task is never hideable and
@@ -335,6 +339,11 @@ const TABLE_HIDEABLE = new Set([
   "remind",
   "assigned",
 ]);
+
+/** mirrors .kb-table's min-width in the sheet CSS: the auto-fit defaults
+    never total less than this, so the colgroup sum always matches the
+    table's used width. */
+const TABLE_MIN_W = 940;
 
 /** the default-share table width that keeps every visible column at or above
     its intrinsic minimum: the widest `intrinsic / effective-share` ratio. */
@@ -372,6 +381,119 @@ function scaleWidths(
       cols.find((c) => c.code === widest)?.floor ?? 0,
       out[widest] + (total - acc)
     );
+  }
+  return out;
+}
+
+/**
+ * Raise a width set to `target` px WITHOUT breaking a cap: the headroom each
+ * column still has under its own cap is handed out first, in proportion to
+ * that headroom, so a long value never grows its column just because the
+ * sheet has room left over. Only when every cap is already full (a sheet
+ * wider than the sum of the caps) does the remainder land uncapped — the
+ * colgroup's px sum has to reach the table's used width, or the browser
+ * re-distributes it and the resize handle drifts away from the cursor.
+ */
+function fillWidths(
+  cols: TableColumnDef[],
+  widths: Record<string, number>,
+  target: number
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const c of cols) out[c.code] = widths[c.code] ?? c.floor;
+  let need = target - cols.reduce((s, c) => s + out[c.code], 0);
+  while (need > 0) {
+    const room = cols.reduce((s, c) => s + Math.max(0, c.cap - out[c.code]), 0);
+    if (room <= 0) break;
+    const give = Math.min(need, room);
+    let placed = 0;
+    for (const c of cols) {
+      const head = c.cap - out[c.code];
+      if (head <= 0) continue;
+      const add = Math.min(head, Math.floor((give * head) / room));
+      out[c.code] += add;
+      placed += add;
+    }
+    if (placed === 0) {
+      /* every proportional share rounded down to nothing: one px to the
+         column with the most room keeps the total exact */
+      const hungriest = cols.reduce((best, c) =>
+        c.cap - out[c.code] > best.cap - out[best.code] ? c : best
+      );
+      out[hungriest.code] += 1;
+      placed = 1;
+    }
+    need -= placed;
+  }
+  return need > 0 ? scaleWidths(cols, out, target) : out;
+}
+
+/** auto-fit samples a spread of rows, not the whole sheet — twelve rows
+    read as representative without an O(n) probe on a long list. */
+const FIT_SAMPLE_ROWS = 12;
+
+/**
+ * Auto-fit: clone a sample of rows (plus the header) into a hidden
+ * AUTO-layout probe so the browser sizes each column to the content it
+ * actually holds. Inputs carry their value as a property, not an attribute,
+ * so each clone's inputs are swapped for spans that copy the original's
+ * computed font, padding and border; chips and triggers contribute their
+ * real boxes. Returns raw px per visible column code — the caller applies
+ * the floor/cap clamp.
+ */
+function measureFittedWidths(
+  table: HTMLTableElement,
+  cols: TableColumnDef[]
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  const body = table.tBodies[0];
+  const rows = body ? Array.from(body.rows) : [];
+  const step = Math.max(1, Math.ceil(rows.length / FIT_SAMPLE_ROWS));
+  const sampled = rows.filter((_, i) => i % step === 0).slice(0, FIT_SAMPLE_ROWS);
+  const probe = document.createElement("table");
+  probe.className = "kb-table";
+  probe.style.position = "fixed";
+  probe.style.left = "-10000px";
+  probe.style.top = "0";
+  probe.style.visibility = "hidden";
+  probe.style.pointerEvents = "none";
+  probe.style.width = "max-content";
+  probe.style.minWidth = "0";
+  probe.style.tableLayout = "auto";
+  if (table.tHead) probe.appendChild(table.tHead.cloneNode(true));
+  for (const row of sampled) {
+    const clone = row.cloneNode(true) as HTMLTableRowElement;
+    const origInputs = row.querySelectorAll<HTMLInputElement>("input.cell-input");
+    const cloneInputs = clone.querySelectorAll<HTMLInputElement>("input.cell-input");
+    cloneInputs.forEach((inp, i) => {
+      const orig = origInputs[i];
+      if (!orig) return;
+      const cs = window.getComputedStyle(orig);
+      const span = document.createElement("span");
+      span.style.cssText =
+        `display:inline-block;white-space:pre;font:${cs.font};` +
+        `letter-spacing:${cs.letterSpacing};padding:${cs.padding};border:${cs.border};`;
+      span.textContent = orig.value || orig.placeholder || " ";
+      inp.replaceWith(span);
+    });
+    probe.appendChild(clone);
+  }
+  /* mounted inside .kb-page, not body: the board's --kb-* tokens (mono font,
+     hairlines) are declared on that element, and a probe outside it would
+     measure chips and row ids in the wrong typeface */
+  const root = table.closest(".kb-page");
+  (root instanceof HTMLElement ? root : document.body).appendChild(probe);
+  try {
+    for (let i = 0; i < cols.length; i += 1) {
+      let w = 0;
+      for (const row of probe.rows) {
+        const cell = row.cells[i];
+        if (cell) w = Math.max(w, cell.getBoundingClientRect().width);
+      }
+      if (w > 0) out[cols[i].code] = Math.ceil(w);
+    }
+  } finally {
+    probe.remove();
   }
   return out;
 }
@@ -668,6 +790,13 @@ const PAGE_CSS = `
 }
 .kb-menu { left: 0; }
 .kb-menu--right { right: 0; }
+/* card-face Move menu flipped above the button when the lane body has no room
+   below it (placement measured from live rects, see the layout effect).
+   Only the anchor edge moves — the sheet's surface is untouched. */
+.kb-menu.kb-menu--up {
+  top: auto;
+  bottom: calc(100% + 7px);
+}
 .kb-menu button {
   appearance: none;
   display: flex;
@@ -777,6 +906,18 @@ const PAGE_CSS = `
   transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 .kb-tbtn svg { width: 14px; height: 14px; }
+.kb-tbtn-wide {
+  width: auto;
+  padding: 0 10px;
+  gap: 6px;
+  grid-auto-flow: column;
+}
+.kb-tbtn-wide span {
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
 .kb-tbtn:hover,
 .kb-tbtn.kb-open {
   border-color: var(--kb-ice);
@@ -930,7 +1071,7 @@ const PAGE_CSS = `
 
 .kb-ticker {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   border: 1px solid var(--kb-hair);
   border-radius: 8px;
@@ -1537,6 +1678,16 @@ const PAGE_CSS = `
     0 24px 40px -26px rgba(14, 42, 70, 0.5);
 }
 .kb-card.is-dragging { opacity: 0.45; transform: none; }
+/* ---------- move menu: stacking ----------
+   A card is an unranked sibling inside .kb-col-body, so it painted in DOM
+   order: the Move menu of card N (z-index 70, but inside card N's own painting
+   context) sat UNDER cards N+1..N+n of the same lane. Ranking the owning card
+   above its siblings — and, mirroring .kb-col:has(.kb-state-ed) above, lifting
+   that one lane above its neighbours — puts the open sheet on top of every
+   card in the lane without touching the menu's own z-index. The class is
+   applied from moveMenuCardId, so closing the menu drops the rank with it. */
+.kb-card.is-menu-open { z-index: 30; }
+.kb-col:has(.kb-card.is-menu-open) { z-index: 20; }
 
 .kb-card-top {
   display: flex;
@@ -1547,6 +1698,12 @@ const PAGE_CSS = `
      overlaps a chip; chips wrap beneath/left of it */
   padding-right: 60px;
   max-width: 100%;
+  /* the pinned .kb-id-tag is out of flow, so a card with no chips would
+     collapse this row to 0px and the title's first line would start ABOVE
+     the tag's bottom border (F43B: title glyphs painting over the chip).
+     The row is the chip row — it always reserves at least the tag's own
+     height, so the title begins structurally below it on every card. */
+  min-height: 16px;
 }
 .kb-card-title {
   margin: 0;
@@ -1571,7 +1728,10 @@ const PAGE_CSS = `
 .kb-card-links { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 
 /* task code — pinned to the card's top-right corner (positioning context is
-   .kb-card), so any number of chips can wrap without pushing it down a row */
+   .kb-card), so any number of chips can wrap without pushing it down a row.
+   line-height pins its box at 14px so .kb-card-top's min-height reservation
+   is guaranteed to cover it — no inherited line-height can make the tag
+   taller than the row that reserves space for it. */
 .kb-id-tag {
   position: absolute;
   top: 10px;
@@ -1579,6 +1739,7 @@ const PAGE_CSS = `
   flex: none;
   font-family: var(--kb-mono);
   font-size: 8px;
+  line-height: 1.25;
   letter-spacing: 0.08em;
   color: var(--kb-ink-4);
   border: 1px solid var(--kb-hair-soft);
@@ -1655,44 +1816,12 @@ const PAGE_CSS = `
     0 24px 40px -26px rgba(14, 42, 70, 0.5);
 }
 
-/* ---------- unread · blue glow ----------
+/* ---------- unread ----------
    An unread card is one the signed-in person has not opened since it last
-   changed. The glow is an OUTSET ring, never inset: the blocked amber rail and
-   the priority frame are inset, so an inset blue would fight them. Opening the
-   card fires the read stamp and the ring is gone in place. These rules sit
-   after both .kb-card:hover and .kb-card.is-blocked so they win at equal
-   specificity, and the blocked+unread pair repeats the amber rail on purpose.
+   changed. It gets no card-level cue: the unread signal is the coloured
+   unread-comment pill in the move row. The is-unread class stays on the
+   article because the table view keys off the same flag.
    ------------------------------------------------------------------------ */
-.kb-card.is-unread {
-  border-color: var(--kb-ice);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--kb-ice) 34%, transparent),
-    0 0 16px 2px color-mix(in srgb, var(--kb-ice-bright) 34%, transparent),
-    0 1px 2px rgba(15, 32, 52, 0.04);
-}
-.kb-card.is-unread:hover {
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--kb-ice) 46%, transparent),
-    0 0 18px 3px color-mix(in srgb, var(--kb-ice-bright) 44%, transparent),
-    0 4px 8px rgba(15, 32, 52, 0.08),
-    0 24px 40px -26px rgba(14, 42, 70, 0.5);
-}
-.kb-card.is-blocked.is-unread {
-  border-color: var(--kb-ice);
-  box-shadow:
-    inset 2px 0 0 var(--kb-amber),
-    0 0 0 2px color-mix(in srgb, var(--kb-ice) 34%, transparent),
-    0 0 16px 2px color-mix(in srgb, var(--kb-ice-bright) 34%, transparent),
-    0 1px 2px rgba(15, 32, 52, 0.04);
-}
-.kb-card.is-blocked.is-unread:hover {
-  box-shadow:
-    inset 2px 0 0 var(--kb-amber),
-    0 0 0 2px color-mix(in srgb, var(--kb-ice) 46%, transparent),
-    0 0 18px 3px color-mix(in srgb, var(--kb-ice-bright) 44%, transparent),
-    0 4px 8px rgba(15, 32, 52, 0.08),
-    0 24px 40px -26px rgba(14, 42, 70, 0.5);
-}
 .kb-chip--blocked {
   flex: none;
   display: inline-flex;
@@ -1743,31 +1872,25 @@ const PAGE_CSS = `
 
 .kb-card-move {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
   border-top: 1px solid var(--kb-hair-soft);
   padding-top: 7px;
 }
-.kb-move-label {
-  font-family: var(--kb-mono);
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--kb-ink-4);
-}
-/* comment count on the card face — display-only pill, left of the move row */
+/* unread-comment count on the card face — display-only pill, left of the move
+   row. Tinted from the board's sky/ice tokens so it reads as "new". */
 .kb-comment-pill {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3px;
   padding: 2px 6px;
-  border: 1px solid var(--kb-hair);
+  border: 1px solid color-mix(in srgb, var(--kb-ice) 40%, transparent);
   border-radius: 4px;
-  background: var(--kb-panel-2);
-  color: var(--kb-ink-3);
+  background: color-mix(in srgb, var(--kb-ice-bright) 16%, var(--kb-panel));
+  color: var(--kb-ice-deep);
   font-family: var(--kb-mono);
   font-size: 9px;
   letter-spacing: 0.04em;
@@ -1779,6 +1902,7 @@ const PAGE_CSS = `
 }
 .kb-move-btn {
   appearance: none;
+  position: relative;
   padding: 2px 8px;
   border: 1px solid var(--kb-hair);
   border-radius: 4px;
@@ -1794,6 +1918,69 @@ const PAGE_CSS = `
   border-color: rgba(14, 165, 233, 0.45);
   background: #f0faff;
   color: var(--kb-ice-deep);
+}
+/* the visible pill stays ~16px tall; the transparent plate grows the hit box
+   to a measured 47 x 28 so the Move control clears 28 x 28 on desktop without
+   adding height to every card (the foot row stays 27px). The plate stays
+   inside the card's 10px bottom and 11px right padding, so it never reaches
+   the card edge or the next card in the lane. */
+.kb-move-btn::after {
+  content: "";
+  position: absolute;
+  inset: -7px -4px;
+  border-radius: 6px;
+}
+/* comment counts on the card face: the total first (hollow bubble, quiet),
+   then the existing unread pill (solid bubble, ice). Display-only, so the
+   cluster is neither a hit target nor a tab stop — a press falls through to
+   the card surface and opens the peek like any other foot-row space. */
+.kb-card-counts {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.kb-count-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 4px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.kb-count-pill svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+/* nothing to count: the numeral keeps its ink so it stays AA (4.83:1 on the
+   card), only the chip container dissolves — a board of thirty outlined "0"
+   pills would tile the deck badly. */
+.kb-count-pill.is-empty {
+  border-color: transparent;
+  background: transparent;
+}
+/* scoped to the card face: the Move control sits at the right end of the foot
+   row by the auto margin, which keeps it in normal flow and leaves
+   .kb-fields-wrap as the popover's containing block. The toolbar's own
+   .kb-fields-wrap (and its popovers) are untouched. */
+.kb-card-move .kb-fields-wrap {
+  margin-left: auto;
+  flex: none;
 }
 
 /* ---------- table view: console sheet ---------- */
@@ -1838,12 +2025,6 @@ const PAGE_CSS = `
   text-transform: uppercase;
   color: var(--kb-ink-2);
 }
-.kb-sheet-hd .kb-hint {
-  font-family: var(--kb-mono);
-  font-size: 9.5px;
-  color: var(--kb-ink-4);
-  white-space: nowrap;
-}
 .kb-sheet-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -1886,11 +2067,12 @@ const PAGE_CSS = `
 .kb-etch { color: var(--kb-hair-strong); padding: 0 4px; font-weight: 400; }
 /* stage 30b: the resize grab strip on every header cell's right boundary.
    Invisible until the header is hovered, --kb-ice while dragging; the last
-   column's strip still works (it just moves the column alone). */
+   column's strip still works (it just moves the column alone). Kept inside
+   the cell so the header never reports scroll overflow of its own. */
 .kb-col-resize {
   position: absolute;
   top: 0;
-  right: -4px;
+  right: 0;
   bottom: 0;
   width: 8px;
   cursor: col-resize;
@@ -2019,7 +2201,6 @@ const PAGE_CSS = `
 
 /* date cells: the DatePicker chip reads as a quiet cell until hovered, and an
    empty value renders as the muted "Not set" tag instead of a dead input */
-.kb-table .kb-cell-date .dp-trigger { padding: 4px 8px; }
 .kb-table .kb-cell-date .dp-value { font-size: 10px; }
 
 /* row delete: a quiet 30px icon button, rose only on hover/focus */
@@ -2052,7 +2233,8 @@ const PAGE_CSS = `
 .kb-row-del svg { display: block; }
 
 /* table cells: the sheet trigger reads as a quiet cell until hovered */
-.kb-table .kb-cell-ss .ss-trigger {
+.kb-table .kb-cell-ss .ss-trigger,
+.kb-table .kb-cell-date .dp-trigger {
   min-height: 30px;
   padding: 4px 8px;
   border-color: transparent;
@@ -2060,6 +2242,18 @@ const PAGE_CSS = `
   background: transparent;
   box-shadow: none;
   font-size: 12px;
+  overflow: hidden;
+}
+/* long assignee names / date strings must ellipsis inside their cell, never
+   widen it (the no-clipping acceptance test measures scrollWidth per cell) */
+.kb-table .kb-cell-ss .ss-value,
+.kb-table .kb-cell-ss .ss-chips,
+.kb-table .kb-cell-date .dp-value,
+.kb-table .kb-cell-date .dp-notset {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .kb-table .kb-cell-ss .ss-trigger:hover:not(:disabled) {
   border-color: var(--kb-hair);
@@ -2542,7 +2736,7 @@ const PAGE_CSS = `
   .fc-page.kb-page { padding: 16px 14px 22px; gap: 12px; }
   .kb-ribbon { padding: 8px 9px; gap: 8px; }
   .kb-search { order: 9; }
-  /* four tiles, two per row: equal cells, no tile spanning both columns */
+  /* three tiles, two per row: equal cells, no tile spanning both columns */
   .kb-ticker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kb-arcs { display: none; }
   .kb-page .kb-board {
@@ -2559,7 +2753,6 @@ const PAGE_CSS = `
     scroll-snap-align: start;
   }
   .kb-col::after { display: none; }
-  .kb-sheet-hd .kb-hint { display: none; }
   .kb-sheet-ft .kb-ft-views { display: none; }
   /* rename field and relation chips stay inside a 390px column */
   .kb-tab-rename { min-width: 76px; max-width: 132px; }
@@ -2665,6 +2858,11 @@ const PAGE_CSS = `
   .kb-split-caret { width: 38px; }
   .kb-split-menu button { min-height: 44px; }
   .kb-menu button { min-height: 44px; }
+  /* the card face's Move control: the 44px box IS the target here, so the
+     desktop hit plate is retired (inset: 0 adds no ring) and the label stays
+     centred. Counts stay 9px and beside it. */
+  .kb-move-btn { min-height: 44px; padding: 2px 12px; }
+  .kb-move-btn::after { inset: 0; }
   /* filter / sort rules: attr + op share the first line at touch size, then the
      value and its remove control; every cell is the same 44px tall */
   /* attr + op own the first line, the value and its remove control the second */
@@ -2823,6 +3021,13 @@ export function KanbanPage() {
   const appliedCardRef = useRef<string | null>(null);
   const probingCardRef = useRef<string | null>(null);
   const linkWatchdogRef = useRef<number | null>(null);
+  /* The card the owner just closed. CardPeek owns its own history entry so
+     that Back closes the dock instead of leaving the page — which means
+     closing runs history.back(), landing on the very ?card= URL that opened
+     it. The router re-resolves that param and the link probe would open the
+     dock again, forever (close → back → same URL → reopen). Remembering the
+     id here makes the probe ignore it until the owner opens something. */
+  const closedCardRef = useRef<string | null>(null);
   const cardParamRef = useRef<string | null>(searchParams.get("card"));
   useEffect(() => {
     cardParamRef.current = searchParams.get("card");
@@ -2834,6 +3039,10 @@ export function KanbanPage() {
         window.clearTimeout(linkWatchdogRef.current);
         linkWatchdogRef.current = null;
       }
+    } else if (closedCardRef.current && cardParamRef.current !== closedCardRef.current) {
+      /* A different card was linked after the owner closed the last one:
+         that is a fresh intent, never the reopen we are guarding against. */
+      closedCardRef.current = null;
     }
   }, [searchParams]);
 
@@ -3130,6 +3339,13 @@ export function KanbanPage() {
   useEffect(() => {
     const wanted = searchParams.get("card");
     if (!wanted) return;
+    /* The owner just closed this exact card. A dock's history.back() leaves
+       this param behind, so honouring it would reopen the dock immediately
+       after every close — drop it instead. */
+    if (closedCardRef.current === wanted) {
+      dropCardParam();
+      return;
+    }
     if (appliedCardRef.current === wanted) return;
     if (pendingCard?.id === wanted) return; // resolved, waiting on its board
     if (loading) return; // the board list is still in flight
@@ -3209,6 +3425,10 @@ export function KanbanPage() {
   const splitCaretRef = useRef<HTMLButtonElement | null>(null);
   /* 27b mounts <RecurringTaskPopup/> where this flag is read. */
   const [recurOpen, setRecurOpen] = useState(false);
+  /* the template manager, reachable from the toolbar and from an occurrence's
+     RPT chip; focusId highlights the template the chip pointed at. */
+  const [recurManagerOpen, setRecurManagerOpen] = useState(false);
+  const [recurFocusId, setRecurFocusId] = useState<string | null>(null);
 
   /* ---------- the per-lane state editor (gear in the column header) ---------- */
   /** key of the lane being edited; null = closed. */
@@ -3288,6 +3508,64 @@ export function KanbanPage() {
   const [fieldsMenuOpen, setFieldsMenuOpen] = useState(false);
   const fieldsWrapRef = useRef<HTMLSpanElement | null>(null);
   const fieldsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  /* card-face Move menu: one open at a time, keyed by card id */
+  const [moveMenuCardId, setMoveMenuCardId] = useState<string | null>(null);
+  const moveMenuWrapRef = useRef<HTMLSpanElement | null>(null);
+  const moveMenuRef = useRef<HTMLDivElement | null>(null);
+  /** measured placement for the open Move sheet: `up` flips it above the
+      button when the lane body has no room below, `left` is the horizontal
+      offset (px, from the button wrap's left edge) that keeps the sheet inside
+      the lane body — the body scrolls and clips, and its fixed-height deck must
+      stay that way, so the sheet is placed inside it instead of unclipping. */
+  const [moveMenuPlace, setMoveMenuPlace] = useState<{ up: boolean; left: number }>({
+    up: false,
+    left: 0,
+  });
+  useLayoutEffect(() => {
+    if (!moveMenuCardId) {
+      setMoveMenuPlace((prev) => (prev.up || prev.left ? { up: false, left: 0 } : prev));
+      return;
+    }
+    const menu = moveMenuRef.current;
+    const wrap = moveMenuWrapRef.current;
+    if (!menu || !wrap) return;
+    /* Measured against the lane body's padding box — that is the box the body
+       clips at (overflow-y: auto also clips x), so keeping the sheet inside it
+       is what "visible on every lane, first and last card" means in practice.
+       Runs as a layout effect (before paint) and again on any scroll/resize
+       while open, so the sheet tracks its button when the lane scrolls. */
+    const place = () => {
+      const m = menu.getBoundingClientRect();
+      const w = wrap.getBoundingClientRect();
+      const bodyEl = wrap.closest<HTMLElement>(".kb-col-body");
+      const body = bodyEl?.getBoundingClientRect() ?? null;
+      const gap = 7;
+      /* a small breathing margin, but never more than the clip can spare:
+         in a minimum-width lane the sheet is nearly as wide as the body */
+      const slack = body ? body.width - m.width : window.innerWidth - m.width;
+      const edge = Math.max(0, Math.min(6, slack / 2));
+      const below = (body ? body.bottom : window.innerHeight) - w.bottom;
+      const above = w.top - (body ? body.top : 0);
+      const need = m.height + gap + edge;
+      const up = below < need && above > below;
+      const clipL = (body ? body.left : 0) + edge;
+      const clipR = (body ? body.right : window.innerWidth) - edge;
+      let left = 0; /* natural anchor: .kb-menu { left: 0 } on the wrap */
+      if (w.left + left + m.width > clipR) left = clipR - m.width - w.left;
+      if (w.left + left < clipL) left = clipL - w.left;
+      const next = { up, left: Math.round(left) };
+      setMoveMenuPlace((prev) =>
+        prev.up === next.up && prev.left === next.left ? prev : next
+      );
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [moveMenuCardId]);
   /** live px widths while a resize drag (or keyboard nudge burst) is in
       flight; committed to the view's config on pointer-up / debounce. */
   const [liveWidths, setLiveWidths] = useState<Record<string, number> | null>(null);
@@ -3297,6 +3575,24 @@ export function KanbanPage() {
   const [draggingCode, setDraggingCode] = useState<string | null>(null);
   /** trailing debounce so a keyboard burst sends one PATCH, not sixteen */
   const widthSaveTimer = useRef<number | null>(null);
+  /** the sheet the table scrolls in, so auto-fit widths can fill it exactly */
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  /** content-measured default widths per code (auto-fit), null until the
+      off-screen probe has run; only consulted while the owner has NOT
+      dragged — stored widths always win, so a deliberate resize is safe */
+  const [fitWidths, setFitWidths] = useState<Record<string, number> | null>(null);
+  /** the sheet's inner width, so the defaults can fill it without the
+      browser re-distributing col widths (which would drag handles away
+      from the cursor mid-resize) */
+  const [sheetWidth, setSheetWidth] = useState(0);
+  /* liveWidths is a transient drag artefact of ONE view: a view switch
+     (including the one the PATCH itself triggers) must drop it, or Inbox's
+     in-flight drag would paint over Urgent's table until a reload */
+  useEffect(() => {
+    setLiveWidths(null);
+    setDraggingCode(null);
+    dragRef.current = null;
+  }, [activeView?.id]);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement | null>(null);
 
@@ -3424,7 +3720,14 @@ export function KanbanPage() {
   }, [renamingViewId]);
 
   useEffect(() => {
-    if (!addViewMenuOpen && !viewMenuOpen && !splitMenuOpen && !fieldsMenuOpen) return;
+    if (
+      !addViewMenuOpen &&
+      !viewMenuOpen &&
+      !splitMenuOpen &&
+      !fieldsMenuOpen &&
+      !moveMenuCardId
+    )
+      return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (splitMenuOpen) splitCaretRef.current?.focus();
@@ -3433,6 +3736,7 @@ export function KanbanPage() {
         setViewMenuOpen(false);
         setSplitMenuOpen(false);
         setFieldsMenuOpen(false);
+        setMoveMenuCardId(null);
       }
     };
     const onDown = (e: MouseEvent) => {
@@ -3449,6 +3753,9 @@ export function KanbanPage() {
       if (fieldsWrapRef.current && !fieldsWrapRef.current.contains(target)) {
         setFieldsMenuOpen(false);
       }
+      if (moveMenuWrapRef.current && !moveMenuWrapRef.current.contains(target)) {
+        setMoveMenuCardId(null);
+      }
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
@@ -3456,7 +3763,19 @@ export function KanbanPage() {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [addViewMenuOpen, viewMenuOpen, splitMenuOpen, fieldsMenuOpen]);
+  }, [addViewMenuOpen, viewMenuOpen, splitMenuOpen, fieldsMenuOpen, moveMenuCardId]);
+
+  /* An occurrence's RPT chip dispatches this instead of opening its own
+     editor: repeat configuration lives in the template manager now. */
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ templateId?: string }>).detail;
+      setRecurFocusId(detail?.templateId ?? null);
+      setRecurManagerOpen(true);
+    };
+    window.addEventListener("crescent:open-recurring", onOpen);
+    return () => window.removeEventListener("crescent:open-recurring", onOpen);
+  }, []);
 
   /* "/" focuses the ribbon search, the way the console reads */
   useEffect(() => {
@@ -3495,15 +3814,27 @@ export function KanbanPage() {
     const shareSum = visibleTableCols.reduce((s, c) => s + c.share, 0) || 1;
     return new Map(visibleTableCols.map((c) => [c.code, c.share / shareSum]));
   }, [visibleTableCols]);
-  /** default-share px widths at the intrinsic floor width (T0) */
+  /** default px per column: the content-fit value from the auto-fit probe
+      when it has run, else the approved share — each clamped to
+      [floor, cap] so a long value cannot blow a column out. The set is
+      then raised (never lowered, never past a cap while any headroom is
+      left) to fill the sheet and never below the table's min-width, so the
+      colgroup's px sum equals the table's used width: no browser
+      re-distribution means the resize handle tracks the cursor exactly
+      while dragging. */
   const defaultWidths = useMemo(() => {
     const t0 = tableDefaultWidth(visibleTableCols);
     const out: Record<string, number> = {};
+    let sum = 0;
     for (const c of visibleTableCols) {
-      out[c.code] = Math.max(c.floor, Math.round((effectiveShares.get(c.code) ?? 0) * t0));
+      const shareW = Math.round((effectiveShares.get(c.code) ?? 0) * t0);
+      const base = fitWidths?.[c.code] ?? shareW;
+      out[c.code] = Math.min(c.cap, Math.max(c.floor, base));
+      sum += out[c.code];
     }
-    return out;
-  }, [visibleTableCols, effectiveShares]);
+    const target = Math.max(sum, sheetWidth, TABLE_MIN_W);
+    return sum < target ? fillWidths(visibleTableCols, out, target) : out;
+  }, [visibleTableCols, effectiveShares, fitWidths, sheetWidth]);
   /** what actually renders: the owner's committed widths (falling back to
       defaults for codes they never touched), or live widths mid-drag */
   const renderWidths = useMemo(() => {
@@ -3514,6 +3845,12 @@ export function KanbanPage() {
     const out: Record<string, number> = {};
     for (const c of visibleTableCols) {
       const w = liveWidths?.[c.code] ?? stored[c.code] ?? defaultWidths[c.code];
+      /* ONLY the floor applies here. The cap governs the fit-to-content
+         DEFAULTS (see defaultWidths); a width the owner dragged is their
+         choice and must survive. Clamping here pinned the dragged column at
+         its cap while the neighbour kept shrinking, so dragging the task
+         border resized Status instead. Legacy over-cap widths are cleared
+         once by the migration effect below, not re-clamped on every render. */
       out[c.code] = Math.max(c.floor, w);
     }
     return out;
@@ -3536,6 +3873,29 @@ export function KanbanPage() {
       commitWidths(widths);
     }, 500);
   }
+
+  /** One-time cleanup of widths saved before the fit-with-cap model existed.
+      Those values were written by the old proportional defaults — the task
+      column can sit at 1671px when its cap is 480 — so they are not the
+      owner's choice and would silently defeat the new defaults. Drop them
+      once, then flag the view: from then on `tableWidths` are the owner's
+      own drags and are honoured verbatim (no cap is re-applied). */
+  const widthMigrationDone = useRef(false);
+  useEffect(() => {
+    if (widthMigrationDone.current || !boardId || !activeView) return;
+    if (viewConfig.tableWidthsV2) {
+      widthMigrationDone.current = true;
+      return;
+    }
+    const saved = viewConfig.tableWidths;
+    if (!saved || Object.keys(saved).length === 0) return;
+    widthMigrationDone.current = true;
+    const overCap = Object.entries(saved).some(([code, w]) => {
+      const def = TABLE_COLS.find((c) => c.code === code);
+      return def ? w > def.cap : false;
+    });
+    void saveConfig(overCap ? { tableWidths: {}, tableWidthsV2: true } : { tableWidthsV2: true });
+  }, [boardId, activeView, viewConfig.tableWidths, viewConfig.tableWidthsV2]);
 
   /** nudge the column at `index` by dx, moving its right neighbour the other
       way so the row total never jumps; both clamp at their floors (drag past
@@ -3588,14 +3948,17 @@ export function KanbanPage() {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    setLiveWidths((final) => {
-      if (final) commitWidths(final);
-      return null;
-    });
+    /* read the final widths off the current render (liveWidths is what the
+       colgroup is showing), then clear the drag state and commit */
+    const finalWidths = { ...renderWidths };
+    setLiveWidths(null);
+    commitWidths(finalWidths);
   }
 
-  /** double-click a handle → that column returns to its approved share of the
-      current total; the right neighbour absorbs the delta (left, if last). */
+  /** double-click a handle → that column returns to its CONTENT-FIT default
+      (the width the auto-fit probe gives it, clamped to floor/cap), not a
+      slice of whatever total the owner had dragged to; the right neighbour
+      absorbs the delta (left, if last). */
   function resetColumn(code: string) {
     if (!hasCustomWidths) return;
     const cols = visibleTableCols;
@@ -3603,9 +3966,9 @@ export function KanbanPage() {
     if (index < 0) return;
     const start = { ...renderWidths };
     const col = cols[index];
-    const target = Math.max(
-      col.floor,
-      Math.round((effectiveShares.get(code) ?? 0) * tableTotal)
+    const target = Math.min(
+      col.cap,
+      Math.max(col.floor, defaultWidths[code] ?? col.intrinsic)
     );
     const delta = target - (start[code] ?? 0);
     if (delta === 0) return;
@@ -3633,33 +3996,34 @@ export function KanbanPage() {
   }
 
   /** The Fields picker: toggle one field's visibility for THIS view, keeping
-      the row filling the same total width (hidden column's share is
-      redistributed; un-hidden takes its share back). */
+      the row filling the same total width — the remaining columns scale
+      proportionally from their CURRENT widths (a drag survives a toggle), and
+      a newly shown column enters at its approved share of the total. */
   function toggleField(code: string) {
     const nextHidden = new Set(hiddenCols);
     if (nextHidden.has(code)) nextHidden.delete(code);
     else nextHidden.add(code);
     const nextCols = TABLE_COLS.filter((c) => !nextHidden.has(c.code));
-    const shareSum = nextCols.reduce((s, c) => s + c.share, 0) || 1;
-    const shares = new Map(nextCols.map((c) => [c.code, c.share / shareSum]));
+    const nextShareSum = nextCols.reduce((s, c) => s + c.share, 0) || 1;
+    const total = tableTotal;
     /* keep the current total so hiding a column widens the rest instead of
        leaving a slot empty, and showing one squeezes them proportionally */
     const desired: Record<string, number> = {};
     for (const c of nextCols) {
-      desired[c.code] = Math.max(
-        c.floor,
-        Math.round((shares.get(c.code) ?? 0) * Math.max(tableTotal, tableDefaultWidth(nextCols)))
-      );
+      desired[c.code] =
+        renderWidths[c.code] ??
+        Math.max(c.floor, Math.round((c.share / nextShareSum) * total));
     }
-    const widths = scaleWidths(nextCols, desired, Math.max(tableTotal, tableDefaultWidth(nextCols)));
+    const widths = scaleWidths(nextCols, desired, total);
     void saveConfig({
       tableHidden: Array.from(nextHidden),
       tableWidths: widths,
     });
   }
 
-  /** Reset columns: back to approved shares, at the intrinsic floor width.
-      Hidden fields are NOT reset — that is a separate decision. */
+  /** Reset columns: back to the content-fit defaults the auto-fit probe
+      measured (each clamped to its floor/cap). Hidden fields are NOT reset —
+      that is a separate decision. */
   function resetAllColumns() {
     void saveConfig({ tableWidths: {} });
   }
@@ -3776,6 +4140,29 @@ export function KanbanPage() {
        own tie-break. */
     return applySorts(searched, viewConfig.sorts ?? [], filtAttrs, (c) => c.position ?? 0);
   }, [cards, viewConfig, filtAttrs, searchTerm, assignedName, selfName, linkReveal]);
+
+  /* Auto-fit: measure each column against the content it actually holds
+     (off-screen auto-layout probe) BEFORE paint, so the first painted table
+     already carries content-fit widths; any later card, filter or sort
+     change re-measures. `visibleCards` is a dep only — its identity changes
+     exactly when a title or row set changes. The sheet is observed too: the
+     defaults fill it exactly, which is what keeps rendered widths equal to
+     colgroup widths (see defaultWidths) so resize handles never drift. The
+     probe only ever feeds the defaults — stored widths are never touched. */
+  useLayoutEffect(() => {
+    if (!tableMode) return;
+    const table = tableRef.current;
+    if (!table) return;
+    void visibleCards;
+    const sheet = table.closest(".kb-sheet-scroll");
+    setFitWidths(measureFittedWidths(table, visibleTableCols));
+    if (!(sheet instanceof HTMLElement)) return;
+    setSheetWidth(sheet.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setSheetWidth(sheet.clientWidth));
+    ro.observe(sheet);
+    return () => ro.disconnect();
+  }, [tableMode, visibleTableCols, visibleCards]);
 
   /** card count per saved view tab (each view keeps its own filters + logic). */
   const viewCounts = useMemo(() => {
@@ -3899,12 +4286,12 @@ export function KanbanPage() {
   }, [statuses]);
 
   /* ---------- stat strip (meta ticker): open · due 48h · overdue ----------
-     All four tiles — open, due 48h, overdue and done · 7d — are computed over
+     All three tiles — open, due 48h and overdue — are computed over
      EVERY non-archived card on the board, never over `visibleCards`: the free
      text search and the active view's filters narrow what the lanes render,
      and a ticker that shrank with them would answer "how much work is there"
      with "what happens to be on screen". (A leftover `search` pref once read
-     the board AND all four tiles as 0.) Archived cards are excluded — they
+     the board AND all three tiles as 0.) Archived cards are excluded — they
      have left the board, so they have left its aggregates. */
 
   const stats = useMemo(() => {
@@ -3968,30 +4355,6 @@ export function KanbanPage() {
         )
       : 0;
 
-    /* done · 7d: completions per day over the last week, over every card on
-       the board — the sum of every terminal state, not of what the view
-       happens to show. completed_at is written when a card first enters a
-       closed state (timer on OR the completion state — the server's one
-       closed rule) and backfilled once at boot for cards that were already
-       closed, so this counts rows that finished — not rows someone merely
-       edited. */
-    const doneBarsRaw = Array.from({ length: 7 }, (_, i) => {
-      const from = todayMs - (6 - i) * day;
-      const to = from + day;
-      return cards.filter((c) => {
-        const raw = c.completedAt;
-        if (!raw) return false;
-        const t = new Date(raw).getTime();
-        return !Number.isNaN(t) && t >= from && t < to;
-      }).length;
-    });
-    const doneWeek = doneBarsRaw.reduce((a, b) => a + b, 0);
-    /* the tile is painted in the completion state's own colour when it has one */
-    const doneStatus =
-      statuses.find((s) => s.key === "done" && s.archiveAfterDays !== null) ??
-      statuses.find((s) => s.archiveAfterDays !== null) ??
-      statuses[statuses.length - 1];
-
     return {
       open: openCards.length,
       openDelta: `wk +${openWeek}`,
@@ -4002,14 +4365,9 @@ export function KanbanPage() {
       overdue: overdueCards.length,
       overDelta: overdueCards.length ? `d -${deepest}` : "clear",
       overBars: barHeights(overBars),
-      done7d: doneWeek,
-      done7dDelta: `wk +${doneWeek}`,
-      doneBars: barHeights(doneBarsRaw),
-      doneColor: doneStatus?.color ?? "#14b8a6",
     };
-  }, [cards, closedKeys, statuses]);
+  }, [cards, closedKeys]);
 
-  const summaryChip = useMemo(() => configSummary(viewConfig, filtAttrs), [viewConfig, filtAttrs]);
 
   function openPopover(kind: "filter" | "sort" | "priority") {
     /* the levels popover edits live state, so it opens on whatever is stored
@@ -4034,6 +4392,8 @@ export function KanbanPage() {
     tableWidths?: Record<string, number>;
     /** stage 30b: column codes this view hides (the Fields picker) */
     tableHidden?: string[];
+    /** set once the pre-cap widths have been cleared for this view */
+    tableWidthsV2?: boolean;
   }) {
     if (!boardId || !activeView) return;
     const merged = {
@@ -4051,6 +4411,7 @@ export function KanbanPage() {
          `undefined` falls back to what the view already has */
       tableWidths: next.tableWidths !== undefined ? next.tableWidths : viewConfig.tableWidths,
       tableHidden: next.tableHidden !== undefined ? next.tableHidden : viewConfig.tableHidden,
+      tableWidthsV2: next.tableWidthsV2 !== undefined ? next.tableWidthsV2 : viewConfig.tableWidthsV2,
     };
     try {
       const res = await api<{ view: { id: string; config: Record<string, unknown> } }>(
@@ -4089,6 +4450,13 @@ export function KanbanPage() {
     if (attr.kind === "date" || attr.kind === "datetime") return raw ? formatDue(raw) : "";
     return attr.labelOf ? attr.labelOf(raw) : raw;
   }
+
+  /* Declared after `humanRuleValue` on purpose: the toolbar chip renders the
+     saved rules through that formatter, so it must not run before it exists. */
+  const summaryChip = useMemo(
+    () => configSummary(viewConfig, filtAttrs, humanRuleValue),
+    [viewConfig, filtAttrs]
+  );
 
   /**
    * Applied-state cues for the toolbar: counts come from the SAVED view config
@@ -4360,6 +4728,8 @@ export function KanbanPage() {
    * card the link named. With no param this is only setPeekId.
    */
   function openCard(id: string) {
+    /* a deliberate open is never the reopen we are guarding against */
+    closedCardRef.current = null;
     setPeekId(id);
     setLinkNotice(null);
     setLinkReveal(null);
@@ -5092,6 +5462,109 @@ export function KanbanPage() {
                   <path d="M6 20V9M12 20V4M18 20v-7" />
                 </svg>
               </button>
+                </div>
+          <span className="kb-fields-wrap" ref={fieldsWrapRef}>
+                                                  <button
+                                type="button"
+                                ref={fieldsTriggerRef}
+                                className={`kb-tbtn${fieldsMenuOpen ? " kb-open" : ""}`}
+                                aria-haspopup="menu"
+                                aria-expanded={fieldsMenuOpen}
+                                onClick={() => setFieldsMenuOpen((open) => !open)}
+                                title={
+                                  hiddenCols.size > 0
+                                    ? `Fields · ${hiddenCols.size} field${hiddenCols.size === 1 ? "" : "s"} hidden`
+                                    : "Fields"
+                                }
+                                aria-label="Fields"
+                              >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                                  <path d="M3 9h18" />
+                                  <path d="M9 4v16M15 4v16" />
+                                </svg>
+                                {hiddenCols.size > 0 && (
+                                  <span className="kb-tbtn-count" aria-hidden="true">
+                                    {hiddenCols.size}
+                                  </span>
+                                )}
+                              </button>
+                              {fieldsMenuOpen && (
+                                <div
+                                  className="kb-menu kb-fields-menu"
+                                  role="menu"
+                                  aria-label="Table fields"
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      e.stopPropagation();
+                                      setFieldsMenuOpen(false);
+                                      fieldsTriggerRef.current?.focus();
+                                    }
+                                  }}
+                                >
+                                  <span className="kb-menu-note">
+                                    {hiddenCols.size > 0
+                                      ? `${hiddenCols.size} field${hiddenCols.size === 1 ? "" : "s"} hidden`
+                                      : "All fields shown"}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    role="menuitemcheckbox"
+                                    aria-checked="true"
+                                    aria-disabled="true"
+                                    className="kb-fields-row is-locked"
+                                    tabIndex={-1}
+                                  >
+                                    Task
+                                    <span className="kb-fields-lock">always on</span>
+                                  </button>
+                                  {TABLE_COLS.filter((c) => TABLE_HIDEABLE.has(c.code)).map((c) => (
+                                    <button
+                                      key={c.code}
+                                      type="button"
+                                      role="menuitemcheckbox"
+                                      aria-checked={!hiddenCols.has(c.code)}
+                                      className="kb-fields-row"
+                                      onClick={() => toggleField(c.code)}
+                                    >
+                                      {c.label}
+                                    </button>
+                                  ))}
+                                  <span className="kb-menu-divider" aria-hidden="true" />
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="kb-fields-row"
+                                    onClick={() => {
+                                      resetAllColumns();
+                                      setFieldsMenuOpen(false);
+                                      fieldsTriggerRef.current?.focus();
+                                    }}
+                                  >
+                                    Reset columns
+                                  </button>
+                                </div>
+                              )}
+                            </span>
+{/* recurring templates: reachable here without opening any card */}
+              <button
+                type="button"
+                className={`kb-tbtn${recurManagerOpen ? " kb-open" : ""}`}
+                onClick={() => {
+                  setRecurFocusId(null);
+                  setRecurManagerOpen(true);
+                }}
+                aria-label="Recurring tasks"
+                aria-expanded={recurManagerOpen}
+                title="Recurring tasks · templates, schedules and pauses"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M17 2l4 4-4 4" />
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                  <path d="M7 22l-4-4 4-4" />
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                </svg>
+              </button>
               {(viewConfig.filters?.length ||
                 viewConfig.filterGroups?.length ||
                 viewConfig.sorts?.length) ? (
@@ -5265,7 +5738,6 @@ export function KanbanPage() {
                 </div>
               </div>
             )}
-            </div>
 
             <div className="kb-split-wrap" ref={splitWrapRef}>
               <div className="kb-split">
@@ -5370,24 +5842,6 @@ export function KanbanPage() {
             <div className="kb-spark" aria-hidden="true">
               {stats.overBars.map((h, i) => (
                 <i key={i} style={{ height: `${h}%` }} />
-              ))}
-            </div>
-          </div>
-          <div className="kb-tick kb-tick--done">
-            <div className="kb-tick-top">
-              <span className="kb-tick-k">Done · 7d</span>
-              <span className="kb-tick-v">{stats.done7d}</span>
-              <span className="kb-tick-d">{stats.done7dDelta}</span>
-            </div>
-            <div className="kb-spark" aria-hidden="true">
-              {stats.doneBars.map((h, i) => (
-                <i
-                  key={i}
-                  style={{
-                    height: `${h}%`,
-                    background: `linear-gradient(180deg, ${stats.doneColor}, ${stats.doneColor}1f)`,
-                  }}
-                />
               ))}
             </div>
           </div>
@@ -5772,7 +6226,9 @@ export function KanbanPage() {
                         data-card-id={card.id}
                         className={`kb-card ${
                           dragCardId === card.id ? "is-dragging" : ""
-                        }${card.blocked ? " is-blocked" : ""}${card.unread ? " is-unread" : ""}`}
+                        }${card.blocked ? " is-blocked" : ""}${card.unread ? " is-unread" : ""}${
+                          moveMenuCardId === card.id ? " is-menu-open" : ""
+                        }`}
                         draggable
                         onDragStart={(e) => {
                           e.dataTransfer.setData("text/card-id", card.id);
@@ -5921,37 +6377,98 @@ export function KanbanPage() {
                           </div>
                         )}
 
-                        <div
-                          className="kb-card-move"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {(card.commentCount ?? 0) >= 1 && (
+                        <div className="kb-card-move">
+                          {(() => {
+                            const total = card.commentCount ?? 0;
+                            const unread = card.unreadCommentCount ?? 0;
+                            const n = (v: number) => (v > 99 ? "99+" : String(v));
+                            return (
+                              <span
+                                className="kb-card-counts"
+                                role="img"
+                                aria-label={`${total} comment${
+                                  total === 1 ? "" : "s"
+                                }${unread > 0 ? `, ${unread} unread` : ""}`}
+                              >
+                                <span
+                                  className={`kb-count-pill${
+                                    total === 0 ? " is-empty" : ""
+                                  }`}
+                                  title={`${total} comment${total === 1 ? "" : "s"}`}
+                                >
+                                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                                    <path d="M3.2 3.6h9.6a1.4 1.4 0 0 1 1.4 1.4v4.8a1.4 1.4 0 0 1-1.4 1.4H7.4L4.6 13.6V11.2h-1.4a1.4 1.4 0 0 1-1.4-1.4V5a1.4 1.4 0 0 1 1.4-1.4Z" />
+                                  </svg>
+                                  {n(total)}
+                                </span>
+                                {unread > 0 && (
+                                  <span
+                                    className="kb-comment-pill"
+                                    title={`${unread} unread comment${
+                                      unread === 1 ? "" : "s"
+                                    }`}
+                                  >
+                                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                                      <path d="M3.2 3.6h9.6a1.4 1.4 0 0 1 1.4 1.4v4.8a1.4 1.4 0 0 1-1.4 1.4H7.4L4.6 13.6V11.2h-1.4a1.4 1.4 0 0 1-1.4-1.4V5a1.4 1.4 0 0 1 1.4-1.4Z" />
+                                    </svg>
+                                    {n(unread)}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })()}
+                          {lanes.some((l) => l.key !== card.column) && (
                             <span
-                              className="kb-comment-pill"
-                              title={`${card.commentCount} comment${
-                                card.commentCount === 1 ? "" : "s"
-                              }`}
+                              className="kb-fields-wrap"
+                              ref={moveMenuCardId === card.id ? moveMenuWrapRef : null}
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              <svg viewBox="0 0 16 16" aria-hidden="true">
-                                <path d="M3.2 3.6h9.6a1.4 1.4 0 0 1 1.4 1.4v4.8a1.4 1.4 0 0 1-1.4 1.4H7.4L4.6 13.6V11.2h-1.4a1.4 1.4 0 0 1-1.4-1.4V5a1.4 1.4 0 0 1 1.4-1.4Z" />
-                              </svg>
-                              {card.commentCount}
-                            </span>
-                          )}
-                          <span className="kb-move-label">Move</span>
-                          {lanes
-                            .filter((l) => l.key !== card.column)
-                            .map((l) => (
                               <button
-                                key={l.key}
                                 type="button"
                                 className="kb-move-btn"
-                                title={`Move to ${l.label}`}
-                                onClick={() => void moveCard(card.id, l.key)}
+                                aria-haspopup="menu"
+                                aria-expanded={moveMenuCardId === card.id}
+                                onClick={() =>
+                                  setMoveMenuCardId((open) =>
+                                    open === card.id ? null : card.id
+                                  )
+                                }
                               >
-                                {l.label}
+                                Move
                               </button>
-                            ))}
+                              {moveMenuCardId === card.id && (
+                                <div
+                                  ref={moveMenuRef}
+                                  className={`kb-menu${
+                                    moveMenuPlace.up ? " kb-menu--up" : ""
+                                  }`}
+                                  style={
+                                    moveMenuPlace.left
+                                      ? { left: moveMenuPlace.left }
+                                      : undefined
+                                  }
+                                  role="menu"
+                                  aria-label={`Move ${card.title}`}
+                                >
+                                  {lanes
+                                    .filter((l) => l.key !== card.column)
+                                    .map((l) => (
+                                      <button
+                                        key={l.key}
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setMoveMenuCardId(null);
+                                          void moveCard(card.id, l.key);
+                                        }}
+                                      >
+                                        {l.label}
+                                      </button>
+                                    ))}
+                                </div>
+                              )}
+                            </span>
+                          )}
                         </div>
                       </article>
                     ))}
@@ -6001,85 +6518,7 @@ export function KanbanPage() {
             <section className="kb-sheet">
               <div className="kb-sheet-hd">
                 <h3>{activeView?.name ?? "All tasks"}</h3>
-                <span className="kb-sheet-tools">
-                  <span className="kb-fields-wrap" ref={fieldsWrapRef}>
-                    <button
-                      type="button"
-                      ref={fieldsTriggerRef}
-                      className="kb-fields-btn"
-                      aria-haspopup="menu"
-                      aria-expanded={fieldsMenuOpen}
-                      onClick={() => setFieldsMenuOpen((open) => !open)}
-                    >
-                      Fields
-                      {hiddenCols.size > 0 && (
-                        <span className="kb-fields-count" aria-hidden="true">
-                          · {hiddenCols.size}
-                        </span>
-                      )}
-                    </button>
-                    {fieldsMenuOpen && (
-                      <div
-                        className="kb-menu kb-fields-menu"
-                        role="menu"
-                        aria-label="Table fields"
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            e.stopPropagation();
-                            setFieldsMenuOpen(false);
-                            fieldsTriggerRef.current?.focus();
-                          }
-                        }}
-                      >
-                        <span className="kb-menu-note">
-                          {hiddenCols.size > 0
-                            ? `${hiddenCols.size} field${hiddenCols.size === 1 ? "" : "s"} hidden`
-                            : "All fields shown"}
-                        </span>
-                        <button
-                          type="button"
-                          role="menuitemcheckbox"
-                          aria-checked="true"
-                          aria-disabled="true"
-                          className="kb-fields-row is-locked"
-                          tabIndex={-1}
-                        >
-                          Task
-                          <span className="kb-fields-lock">always on</span>
-                        </button>
-                        {TABLE_COLS.filter((c) => TABLE_HIDEABLE.has(c.code)).map((c) => (
-                          <button
-                            key={c.code}
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={!hiddenCols.has(c.code)}
-                            className="kb-fields-row"
-                            onClick={() => toggleField(c.code)}
-                          >
-                            {c.label}
-                          </button>
-                        ))}
-                        <span className="kb-menu-divider" aria-hidden="true" />
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="kb-fields-row"
-                          onClick={() => {
-                            resetAllColumns();
-                            setFieldsMenuOpen(false);
-                            fieldsTriggerRef.current?.focus();
-                          }}
-                        >
-                          Reset columns
-                        </button>
-                      </div>
-                    )}
-                  </span>
-                  <span className="kb-hint">
-                    {visibleCards.length} row{visibleCards.length === 1 ? "" : "s"} ·{" "}
-                    {mobileTable ? "tap a row to open" : "drag a header edge to resize"}
-                  </span>
-                </span>
+                <span className="kb-sheet-tools" />
               </div>
               <div className="kb-sheet-scroll">
             {mobileTable ? (
@@ -6136,7 +6575,14 @@ export function KanbanPage() {
               )
             ) : (
               <>
-            <table className="kb-table">
+            <table
+              className="kb-table"
+              ref={tableRef}
+              /* Exact px, not 100%: the used width then equals the colgroup
+                 sum, so nothing is re-distributed and a resize handle stays
+                 under the cursor for the whole drag. */
+              style={{ width: `${Math.max(tableTotal, TABLE_MIN_W)}px` }}
+            >
               {/* Widths come from the view: approved shares (renormalised
                   over the visible fields) unless the owner has dragged some —
                   then explicit px per code. The table keeps every column at
@@ -6153,7 +6599,11 @@ export function KanbanPage() {
               <thead>
                 <tr>
                   {visibleTableCols.map((c) => (
-                    <th key={c.code} className={c.code === "task" ? "kb-cell-task" : undefined}>
+                    <th
+                      key={c.code}
+                      className={c.code === "task" ? "kb-cell-task" : undefined}
+                      aria-label={c.label ? undefined : "Actions"}
+                    >
                       {c.label && (
                         <span className="kb-th-label">{c.label}</span>
                       )}
@@ -6168,6 +6618,11 @@ export function KanbanPage() {
                         onPointerMove={moveResize}
                         onPointerUp={endResize}
                         onPointerCancel={endResize}
+                        /* capture is granted on pointerdown so the handle keeps
+                           receiving moves no matter where the column edge
+                           travels; if the browser drops it early the drag
+                           still commits instead of hanging mid-gesture */
+                        onLostPointerCapture={endResize}
                         onDoubleClick={() => resetColumn(c.code)}
                         onKeyDown={(e) => resizeByKey(e, c.code)}
                       />
@@ -6414,6 +6869,9 @@ export function KanbanPage() {
         <CardPeek
           cardId={peekId}
           onClose={() => {
+            /* Closing runs the dock's history.back(), which lands on the same
+               ?card= URL: remember this id so the link probe cannot reopen it. */
+            closedCardRef.current = peekId;
             setPeekId(null);
             /* Closing the dock drops the link: the URL must not keep pointing
                at a card nobody is looking at. */
@@ -6576,10 +7034,24 @@ export function KanbanPage() {
       {recurOpen && boardId && (
         <RecurringTaskPopup
           boardId={boardId}
-          column={entryKey}
-          columnLabel={statuses.find((s) => s.key === entryKey)?.label ?? ""}
+          lanes={statuses}
+          entryLane={entryKey}
           onClose={() => setRecurOpen(false)}
-          onCreated={() => loadBoard(boardId)}
+          onSaved={() => loadBoard(boardId)}
+        />
+      )}
+
+      {recurManagerOpen && boardId && (
+        <RecurringManager
+          boardId={boardId}
+          lanes={statuses}
+          entryLane={entryKey}
+          focusId={recurFocusId}
+          onClose={() => {
+            setRecurManagerOpen(false);
+            setRecurFocusId(null);
+          }}
+          onChanged={() => loadBoard(boardId)}
         />
       )}
 

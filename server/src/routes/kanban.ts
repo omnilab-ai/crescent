@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, max, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, max, ne, or, sql } from "drizzle-orm";
 import { pgTable, primaryKey, timestamp, uuid } from "drizzle-orm/pg-core";
 import { db } from "../db/index.js";
 import {
@@ -18,17 +18,17 @@ import {
   userPrefs,
 } from "../db/schema.js";
 import {
-  REPEAT_RULES,
   type ActivityAction,
   type BoardView,
   type CardColumn,
-  type RepeatRule,
 } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
-import { deleteLinksFor, inheritLinksOnSpawn, loadRelationsForCards } from "./links.js";
+import { deleteLinksFor, loadRelationsForCards } from "./links.js";
 import { personalSpaceId } from "../lib/spaces.js";
+import { syncCardLinkedEvent } from "../lib/cardEvents.js";
+import { removeAttachmentsForCard } from "./cardAttachments.js";
 import type { AppEnv, JsonError } from "../lib/types.js";
 
 const createBoardSchema = z.object({
@@ -36,7 +36,7 @@ const createBoardSchema = z.object({
 });
 
 /** The four states every new board starts with. Keys are stable: inbox is the
- *  new-card landing state and done drives recurrence and completion counts.
+ *  new-card landing state and done drives recurrence.
  *  Owner-approved set (2026-10-29) — the three-lane default is retired. */
 const DEFAULT_STATUSES = [
   {
@@ -135,11 +135,6 @@ const createCardSchema = z.object({
   assignees: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
   /** Ids of sibling cards that gate this one. */
   blockedBy: z.array(z.string().uuid()).max(100).optional(),
-  repeat: z.enum(REPEAT_RULES).optional(),
-  repeatWeekday: z.number().int().min(0).max(6).nullable().optional(),
-  repeatOccurrence: z.number().int().min(-1).max(5).nullable().optional(),
-  repeatUntil: z.string().datetime({ offset: true }).nullable().optional(),
-  repeatInterval: z.number().int().min(1).max(365).optional(),
   dueOffsetMinutes: offsetMinutesSchema,
   remindOffsetMinutes: offsetMinutesSchema,
   position: z.number().finite().optional(),
@@ -158,11 +153,6 @@ const updateCardSchema = z.object({
   tags: z.array(z.string().max(200)).max(200).optional(),
   assignees: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
   blockedBy: z.array(z.string().uuid()).max(100).optional(),
-  repeat: z.enum(REPEAT_RULES).optional(),
-  repeatWeekday: z.number().int().min(0).max(6).nullable().optional(),
-  repeatOccurrence: z.number().int().min(-1).max(5).nullable().optional(),
-  repeatUntil: z.string().datetime({ offset: true }).nullable().optional(),
-  repeatInterval: z.number().int().min(1).max(365).optional(),
   dueOffsetMinutes: offsetMinutesSchema,
   remindOffsetMinutes: offsetMinutesSchema,
   position: z.number().finite().optional(),
@@ -243,6 +233,10 @@ const viewConfigSchema = z
       .optional(),
     /** column codes this view hides (stage 30b Fields picker) */
     tableHidden: z.array(z.string().max(24)).max(20).optional(),
+    /** set once this view's pre-cap widths have been cleared; afterwards
+        `tableWidths` are the owner's own drags and are honoured verbatim.
+        Declared here because unknown config keys are stripped. */
+    tableWidthsV2: z.boolean().optional(),
   })
   .optional();
 
@@ -366,29 +360,6 @@ function entryStatusKey(rows: BoardStatusRow[]): string {
 function completionStatusKey(rows: BoardStatusRow[]): string {
   if (rows.some((row) => row.columnKey === "done")) return "done";
   return rows[rows.length - 1]?.columnKey ?? "done";
-}
-
-/**
- * The ONE closed-state rule for stamping `completed_at`: a state is closed
- * when its archive timer is on — the Terminal switch in the state editor maps
- * straight onto archiveAfterDays, and the board's sweep reads the same column
- * — OR when it is the board's completion state (done if present, else last by
- * position).
- *
- * This is deliberately the same rule `loadClosedStatusKeys()` in
- * lib/statuses.ts computes for the metrics (Done · 7d, the cockpit ring, the
- * Open complement). The two used to disagree — this helper was timer-only —
- * so switching the Terminal switch off on Done itself stopped the stamp while
- * the metrics still counted the state, and a card entering Done then sat in
- * neither number. One rule, both sides; do not re-split them.
- *
- * Deliberately not keyed on "done" alone: the owner can mark any state
- * terminal, and "done" is just the completion state recurrence uses.
- */
-function isClosedStatusKey(rows: BoardStatusRow[], key: string): boolean {
-  if (rows.length === 0) return false;
-  if (rows.some((row) => row.columnKey === key && row.archiveAfterDays !== null)) return true;
-  return key === completionStatusKey(rows);
 }
 
 function validStatusKeys(rows: BoardStatusRow[]): string {
@@ -736,18 +707,15 @@ function publicCard(
     tags: card.tags ?? [],
     blockedBy: card.blockedBy ?? [],
     blocked,
-    repeat: card.repeat,
-    repeatWeekday: card.repeatWeekday,
-    repeatOccurrence: card.repeatOccurrence,
-    repeatUntil: card.repeatUntil,
-    repeatInterval: card.repeatInterval,
+    /** The recurring template this occurrence came from; null for ordinary cards. */
+    recurringId: card.recurringId,
+    /** The exact scheduled instant this occurrence represents. */
+    occurrenceAt: card.occurrenceAt,
     dueOffsetMinutes: card.dueOffsetMinutes,
     remindOffsetMinutes: card.remindOffsetMinutes,
     position: card.position,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
-    /** Last entry into a terminal state; null = never completed. */
-    completedAt: card.completedAt,
     /** Per-user read state (see isUnread): changed since the reader opened it. */
     unread,
     customFields,
@@ -905,204 +873,6 @@ async function validateAssigneeIds(rawIds: string[] | undefined): Promise<Relati
   return { ok: true, ids };
 }
 
-// --- Recurrence -------------------------------------------------------------
-
-function addDays(base: Date, days: number): Date {
-  const next = new Date(base.getTime());
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
-}
-
-function daysInUtcMonth(year: number, monthIndex: number): number {
-  return new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
-}
-
-/** Add months in UTC, clamping the day (Jan 31 + 1 month -> Feb 28/29). */
-function shiftUtcMonths(base: Date, months: number): Date {
-  const year = base.getUTCFullYear();
-  const month = base.getUTCMonth();
-  const day = Math.min(base.getUTCDate(), daysInUtcMonth(year, month + months));
-  const next = new Date(base.getTime());
-  next.setUTCMonth(month + months, day);
-  return next;
-}
-
-/** Add years in UTC, clamping Feb 29 on non-leap years. */
-function shiftUtcYears(base: Date, years: number): Date {
-  const year = base.getUTCFullYear() + years;
-  const month = base.getUTCMonth();
-  const day = Math.min(base.getUTCDate(), daysInUtcMonth(year, month));
-  const next = new Date(base.getTime());
-  next.setUTCFullYear(year, month, day);
-  return next;
-}
-
-/** The Nth (occurrence 1..5, or -1 = last) UTC weekday of a month, or null. */
-function nthWeekdayOfMonth(
-  year: number,
-  monthIndex: number,
-  weekday: number,
-  occurrence: number
-): Date | null {
-  const totalDays = daysInUtcMonth(year, monthIndex);
-  let day: number;
-  if (occurrence === -1) {
-    const lastDow = new Date(Date.UTC(year, monthIndex, totalDays)).getUTCDay();
-    day = totalDays - ((lastDow - weekday + 7) % 7);
-  } else {
-    const firstDow = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
-    day = 1 + ((weekday - firstDow + 7) % 7) + (occurrence - 1) * 7;
-    if (day > totalDays) return null; // this month has no fifth one
-  }
-  return new Date(Date.UTC(year, monthIndex, day));
-}
-
-/**
- * The next due date of a recurring card: advance the previous due date (or
- * now) by one interval of the rule. Time-of-day is preserved; arithmetic is
- * UTC so the server's timezone never shifts a series.
- */
-function advanceRecurrence(
-  base: Date,
-  rule: RepeatRule,
-  interval: number,
-  weekday: number | null,
-  occurrence: number | null
-): Date {
-  const step = Number.isFinite(interval) && interval >= 1 ? Math.floor(interval) : 1;
-  switch (rule) {
-    case "daily":
-      return addDays(base, step);
-    case "weekly": {
-      if (weekday === null) return addDays(base, 7 * step);
-      let next = addDays(base, 1);
-      for (let i = 0; i < 7 && next.getUTCDay() !== weekday; i += 1) next = addDays(next, 1);
-      return step > 1 ? addDays(next, 7 * (step - 1)) : next;
-    }
-    case "monthly":
-      return shiftUtcMonths(base, step);
-    case "yearly":
-      return shiftUtcYears(base, step);
-    case "monthly-weekday": {
-      const wd = weekday ?? base.getUTCDay();
-      const occ = occurrence && occurrence !== 0 ? occurrence : 1;
-      const startMonth = base.getUTCFullYear() * 12 + base.getUTCMonth();
-      for (let i = 0; i < 24; i += 1) {
-        const absolute = startMonth + i * step;
-        const candidate = nthWeekdayOfMonth(
-          Math.floor(absolute / 12),
-          ((absolute % 12) + 12) % 12,
-          wd,
-          occ
-        );
-        if (!candidate) continue;
-        const withTime = new Date(candidate.getTime());
-        withTime.setUTCHours(
-          base.getUTCHours(),
-          base.getUTCMinutes(),
-          base.getUTCSeconds(),
-          base.getUTCMilliseconds()
-        );
-        if (withTime.getTime() > base.getTime()) return withTime;
-      }
-      return addDays(base, 28 * step);
-    }
-    default:
-      return base;
-  }
-}
-
-/**
- * Spawn the next occurrence of a recurring card once it has been marked done.
- * The new card copies the payload and recurrence fields, starts in the initial
- * column and carries the next due date. Returns null when the rule is
- * "none" or when the next date would pass `repeatUntil` (series over).
- *
- * Deadlines can be RELATIVE: when the card carries dueOffsetMinutes (minutes
- * from its own createdAt), the next due date is anchored to the moment the
- * spawn happens (now — the new card's createdAt) instead of being advanced
- * from the previous absolute due date. Advancing the old date drifts
- * permanently: complete a daily report three days late and every later
- * occurrence is still due in the past. When the offset is null the legacy
- * advance-the-previous-due-date behaviour is preserved exactly, so one-off
- * tasks and legacy rows are untouched.
- */
-async function spawnNextOccurrence(
-  source: CardRow,
-  initialColumn: string
-): Promise<CardRow | null> {
-  if (source.repeat === "none") return null;
-  // The spawn anchor: the new card's createdAt is written as now() in the
-  // insert below, so offsets are measured from this same instant.
-  const spawnAnchor = new Date();
-  const hasDueOffset = source.dueOffsetMinutes !== null;
-  const previousDue = source.dueDate ?? spawnAnchor;
-  const nextDue = hasDueOffset
-    ? new Date(spawnAnchor.getTime() + (source.dueOffsetMinutes as number) * 60_000)
-    : advanceRecurrence(
-        previousDue,
-        source.repeat,
-        source.repeatInterval,
-        source.repeatWeekday,
-        source.repeatOccurrence
-      );
-  // `repeatUntil` is a day, and the UI sends it as T00:00:00Z, so the deadline
-  // covers the whole UTC day: an occurrence on that same day still runs.
-  if (source.repeatUntil) {
-    const untilEnd = new Date(source.repeatUntil);
-    untilEnd.setUTCHours(23, 59, 59, 999);
-    if (nextDue.getTime() > untilEnd.getTime()) return null;
-  }
-  // Reminder of the spawned occurrence. Relative offsets win; otherwise an
-  // absolute remindAt is advanced by the SAME delta as the due date, so the
-  // reminder keeps its distance before the deadline. (This used to be dropped
-  // entirely — the insert had no remindAt key at all — so every recurring card
-  // silently lost its reminder on each respawn. A reminder that quietly
-  // vanishes is a nasty class of bug, hence this comment.)
-  let nextRemindAt: Date | null = null;
-  if (source.remindOffsetMinutes !== null) {
-    nextRemindAt = new Date(spawnAnchor.getTime() + source.remindOffsetMinutes * 60_000);
-  } else if (source.remindAt) {
-    const dueDelta = nextDue.getTime() - previousDue.getTime();
-    nextRemindAt = new Date(source.remindAt.getTime() + dueDelta);
-  }
-  const position = await nextPosition(source.boardId, initialColumn);
-  const [spawned] = await db
-    .insert(cards)
-    .values({
-      boardId: source.boardId,
-      title: source.title,
-      description: source.description,
-      column: asCardColumn(initialColumn),
-      priority: source.priority,
-      assigneeAgentId:
-        source.assigneeAgentId && effectiveAssignees(source).includes(source.assigneeAgentId)
-          ? source.assigneeAgentId
-          : null,
-      dueDate: nextDue,
-      remindAt: nextRemindAt,
-      assignedTo: source.assignedTo,
-      tags: source.tags,
-      assignees: source.assignees,
-      blockedBy: [],
-      position,
-      repeat: source.repeat,
-      repeatWeekday: source.repeatWeekday,
-      repeatOccurrence: source.repeatOccurrence,
-      repeatUntil: source.repeatUntil,
-      repeatInterval: source.repeatInterval,
-      // ALWAYS carried forward — without these the feature would be one-shot.
-      dueOffsetMinutes: source.dueOffsetMinutes,
-      remindOffsetMinutes: source.remindOffsetMinutes,
-    })
-    .returning();
-  if (!spawned) return null;
-  // Recurrence inheritance: the next occurrence is linked to the same pages
-  // and events as the card it replaces (card<->card links are not cloned).
-  await inheritLinksOnSpawn(source.id, spawned.id);
-  return spawned;
-}
-
 async function nextPosition(boardId: string, column: string): Promise<number> {
   const [row] = await db
     .select({ top: max(cards.position) })
@@ -1192,6 +962,42 @@ async function loadCommentCountsForCards(cardIds: string[]): Promise<Map<string,
     .where(inArray(cardComments.cardId, unique))
     .groupBy(cardComments.cardId);
   for (const row of rows) counts.set(row.cardId, row.n);
+  return counts;
+}
+
+/** Unread comment counts for a batch of cards — one query, then counted in JS
+ *  against each card's read marker. A comment is unread when someone other
+ *  than the reader wrote it and it is newer than last_opened_at (or the reader
+ *  has no marker at all). Cards with no unread comments are absent from the
+ *  map (callers treat missing as 0). */
+async function loadUnreadCommentCountsForCards(
+  cardIds: string[],
+  userId: string,
+  readAt: Map<string, Date | null>
+): Promise<Map<string, number>> {
+  const unique = [...new Set(cardIds)];
+  const counts = new Map<string, number>();
+  if (!unique.length) return counts;
+  const rows = await db
+    .select({ cardId: cardComments.cardId, createdAt: cardComments.createdAt })
+    .from(cardComments)
+    .where(
+      and(
+        inArray(cardComments.cardId, unique),
+        // author_id is TEXT while userId is a uuid: IS DISTINCT FROM is
+        // null-safe, so agent comments with no author_id still count.
+        or(
+          ne(cardComments.authorType, "user"),
+          sql`${cardComments.authorId} IS DISTINCT FROM ${userId}::text`
+        )
+      )
+    );
+  for (const row of rows) {
+    const marker = readAt.get(row.cardId) ?? null;
+    if (!marker || row.createdAt.getTime() > marker.getTime()) {
+      counts.set(row.cardId, (counts.get(row.cardId) ?? 0) + 1);
+    }
+  }
   return counts;
 }
 
@@ -1442,6 +1248,13 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     // Comment counts, one GROUP BY for the whole payload — the card face
     // renders a pill when a card has at least one comment.
     const commentCounts = await loadCommentCountsForCards(visibleCards.map((cd) => cd.id));
+    // Unread comments, one query for the whole payload, judged against the
+    // reader's card_reads stamp already carried on each row.
+    const unreadCommentCounts = await loadUnreadCommentCountsForCards(
+      visibleCards.map((cd) => cd.id),
+      userId ?? "",
+      new Map(visible.map((row) => [row.card.id, row.lastOpenedAt]))
+    );
     const fieldRows = await db
       .select()
       .from(fieldDefs)
@@ -1462,6 +1275,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         links: linksByCard.get(row.card.id) ?? [],
         relations: relationsByCard.get(row.card.id) ?? [],
         commentCount: commentCounts.get(row.card.id) ?? 0,
+        unreadCommentCount: unreadCommentCounts.get(row.card.id) ?? 0,
       })),
       fields: fieldRows,
       views: viewRows,
@@ -1650,6 +1464,7 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     const boardId = c.req.param("boardId");
     const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
     if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const userId = readerId(c);
     const cardRows = await db
       .select({ card: cards })
       .from(cards)
@@ -1667,12 +1482,20 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     // Comment counts, one GROUP BY for the whole payload — the card face
     // renders a pill when a card has at least one comment.
     const commentCounts = await loadCommentCountsForCards(visibleCards.map((cd) => cd.id));
+    // Archived cards are not part of the main list join, so read markers come
+    // from one batch query; no marker means every comment from others is unread.
+    const unreadCommentCounts = await loadUnreadCommentCountsForCards(
+      visibleCards.map((cd) => cd.id),
+      userId ?? "",
+      new Map<string, Date | null>(await loadLastOpenedAt(visibleCards.map((cd) => cd.id), userId))
+    );
     return c.json({
       cards: visibleCards.map((card) => ({
         ...publicCard(card, names, customFields.get(card.id) ?? {}, blockedIds.has(card.id), false),
         links: linksByCard.get(card.id) ?? [],
         relations: relationsByCard.get(card.id) ?? [],
         commentCount: commentCounts.get(card.id) ?? 0,
+        unreadCommentCount: unreadCommentCounts.get(card.id) ?? 0,
       })),
     });
   });
@@ -2042,16 +1865,30 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         tags: normalizeTags(body.tags),
         assignees: assigneesCheck.ids,
         blockedBy: blockersCheck.ids,
-        repeat: body.repeat ?? "none",
-        repeatWeekday: body.repeatWeekday ?? null,
-        repeatOccurrence: body.repeatOccurrence ?? null,
-        repeatUntil: body.repeatUntil ? new Date(body.repeatUntil) : null,
-        repeatInterval: body.repeatInterval ?? 1,
         dueOffsetMinutes: body.dueOffsetMinutes ?? null,
         remindOffsetMinutes: body.remindOffsetMinutes ?? null,
         position,
       })
       .returning();
+
+    // A new card with a reminder/deadline gets its linked calendar row right
+    // away; the (card_id, kind) lookup makes this safe to repeat.
+    if (card.remindAt) {
+      await syncCardLinkedEvent({
+        cardId: card.id,
+        kind: "reminder",
+        title: card.title,
+        startsAt: card.remindAt,
+      });
+    }
+    if (card.dueDate) {
+      await syncCardLinkedEvent({
+        cardId: card.id,
+        kind: "deadline",
+        title: card.title,
+        startsAt: card.dueDate,
+      });
+    }
 
     const customFields = await writeCustomFields(card.id, customFieldIds, body.customFields ?? {});
     const names = await loadAssigneeNamesForCards([card]);
@@ -2133,7 +1970,6 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         400
       );
     }
-
     const patch: Partial<typeof cards.$inferInsert> = { updatedAt: new Date() };
     if (body.title !== undefined) patch.title = body.title;
     if (body.description !== undefined) patch.description = body.description;
@@ -2141,39 +1977,23 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       if (body.column !== existing.column) {
         patch.column = asCardColumn(body.column);
         patch.columnEnteredAt = new Date();
-        // Entering a closed state completes the card, and that moment has to
-        // be recorded separately: `updatedAt` moves for unrelated edits and
-        // would fabricate the board's throughput series. Leaving a closed
-        // state does not erase it — the completion happened.
-        if (isClosedStatusKey(statuses, body.column)) patch.completedAt = new Date();
       }
     }
     if (body.priority !== undefined) patch.priority = body.priority;
     if (body.assigneeAgentId !== undefined) patch.assigneeAgentId = body.assigneeAgentId;
-    if (body.dueDate !== undefined) patch.dueDate = body.dueDate ? new Date(body.dueDate) : null;
-    if (body.remindAt !== undefined) patch.remindAt = body.remindAt ? new Date(body.remindAt) : null;
+    const nextDueDate =
+      body.dueDate !== undefined ? (body.dueDate ? new Date(body.dueDate) : null) : undefined;
+    const nextRemindAt =
+      body.remindAt !== undefined ? (body.remindAt ? new Date(body.remindAt) : null) : undefined;
+    if (nextDueDate !== undefined) patch.dueDate = nextDueDate;
+    if (nextRemindAt !== undefined) patch.remindAt = nextRemindAt;
     if (body.assignedTo !== undefined) patch.assignedTo = body.assignedTo;
     if (tags !== undefined) patch.tags = tags;
     if (assignees !== undefined) patch.assignees = assignees;
     if (blockedBy !== undefined) patch.blockedBy = blockedBy;
-    if (body.repeat !== undefined) patch.repeat = body.repeat;
-    if (body.repeatWeekday !== undefined) patch.repeatWeekday = body.repeatWeekday;
-    if (body.repeatOccurrence !== undefined) patch.repeatOccurrence = body.repeatOccurrence;
-    if (body.repeatUntil !== undefined) {
-      patch.repeatUntil = body.repeatUntil ? new Date(body.repeatUntil) : null;
-    }
-    if (body.repeatInterval !== undefined) patch.repeatInterval = body.repeatInterval;
     if (body.dueOffsetMinutes !== undefined) patch.dueOffsetMinutes = body.dueOffsetMinutes;
     if (body.remindOffsetMinutes !== undefined) patch.remindOffsetMinutes = body.remindOffsetMinutes;
     if (body.position !== undefined) patch.position = body.position;
-
-    // A recurring card marked done spawns its next occurrence. Only a real
-    // transition counts, so replaying the same PATCH never double-spawns.
-    const completionKey = completionStatusKey(statuses);
-    const movedToDone =
-      body.column !== undefined &&
-      body.column === completionKey &&
-      existing.column !== completionKey;
 
     // Validate the field ids before touching the card, so a bad key does not
     // leave a half-applied update behind.
@@ -2191,9 +2011,27 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
 
     const [card] = await db.update(cards).set(patch).where(eq(cards.id, cardId)).returning();
 
-    // Spawn from the freshly updated card so same-request edits carry over.
-    const initialColumn = entryStatusKey(statuses);
-    const spawned = movedToDone ? await spawnNextOccurrence(card, initialColumn) : null;
+    // Mirror the card's timestamps onto its hard-linked calendar rows whenever
+    // the endpoint writes one (or the title of an existing linked row changes).
+    // A cleared field deletes its row; a set/moved one updates the single row
+    // in place, so repeated saves never accumulate duplicates.
+    const titleChanged = body.title !== undefined && body.title !== existing.title;
+    if (nextRemindAt !== undefined || (titleChanged && card.remindAt)) {
+      await syncCardLinkedEvent({
+        cardId: card.id,
+        kind: "reminder",
+        title: card.title,
+        startsAt: card.remindAt,
+      });
+    }
+    if (nextDueDate !== undefined || (titleChanged && card.dueDate)) {
+      await syncCardLinkedEvent({
+        cardId: card.id,
+        kind: "deadline",
+        title: card.title,
+        startsAt: card.dueDate,
+      });
+    }
 
     const customFields = await writeCustomFields(
       card.id,
@@ -2201,13 +2039,10 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       body.customFields ?? {}
     );
 
-    const names = await loadAssigneeNamesForCards(spawned ? [card, spawned] : [card]);
-    const blockedIds = await loadBlockedCardIds(spawned ? [card, spawned] : [card]);
+    const names = await loadAssigneeNamesForCards([card]);
+    const blockedIds = await loadBlockedCardIds([card]);
     const userId = readerId(c);
-    const lastOpened = await loadLastOpenedAt(
-      spawned ? [card.id, spawned.id] : [card.id],
-      userId
-    );
+    const lastOpened = await loadLastOpenedAt([card.id], userId);
     logUser(c, "update", `card "${card.title}"`);
     return c.json({
       card: publicCard(
@@ -2217,10 +2052,6 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         blockedIds.has(card.id),
         isUnread(card, lastOpened.get(card.id), userId)
       ),
-      // The spawned occurrence is brand new, so nobody has opened it yet.
-      spawned: spawned
-        ? publicCard(spawned, names, {}, blockedIds.has(spawned.id), isUnread(spawned, null, userId))
-        : null,
     });
   });
 
@@ -2248,8 +2079,6 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         400
       );
     }
-    const completionKey = completionStatusKey(statuses);
-    const initialColumn = entryStatusKey(statuses);
     const newPosition = position ?? (await nextPosition(existing.boardId, column));
     const setValues: Partial<typeof cards.$inferInsert> = {
       column: asCardColumn(column),
@@ -2258,11 +2087,6 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
     };
     if (column !== existing.column) {
       setValues.columnEnteredAt = new Date();
-      // Drag-and-drop is the same completion signal as a PATCH /column: the
-      // moment of entry is what the board's throughput tile counts. The closed
-      // rule includes the completion state even with its timer off, so this
-      // can never disagree with what Done · 7d counts.
-      if (isClosedStatusKey(statuses, column)) setValues.completedAt = new Date();
     }
     const [card] = await db
       .update(cards)
@@ -2270,20 +2094,11 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .where(eq(cards.id, cardId))
       .returning();
 
-    // Drag-and-drop into done is the same completion signal as a PATCH.
-    const spawned =
-      column === completionKey && existing.column !== completionKey
-        ? await spawnNextOccurrence(card, initialColumn)
-        : null;
-
     const customFields = await loadCardCustomFields(card.id);
-    const names = await loadAssigneeNamesForCards(spawned ? [card, spawned] : [card]);
-    const blockedIds = await loadBlockedCardIds(spawned ? [card, spawned] : [card]);
+    const names = await loadAssigneeNamesForCards([card]);
+    const blockedIds = await loadBlockedCardIds([card]);
     const userId = readerId(c);
-    const lastOpened = await loadLastOpenedAt(
-      spawned ? [card.id, spawned.id] : [card.id],
-      userId
-    );
+    const lastOpened = await loadLastOpenedAt([card.id], userId);
     logUser(c, "move", `card "${card.title}" to ${column}`);
     return c.json({
       card: publicCard(
@@ -2293,10 +2108,6 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
         blockedIds.has(card.id),
         isUnread(card, lastOpened.get(card.id), userId)
       ),
-      // The spawned occurrence is brand new, so nobody has opened it yet.
-      spawned: spawned
-        ? publicCard(spawned, names, {}, blockedIds.has(spawned.id), isUnread(spawned, null, userId))
-        : null,
     });
   });
 
@@ -2350,6 +2161,10 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
       .select({ id: cards.id, boardId: cards.boardId })
       .from(cards)
       .where(eq(cards.id, cardId));
+    // Attachment rows cascade with the card but the bytes on disk do not, so
+    // drop both here — before the cascade takes the rows (and their storage
+    // keys) out from under us.
+    await removeAttachmentsForCard(cardId);
     const deleted = await db
       .delete(cards)
       .where(eq(cards.id, cardId))

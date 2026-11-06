@@ -18,7 +18,9 @@ import type { AppEnv } from "../lib/types.js";
 const cardIdSchema = z.string().uuid();
 
 const createCommentSchema = z.object({
-  body: z.string().trim().min(1).max(4000),
+  // Sanity cap only — bodies over COMMENT_PART_MAX are split into multiple
+  // comments by splitCommentBody instead of being rejected (see below).
+  body: z.string().trim().min(1).max(200000),
   /** uuid of a comment on the same card that this one replies to. */
   parentId: z.string().uuid().nullable().optional(),
   /** "agent" lets automations post replies via the API; default "user". */
@@ -35,6 +37,93 @@ const createLinkSchema = z.object({
 });
 
 const PAGE_HREF = /^page:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// --- long-comment splitting --------------------------------------------------
+//
+// The body column is `text` (unlimited) and the UI renders whatever is stored,
+// but posters historically sliced long answers to a client-side 4000-char
+// ceiling before sending. The server now accepts up to the sanity cap above
+// and splits anything over COMMENT_PART_MAX into several comments in one
+// transaction: same card, author and parent, createdAt default now (so the
+// thread's `createdAt asc` order shows the parts consecutively), and no
+// markers — the parts are just the original text cut at natural boundaries,
+// so part1 + part2 + ... string-equals the original body.
+
+/** Longest body kept as a single comment; longer bodies become parts. */
+const COMMENT_PART_MAX = 4000;
+
+/** A blank line: newline, optional horizontal whitespace, newline. */
+const PARAGRAPH_BOUNDARY = /\n[ \t]*\n/g;
+
+/**
+ * Where to cut the first COMMENT_PART_MAX chars of `window`'s source text:
+ * after the last paragraph boundary (blank line) inside the window, else
+ * after the last newline, else a hard cut at COMMENT_PART_MAX. Always in
+ * (0, COMMENT_PART_MAX] for a non-empty window.
+ */
+function commentCutIndex(window: string): number {
+  PARAGRAPH_BOUNDARY.lastIndex = 0;
+  let cut = -1;
+  let match: RegExpExecArray | null;
+  while ((match = PARAGRAPH_BOUNDARY.exec(window))) {
+    cut = match.index + match[0].length; // keep the blank line with the preceding part
+  }
+  if (cut > 0) return cut;
+  const newline = window.lastIndexOf("\n");
+  if (newline >= 0) return newline + 1;
+  return COMMENT_PART_MAX;
+}
+
+/**
+ * Split a comment body into parts of at most COMMENT_PART_MAX chars each,
+ * as close to ceil(len / COMMENT_PART_MAX) parts as possible (a 5000-char
+ * body -> exactly 2). Parts concatenate back to exactly `body`. Bodies at or
+ * under the limit come back untouched as a single part.
+ */
+function splitCommentBody(body: string): string[] {
+  if (body.length <= COMMENT_PART_MAX) return [body];
+  const parts: string[] = [];
+  let rest = body;
+  while (rest.length > COMMENT_PART_MAX) {
+    const cut = commentCutIndex(rest.slice(0, COMMENT_PART_MAX));
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  parts.push(rest);
+  return parts;
+}
+
+type CommentInsert = Omit<typeof cardComments.$inferInsert, "body">;
+
+/**
+ * Insert `body` as one comment, or — when it is over COMMENT_PART_MAX — as
+ * its split parts in a single transaction, so a failure stores none of them.
+ * Returns the created rows in part order.
+ *
+ * Multi-part rows default to "now" but 1 ms apart per part: they land in one
+ * INSERT statement and would otherwise share one transaction `now()`, making
+ * `ORDER BY created_at` tie and return the parts in an arbitrary order.
+ */
+async function insertCommentParts(values: CommentInsert, body: string) {
+  const parts = splitCommentBody(body);
+  if (parts.length === 1) {
+    const [row] = await db.insert(cardComments).values({ ...values, body }).returning();
+    return [row!];
+  }
+  const now = Date.now();
+  return db.transaction((tx) =>
+    tx
+      .insert(cardComments)
+      .values(
+        parts.map((part, index) => ({
+          ...values,
+          body: part,
+          createdAt: new Date(now + index),
+        }))
+      )
+      .returning()
+  );
+}
 
 function publicComment(row: typeof cardComments.$inferSelect) {
   return {
@@ -136,17 +225,16 @@ cardExtrasRoutes.post("/cards/:cardId/comments", async (c) => {
   }
   const user = c.get("user")!;
   const authorType = body.authorType ?? "user";
-  const [comment] = await db
-    .insert(cardComments)
-    .values({
+  const created = await insertCommentParts(
+    {
       cardId: card.id,
       authorType,
       authorId: body.authorType === "agent" ? body.authorId ?? null : user.id,
       authorName: body.authorName ?? (authorType === "user" ? displayName(user) : null),
-      body: body.body,
       parentId,
-    })
-    .returning();
+    },
+    body.body
+  );
   if (authorType === "user") {
     logActivity({
       actorType: "user",
@@ -156,7 +244,12 @@ cardExtrasRoutes.post("/cards/:cardId/comments", async (c) => {
       detail: `comment on card "${card.title}"`,
     });
   }
-  return c.json({ comment: publicComment(comment) }, 201);
+  // `comment` stays the first part so single-part callers see the old payload;
+  // `comments` carries every created part (identical to it when there is one).
+  return c.json(
+    { comment: publicComment(created[0]), comments: created.map(publicComment) },
+    201
+  );
 });
 
 cardExtrasRoutes.delete("/card-comments/:commentId", async (c) => {
@@ -324,19 +417,23 @@ agentCardCommentRoutes.post(
       parentId = parent.id;
     }
     const agent = c.get("agent");
-    const [comment] = await db
-      .insert(cardComments)
-      .values({
+    const created = await insertCommentParts(
+      {
         cardId: card.id,
         authorType: "agent",
         authorId: body.authorId ?? agent?.id ?? null,
         authorName: body.authorName ?? agent?.name ?? null,
-        body: body.body,
         parentId,
-      })
-      .returning();
+      },
+      body.body
+    );
     setAgentActivityDetail(c, `comment on card "${card.title}"`);
-    return c.json({ comment: publicComment(comment) }, 201);
+    // `comment` is the first part (old payload for single-part bodies);
+    // `comments` carries every created part.
+    return c.json(
+      { comment: publicComment(created[0]), comments: created.map(publicComment) },
+      201
+    );
   }
 );
 

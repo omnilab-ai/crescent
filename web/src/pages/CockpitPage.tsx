@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
+import { BellIcon } from "../components/BellIcon";
 import { CardPeek } from "../components/CardPeek";
 import { MoonDisc } from "../components/MoonDisc";
 import { useAuth } from "../hooks/useAuth";
@@ -61,13 +62,18 @@ import type {
        area reserves the height of the fixed bottom tab bar
 
    Data: GET /api/user/cockpit (one aggregate: totals + today's events + queue +
-   telemetry), plus the memo CRUD and the card capture route.
+   telemetry), plus the memo CRUD. (The old card-capture row became the queue's
+   search bar; Enter there filters, it no longer creates cards.)
    ------------------------------------------------------------------------- */
 
 const REFRESH_MS = 60_000;
 /** A block with no ends_at is drawn as this long — the shortest sensible slot. */
 const DEFAULT_BLOCK_MIN = 30;
 const QUEUE_ROWS = 4;
+/** Rows actually rendered into the scrollable list; QUEUE_ROWS stays the visible
+    count at rest so the panel's height is unchanged. */
+const QUEUE_RENDER_MAX = 200;
+
 /** Same debounce the board's `kanbanRules` prefs write uses. */
 const QUEUE_PREFS_SAVE_MS = 700;
 /** The three queue sort presets; labels are cockpit catalogue keys. */
@@ -88,7 +94,8 @@ const QUEUE_SORT_PRESETS: { labelKey: string; sorts: ViewSort[] }[] = [
   },
   { labelKey: "cockpit.queuePresetNewest", sorts: [{ attr: "created", dir: "desc" }] },
 ];
-const TELEMETRY_ROWS = 3;
+/** How many agent rows the telemetry viewport shows before it scrolls. */
+const TELEMETRY_VISIBLE_ROWS = 3;
 /** Days in a stat tile's line chart — today is the last point. */
 const SPARK_POINTS = 7;
 /** An agent counts as "online" if it called within this window (server agrees). */
@@ -110,7 +117,7 @@ type Block = {
   title: string;
   start: Date;
   end: Date;
-  kind: "event" | "reminder";
+  kind: "event" | "reminder" | "deadline";
   notes: string | null;
 };
 
@@ -446,15 +453,14 @@ export function CockpitPage() {
   const [focusMemoId, setFocusMemoId] = useState<string | null>(null);
   const didDrag = useRef(false);
   const boardRef = useRef<HTMLDivElement | null>(null);
-  const [capture, setCapture] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState("");
 
   /* The one clock on the page. Every derived value (which block is live, how
      long until the next one, whether the NOW rule has moved) reads from this
      tick rather than from the payload's `now` instant. */
   const [now, setNow] = useState(() => new Date());
 
-  const captureRef = useRef<HTMLInputElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const tz = data?.timezone;
 
   const load = useCallback(async () => {
@@ -498,7 +504,7 @@ export function CockpitPage() {
     };
   }, [load]);
 
-  /* ⌘E — the capture field is the deck's only keyboard-first input. */
+  /* ⌘E — the queue's search field is the deck's only keyboard-first input. */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "e") return;
@@ -510,7 +516,7 @@ export function CockpitPage() {
           target.isContentEditable);
       event.preventDefault();
       if (typing) return;
-      captureRef.current?.focus();
+      searchRef.current?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -568,29 +574,6 @@ export function CockpitPage() {
 
   const lastEnd = blocks.length ? blocks[blocks.length - 1].end : null;
 
-  const focus = useMemo(() => {
-    const dayEnd = new Date(now);
-    dayEnd.setHours(24, 0, 0, 0);
-    let cursor = now.getTime();
-    let free = 0;
-    let gaps = 0;
-    for (const block of blocks) {
-      const start = block.start.getTime();
-      const end = block.end.getTime();
-      if (end <= cursor) continue;
-      if (start > cursor) {
-        free += start - cursor;
-        gaps += 1;
-      }
-      cursor = Math.max(cursor, end);
-    }
-    if (cursor < dayEnd.getTime()) {
-      free += dayEnd.getTime() - cursor;
-      gaps += 1;
-    }
-    return { minutes: Math.max(0, Math.round(free / 60_000)), gaps };
-  }, [blocks, now]);
-
   const memoStats = useMemo(() => {
     if (memos.length === 0) return { notes: 0, updated: null as string | null };
     const stamps = memos.map((memo) => Date.parse(memo.updatedAt)).filter((n) => !Number.isNaN(n));
@@ -605,8 +588,7 @@ export function CockpitPage() {
   /* ---------- the stat strip's 7-day lines ----------
      Three series, each a straight reading of stored rows on the same 7 days:
        booked  — minutes of timed blocks per day (the flight plan's own rows)
-       free    — free minutes; today is the widget's own "focus left", a past
-                 day is what was left of it when it ended
+       created — cards created per day, the server's new_tasks series
        library — pages created/edited per day, counted off activity_log
      A day with nothing on it is a 0, never skipped, and nothing is smoothed. */
   const sparks = useMemo(() => {
@@ -618,22 +600,14 @@ export function CockpitPage() {
         )
       )
     );
-    const free = weekKeys.map((key, i) => {
-      if (key === todayKey) return focus.minutes;
-      const day = parseDateKey(key);
-      if (!day) return 0;
-      // The whole local day (DST included) minus what was booked on it.
-      const dayMs =
-        new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() - day.getTime();
-      return Math.max(0, Math.round((dayMs - booked[i] * 60_000) / 60_000));
-    });
+    const createdByDay = new Map((data?.new_tasks?.series ?? []).map((day) => [day.date, day.n]));
     const libraryByDay = new Map((library?.series ?? []).map((day) => [day.date, day.n]));
     return {
       booked,
-      free,
+      created: weekKeys.map((key) => createdByDay.get(key) ?? 0),
       library: weekKeys.map((key) => libraryByDay.get(key) ?? 0),
     };
-  }, [weekKeys, weekBlocks, todayKey, focus, library]);
+  }, [weekKeys, weekBlocks, data, library]);
 
   /* ---------- stats ---------- */
 
@@ -841,19 +815,12 @@ export function CockpitPage() {
         applyFilters(cards, queueConfig, queueAttrs),
         queueConfig.sorts ?? [],
         queueAttrs
-      ).slice(0, QUEUE_ROWS),
+      ).slice(0, QUEUE_RENDER_MAX),
     [cards, queueConfig, queueAttrs]
   );
-  const doneToday = totals?.done_today ?? 0;
-  const dueToday = totals?.due_today ?? 0;
-  const ringPct =
-    doneToday + dueToday === 0 ? 0 : Math.round((doneToday / (doneToday + dueToday)) * 100);
 
   const agents = useMemo<CockpitTelemetryAgent[]>(
-    () =>
-      [...(data?.telemetry?.agents ?? [])]
-        .sort((a, b) => b.calls - a.calls)
-        .slice(0, TELEMETRY_ROWS),
+    () => [...(data?.telemetry?.agents ?? [])].sort((a, b) => b.calls - a.calls),
     [data]
   );
   const agentNames = useMemo(
@@ -1046,29 +1013,6 @@ export function CockpitPage() {
     return () => window.clearTimeout(id);
   }, [focusMemoId, boardOpen]);
 
-  /* ---------- capture ---------- */
-
-  const submitCapture = async () => {
-    const title = capture.trim();
-    if (!title || busy || !data?.board_id) return;
-    setBusy(true);
-    try {
-      // Cards live inside a board; the payload names the owner's first one.
-      await api(`/api/user/boards/${data.board_id}/cards`, {
-        method: "POST",
-        body: JSON.stringify({ title, column: "inbox" }),
-      });
-      setCapture("");
-      await load();
-    } catch {
-      // The field keeps its text so nothing typed is lost; the reload above
-      // still shows the queue as the server has it.
-      setError(t("cockpit.loadError"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   /* ---------- render ---------- */
 
   if (error && !data) {
@@ -1191,14 +1135,15 @@ export function CockpitPage() {
 
           <div className="ck-stat ck-stat--teal">
             <span className="ck-stat-bar" aria-hidden="true" />
-            <span className="ck-stat-k">{t("cockpit.tileFocus")}</span>
-            <span className="ck-stat-val">{hmText(locale, focus.minutes)}</span>
-            <span className="ck-stat-sub">
-              {focus.gaps === 1
-                ? t("cockpit.tileGapOne")
-                : t("cockpit.tileGaps", { count: focus.gaps })}
+            <span className="ck-stat-k">{t("cockpit.tileCreated")}</span>
+            <span className="ck-stat-val">
+              {sparks.created[sparks.created.length - 1] ?? 0}
+              <small>{t("cockpit.unitTasks")}</small>
             </span>
-            <Spark points={sparks.free} tone="teal" />
+            <span className="ck-stat-sub">
+              {t("cockpit.tileCreatedWeek", { count: data?.new_tasks?.week ?? 0 })}
+            </span>
+            <Spark points={sparks.created} tone="teal" />
           </div>
 
           <div className="ck-stat ck-stat--violet">
@@ -1262,6 +1207,7 @@ export function CockpitPage() {
           <div className="ck-col ck-col-right">
             <QueuePanel
               cards={queueCards}
+              allCards={cards}
               levels={levels}
               statuses={statuses}
               config={queueConfig}
@@ -1269,17 +1215,13 @@ export function CockpitPage() {
               rulesError={queueRulesError}
               onRulesChange={patchQueueRules}
               openCount={totals?.open_cards ?? cards.length}
-              ringPct={ringPct}
               now={now}
               tz={tz}
               locale={locale}
               agentNames={agentNames}
-              capture={capture}
-              busy={busy}
-              canCapture={Boolean(data.board_id)}
-              captureRef={captureRef}
-              onCapture={setCapture}
-              onSubmit={() => void submitCapture()}
+              search={search}
+              searchRef={searchRef}
+              onSearch={setSearch}
               onOpenCard={setPeekId}
               onOpenBoard={() => navigate("/kanban")}
             />
@@ -1649,10 +1591,19 @@ function FlightPlan({
                     <span className="ck-knob" />
                   </span>
                   <span className="ck-row-body">
-                    <span className="ck-row-title">{block.title}</span>
+                    <span className="ck-row-title">
+                      {block.kind === "reminder" ? (
+                        <BellIcon style={{ marginRight: 5, verticalAlign: "-1px" }} />
+                      ) : null}
+                      {block.title}
+                    </span>
                     <span className="ck-row-meta">
-                      {durationText(locale, (block.end.getTime() - block.start.getTime()) / 60_000)}
-                      {block.notes ? ` · ${block.notes}` : ""}
+                      {block.kind === "event"
+                        ? durationText(locale, (block.end.getTime() - block.start.getTime()) / 60_000)
+                        : ""}
+                      {block.notes
+                        ? `${block.kind === "event" ? " · " : ""}${block.notes}`
+                        : ""}
                     </span>
                   </span>
                   {live && <span className="ck-chip is-live">{t("cockpit.liveNow")}</span>}
@@ -1709,6 +1660,7 @@ function NowRule({ now, tz }: { now: Date; tz?: string }) {
 
 function QueuePanel({
   cards,
+  allCards,
   levels,
   statuses,
   config,
@@ -1716,21 +1668,22 @@ function QueuePanel({
   rulesError,
   onRulesChange,
   openCount,
-  ringPct,
   now,
   tz,
   locale,
   agentNames,
-  capture,
-  busy,
-  canCapture,
-  captureRef,
-  onCapture,
-  onSubmit,
+  search,
+  searchRef,
+  onSearch,
   onOpenCard,
   onOpenBoard,
 }: {
+  /** The queue as the panel shows it: filter → sort → row cap. */
   cards: CockpitKanbanItem[];
+  /** Every card the cockpit payload carries — the search looks past the
+   *  queue's filter with it, so a matching card the filter rejects can still
+   *  surface (greyed) instead of silently not existing. */
+  allCards: CockpitKanbanItem[];
   levels: PriorityLevel[];
   /** The board's own states (key, label, colour) — the queue's pills read
    *  these, never a fixed key table, so a renamed or recoloured state shows
@@ -1745,23 +1698,18 @@ function QueuePanel({
   /** Merge a change into the config and persist it per-user. */
   onRulesChange: (patch: Partial<ViewConfigBag>) => void;
   openCount: number;
-  ringPct: number;
   now: Date;
   tz?: string;
   locale: string;
   agentNames: Map<string, string>;
-  capture: string;
-  busy: boolean;
-  canCapture: boolean;
-  captureRef: React.MutableRefObject<HTMLInputElement | null>;
-  onCapture: (value: string) => void;
-  onSubmit: () => void;
+  /** The live query in the widget's search field ("" = no search). */
+  search: string;
+  searchRef: React.MutableRefObject<HTMLInputElement | null>;
+  onSearch: (value: string) => void;
   onOpenCard: (id: string) => void;
   onOpenBoard: () => void;
 }) {
   const { t } = useI18n();
-  const radius = 15;
-  const circumference = 2 * Math.PI * radius;
 
   /* Which sheet, if any, is open over this widget. */
   const [sheet, setSheet] = useState<"filter" | "sort" | null>(null);
@@ -1805,6 +1753,58 @@ function QueuePanel({
 
   /* "sorts: …" — every saved rule, in order; the engine runs them all. */
   const sortsText = sortsSummary(config, attrs) || t("cockpit.queueSortsNone");
+
+  /* A live query turns the list into search results over the payload's own
+     cards (case-insensitive title match), split by the queue's CURRENT
+     filter — the same rules the "shows:" chip reads. Fitting hits keep the
+     queue's order at full strength; hits the filter rejects are appended
+     greyed after the last fitting row, never interleaved. Empty query →
+     `cards`, the queue exactly as it is. */
+  const query = search.trim();
+  const searching = query.length > 0;
+  const needle = query.toLowerCase();
+
+  /* Membership comes from the filter itself, not from the rendered rows, so a
+     card the row cap held back still counts as fitting. */
+  const fittingIds = useMemo(
+    () => new Set(applyFilters(allCards, config, attrs).map((card) => card.id)),
+    [allCards, config, attrs]
+  );
+
+  const results = useMemo(() => {
+    if (!searching) return null;
+    const matches = (card: CockpitKanbanItem) => card.title.toLowerCase().includes(needle);
+    const fitting: CockpitKanbanItem[] = [];
+    const outside: CockpitKanbanItem[] = [];
+    const seen = new Set<string>();
+    /* The queue's own rows first — their order is the queue's order. */
+    for (const card of cards) {
+      if (!matches(card)) continue;
+      seen.add(card.id);
+      fitting.push(card);
+    }
+    /* Then the rest of the payload in board order: a filter-fitting card the
+       rendered list didn't reach stays normal, everything else lands greyed
+       after the last fitting row. */
+    for (const card of allCards) {
+      if (seen.has(card.id) || !matches(card)) continue;
+      seen.add(card.id);
+      (fittingIds.has(card.id) ? fitting : outside).push(card);
+    }
+    return { fitting, outside };
+  }, [searching, needle, cards, allCards, fittingIds]);
+
+  /* One flat list to render: fitting rows in queue order, greyed rows last. */
+  const rows = useMemo(
+    () =>
+      results
+        ? [
+            ...results.fitting.map((card) => ({ card, outside: false })),
+            ...results.outside.map((card) => ({ card, outside: true })),
+          ]
+        : cards.map((card) => ({ card, outside: false })),
+    [results, cards]
+  );
 
   return (
     <section className="ck-panel ck-queue" aria-label={t("cockpit.myQueue")}>
@@ -1852,20 +1852,15 @@ function QueuePanel({
             <path d="M4 3v10M4 13l-2.2-2.4M4 13l2.2-2.4M11 13V3M11 3l-2.2 2.4M11 3l2.2 2.4" />
           </svg>
         </button>
-        {/* Done today vs (done today + still due): a real completion ratio. */}
-        <span className="ck-ring" role="img" aria-label={`${ringPct}%`}>
-          <svg viewBox="0 0 40 40" aria-hidden="true">
-            <circle cx="20" cy="20" r={radius} className="ck-ring-track" />
-            <circle
-              cx="20"
-              cy="20"
-              r={radius}
-              className="ck-ring-fill"
-              strokeDasharray={`${(circumference * ringPct) / 100} ${circumference}`}
-            />
-          </svg>
-          <span className="ck-ring-pct">{ringPct}%</span>
-        </span>
+        {/* Replaces the completion ring: the ring's only job was to get you to the
+            board, so the header now says so in words. */}
+        <button
+          type="button"
+          className="ck-link"
+          onClick={onOpenBoard}
+        >
+          {t("cockpit.openMissionControl")}
+        </button>
       </header>
 
       {/* The rule strip: one chip per sheet, each showing its live summary. */}
@@ -1920,13 +1915,17 @@ function QueuePanel({
         />
       )}
 
-      {cards.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="ck-empty">
-          {hasActiveFilters ? t("cockpit.queueEmpty") : t("cockpit.boardNothing")}
+          {searching
+            ? t("cockpit.searchEmpty")
+            : hasActiveFilters
+              ? t("cockpit.queueEmpty")
+              : t("cockpit.boardNothing")}
         </p>
       ) : (
         <ul className="ck-q-list">
-          {cards.map((card) => {
+          {rows.map(({ card, outside }) => {
             /* The pill reads the board's OWN state row: its label, its colour.
                A key no row claims (state deleted under the card) falls back to
                the i18n table further down. */
@@ -1953,11 +1952,12 @@ function QueuePanel({
                prints no chip at all. */
             const level = levelAt(levels, card.priority);
             const showLevel = Boolean(level && level.value > 0 && level.label);
+            /* A greyed (outside-the-filter) hit still opens the card. */
             return (
               <li key={card.id}>
                 <button
                   type="button"
-                  className="ck-q"
+                  className={outside ? "ck-q is-outside-queue" : "ck-q"}
                   onClick={() => onOpenCard(card.id)}
                 >
                   <span
@@ -1993,23 +1993,31 @@ function QueuePanel({
         </ul>
       )}
 
+      {/* The capture row is now this widget's search bar — the ⌘K field's
+          shell in the row's old slot. Enter no longer creates a card here. */}
       <div className="ck-capture">
-        <input
-          ref={captureRef}
-          className="ck-capture-input"
-          value={capture}
-          placeholder={t("cockpit.capturePlaceholder")}
-          aria-label={t("cockpit.capturePlaceholder")}
-          onChange={(event) => onCapture(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              onSubmit();
-            }
-          }}
-          disabled={busy || !canCapture}
-        />
-        <kbd className="ck-kbd">⌘E</kbd>
+        <div className="ck-capture-field">
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="m16.5 16.5 4 4" strokeLinecap="round" />
+          </svg>
+          <input
+            ref={searchRef}
+            className="ck-capture-input"
+            value={search}
+            placeholder={t("cockpit.searchPlaceholder")}
+            aria-label={t("cockpit.searchPlaceholder")}
+            onChange={(event) => onSearch(event.target.value)}
+          />
+        </div>
       </div>
     </section>
   );
@@ -2031,6 +2039,71 @@ function TelemetryPanel({
   onOpenAgents: () => void;
 }) {
   const { t } = useI18n();
+  const [searchParams] = useSearchParams();
+  const currentAgentId = searchParams.get("agent");
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const [scrollCue, setScrollCue] = useState({ start: 1, top: true, bottom: false });
+
+  const count = agents.length;
+  const scrollable = count > TELEMETRY_VISIBLE_ROWS;
+
+  /* A scroll cue must never point the wrong way: read the real scroll box and
+     derive both the cut edges and which three rows the footer is counting. */
+  const updateScrollCue = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    const overflows = max > 1;
+    const atTop = !overflows || el.scrollTop <= 1;
+    const atBottom = !overflows || max - el.scrollTop <= 1;
+    let start = 1;
+    if (overflows) {
+      const rows = el.children;
+      const first = rows[0] as HTMLElement | undefined;
+      const second = rows[1] as HTMLElement | undefined;
+      const step = first && second ? second.offsetTop - first.offsetTop : 28;
+      const lastStart = Math.max(1, count - (TELEMETRY_VISIBLE_ROWS - 1));
+      start = atBottom
+        ? lastStart
+        : Math.min(
+            lastStart,
+            Math.max(1, 1 + Math.floor(el.scrollTop / Math.max(step, 1)))
+          );
+    }
+    setScrollCue((prev) =>
+      prev.start === start && prev.top === atTop && prev.bottom === atBottom
+        ? prev
+        : { start, top: atTop, bottom: atBottom }
+    );
+  }, [count]);
+
+  useEffect(() => {
+    updateScrollCue();
+    const el = listRef.current;
+    if (!el) return;
+    el.addEventListener("scroll", updateScrollCue, { passive: true });
+    window.addEventListener("resize", updateScrollCue);
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateScrollCue) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", updateScrollCue);
+      window.removeEventListener("resize", updateScrollCue);
+      observer?.disconnect();
+    };
+  }, [updateScrollCue]);
+
+  const firstRow = Math.min(
+    scrollCue.start,
+    Math.max(1, count - (TELEMETRY_VISIBLE_ROWS - 1))
+  );
+  const lastRow = Math.min(count, firstRow + TELEMETRY_VISIBLE_ROWS - 1);
+  const above = firstRow - 1;
+  const below = count - lastRow;
+  const footer = `Rows ${firstRow}-${lastRow} of ${count}${
+    above ? ` · ${above} above` : ""
+  }${below ? ` · ${above ? `${below} more` : `scroll for ${below} more`}` : ""}`;
+
   return (
     <section className="ck-panel ck-tel" aria-label={t("cockpit.telemetry")}>
       <header className="ck-panel-head">
@@ -2044,39 +2117,68 @@ function TelemetryPanel({
       {agents.length === 0 ? (
         <p className="ck-empty">{t("nav.noAgents")}</p>
       ) : (
-        <ul className="ck-agent-list">
-          {agents.map((agent) => {
-            const last = agent.last_at ? new Date(agent.last_at) : null;
-            const online = last ? now.getTime() - last.getTime() < ONLINE_WINDOW_MS : false;
-            const max = Math.max(...agent.buckets, 1);
-            return (
-              <li key={agent.id} className="ck-agent">
-                <span className={`ck-dot${online ? "" : " is-idle"}`} aria-hidden="true" />
-                <span className="ck-agent-name">{agent.name}</span>
-                <span className="ck-agent-meta">
-                  {last
-                    ? `${durationText(locale, Math.max(0, (now.getTime() - last.getTime()) / 60_000))} · ${t(
-                        "cockpit.agentCalls",
-                        { count: agent.calls }
-                      )}`
-                    : t("cockpit.agentIdle")}
-                </span>
-                <span className="ck-bars" aria-hidden="true">
-                  {agent.buckets.map((value, index) => (
-                    <span
-                      key={index}
-                      className="ck-bar"
-                      style={{
-                        height: `${Math.max(1, (value / max) * 14).toFixed(1)}px`,
-                        opacity: value ? 1 : 0.18,
-                      }}
-                    />
-                  ))}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <div className="ck-tel-body">
+            {scrollable && !scrollCue.top && (
+              <div className="ck-tel-fade ck-tel-fade--top" aria-hidden="true" />
+            )}
+            <ul
+              ref={listRef}
+              className="ck-agent-list"
+              tabIndex={scrollable ? 0 : undefined}
+              aria-label={
+                scrollable
+                  ? `${t("cockpit.telemetry")}, ${count} agents, scrollable`
+                  : undefined
+              }
+            >
+              {agents.map((agent) => {
+                const last = agent.last_at ? new Date(agent.last_at) : null;
+                const online = last ? now.getTime() - last.getTime() < ONLINE_WINDOW_MS : false;
+                const max = Math.max(...agent.buckets, 1);
+                return (
+                  <li key={agent.id} className="ck-agent">
+                    <span className={`ck-dot${online ? "" : " is-idle"}`} aria-hidden="true" />
+                    <a
+                      className="ck-agent-name"
+                      href={`/agents?agent=${encodeURIComponent(agent.id)}`}
+                      aria-current={agent.id === currentAgentId ? "true" : undefined}
+                    >
+                      <span className="ck-agent-label">{agent.name}</span>
+                      <span className="ck-agent-chev" aria-hidden="true">
+                        ›
+                      </span>
+                    </a>
+                    <span className="ck-agent-meta">
+                      {last
+                        ? `${durationText(locale, Math.max(0, (now.getTime() - last.getTime()) / 60_000))} · ${t(
+                            "cockpit.agentCalls",
+                            { count: agent.calls }
+                          )}`
+                        : t("cockpit.agentIdle")}
+                    </span>
+                    <span className="ck-bars" aria-hidden="true">
+                      {agent.buckets.map((value, index) => (
+                        <span
+                          key={index}
+                          className="ck-bar"
+                          style={{
+                            height: `${Math.max(1, (value / max) * 14).toFixed(1)}px`,
+                            opacity: value ? 1 : 0.18,
+                          }}
+                        />
+                      ))}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {scrollable && !scrollCue.bottom && (
+              <div className="ck-tel-fade" aria-hidden="true" />
+            )}
+          </div>
+          {scrollable && <p className="ck-panel-foot">{footer}</p>}
+        </>
       )}
     </section>
   );
@@ -2603,6 +2705,12 @@ const COCKPIT_CSS = `
   border-bottom: 1px solid var(--frost-hair-soft);
 }
 
+/* The queue header used to be sized by the 34px completion ring. Keeping its
+   old height means removing the ring doesn't reflow the widgets below it. */
+.ck-queue .ck-panel-head {
+  min-height: 55px;
+}
+
 .ck-panel-title {
   font-size: 12px;
   font-weight: 600;
@@ -2696,7 +2804,11 @@ const COCKPIT_CSS = `
 
 .ck-row {
   display: grid;
-  grid-template-columns: 62px 18px minmax(0, 1fr);
+  /* Four columns, not three: the row's trailing chips (LIVE NOW, Hard deadline)
+     are the grid's 4th child, and with only three tracks defined they used to
+     wrap onto an implicit row 2, column 1 — inside the 62px time gutter, flush
+     against the panel edge, with their nowrap text spilling out of the chip. */
+  grid-template-columns: 62px 18px minmax(0, 1fr) auto;
   align-items: start;
   padding: 8px 14px 8px 0;
   position: relative;
@@ -2868,6 +2980,9 @@ const COCKPIT_CSS = `
 /* panel chips are ink-on-paper, not the hero's light-on-dark treatment */
 .ck-row .ck-chip {
   flex: none;
+  grid-column: 4;
+  justify-self: end;
+  align-self: center;
   color: #0f766e;
   border-color: rgba(20, 184, 166, 0.4);
   background: rgba(20, 184, 166, 0.12);
@@ -3027,6 +3142,12 @@ const COCKPIT_CSS = `
   list-style: none;
   margin: 0;
   padding: 6px 0;
+  /* Four rows is what the panel shows at rest; the rest of the matching queue is
+     reachable by scrolling inside the list rather than by growing the widget. */
+  max-height: 187px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .ck-q {
@@ -3044,6 +3165,18 @@ const COCKPIT_CSS = `
 
 .ck-q:hover {
   background: var(--frost-ice-wash);
+}
+
+/* Search hits that sit OUTSIDE the queue's current filter: the same row at
+   half strength, with the priority bar dropped to the hairline so a colour
+   never reads as "the queue shows this". The inline bar colour wins by
+   default, hence !important — one hook de-emphasises the whole row. */
+.ck-q.is-outside-queue {
+  opacity: 0.45;
+}
+
+.ck-q.is-outside-queue .ck-q-bar {
+  background: var(--frost-hair) !important;
 }
 
 .ck-q-bar {
@@ -3139,14 +3272,41 @@ const COCKPIT_CSS = `
   text-overflow: ellipsis;
 }
 
+/* The row's slot is unchanged (1.5 + 30 + 1.5 + 1px border = 34px); only
+   its content swapped from a bare capture input to the search field. */
 .ck-capture {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: auto;
-  padding: 8px 12px;
+  padding: 1.5px 12px;
   border-top: 1px solid var(--frost-hair-soft);
   background: rgba(248, 250, 252, 0.7);
+}
+
+/* The ⌘K field's shell, in miniature: same hairline, same 30px field, same
+   11.5px type — measured off .fc-jump in shell.css. */
+.ck-capture-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--frost-ink-3);
+}
+
+.ck-capture-field:focus-within {
+  border-color: var(--frost-ice);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+}
+
+.ck-capture-field svg {
+  flex: none;
 }
 
 .ck-capture-input {
@@ -3164,19 +3324,14 @@ const COCKPIT_CSS = `
   color: var(--frost-ink-3);
 }
 
-.ck-kbd {
-  flex: none;
-  padding: 1px 5px;
-  border-radius: 5px;
-  border: 1px solid var(--frost-hair);
-  background: #ffffff;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9px;
-  color: var(--frost-ink-3);
-}
-
 /* ---------- telemetry ---------- */
 
+.ck-tel-body {
+  position: relative;
+}
+
+/* Three rows are a viewport, not a data cap: every agent stays reachable.
+   106 = 8 top + 3×22 rows + 2×6 gaps + 12 bottom + 8 reserved peek. */
 .ck-agent-list {
   list-style: none;
   margin: 0;
@@ -3184,6 +3339,30 @@ const COCKPIT_CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 106px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(15, 23, 42, 0.22) transparent;
+}
+
+.ck-agent-list:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+.ck-agent-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.ck-agent-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ck-agent-list::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+  border-radius: 999px;
 }
 
 .ck-agent {
@@ -3191,6 +3370,7 @@ const COCKPIT_CSS = `
   align-items: center;
   gap: 8px;
   min-width: 0;
+  min-height: 22px;
 }
 
 .ck-dot {
@@ -3207,15 +3387,99 @@ const COCKPIT_CSS = `
   box-shadow: none;
 }
 
+/* The name is a row label that happens to be a link: no padding box, no fill,
+   no border. The label ellipsises in its own span so the chevron never clips. */
 .ck-agent-name {
-  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
   max-width: 40%;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--frost-ink);
-  white-space: nowrap;
+  text-decoration: none;
+  border-radius: 4px;
+}
+
+.ck-agent-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ck-agent-chev {
+  flex: none;
+  margin-left: 3px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--frost-ink-3);
+  transition: transform 0.12s ease, color 0.12s ease;
+}
+
+/* Keep visited pinned to ink, but let hover/focus still win. */
+.ck-agent-name:visited {
+  color: var(--frost-ink);
+}
+
+.ck-agent-name:hover {
+  color: var(--frost-ice-deep);
+}
+
+.ck-agent-name:hover .ck-agent-label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+
+.ck-agent-name:hover .ck-agent-chev {
+  color: var(--frost-ice-deep);
+  transform: translateX(1px);
+}
+
+.ck-agent-name:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 2px;
+  color: var(--frost-ice-deep);
+}
+
+.ck-agent-name:focus-visible .ck-agent-label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ck-agent-name:focus-visible .ck-agent-chev {
+  color: var(--frost-ice-deep);
+}
+
+.ck-agent-name[aria-current] {
+  color: var(--frost-ice-deep);
+  font-weight: 600;
+}
+
+.ck-agent-name[aria-current] .ck-agent-chev {
+  color: var(--frost-ice-deep);
+}
+
+/* A 14px peek of the next row plus a fade on whichever edge is cut. */
+.ck-tel-fade {
+  position: absolute;
+  left: 0;
+  right: 6px;
+  bottom: 0;
+  height: 14px;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.96) 100%
+  );
+}
+
+.ck-tel-fade--top {
+  top: 0;
+  bottom: auto;
+  transform: scaleY(-1);
 }
 
 .ck-agent-meta {
@@ -3411,8 +3675,12 @@ const COCKPIT_CSS = `
     padding: 4px 12px;
   }
 
+  /* The field carries the tap target now that the input lives inside it. */
+  .ck-capture-field {
+    height: 44px;
+  }
+
   .ck-capture-input {
-    min-height: 44px;
     font-size: 14px;
   }
 }

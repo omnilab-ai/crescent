@@ -17,9 +17,50 @@ import { SelectSheet } from "./SelectSheet";
 import { LinkChip, LinkAttachPicker } from "./LinkChips";
 import type { AttachTarget } from "./LinkChips";
 import { useAuth } from "../hooks/useAuth";
+import { recurringCode } from "../lib/recurringTasks";
 import type { SelectSheetOption } from "./SelectSheet";
 import { PriorityLevelsEditor } from "./PriorityLevelsEditor";
 import type { PriorityLevel } from "./PriorityLevelsEditor";
+import { useI18n } from "../i18n";
+
+/** A file attached to this card (GET /api/user/cards/:cardId/attachments). */
+type PeekAttachment = {
+  id: string;
+  cardId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  createdAt: string;
+};
+
+/** Extension of an attachment's display name, lower-cased. */
+function attachmentExt(att: PeekAttachment): string {
+  const dot = att.filename.lastIndexOf(".");
+  return dot >= 0 ? att.filename.slice(dot + 1).toLowerCase() : "";
+}
+
+function isImageAttachment(att: PeekAttachment): boolean {
+  return ["png", "jpg", "jpeg", "gif", "webp"].includes(attachmentExt(att));
+}
+
+function isPdfAttachment(att: PeekAttachment): boolean {
+  return attachmentExt(att) === "pdf";
+}
+
+/** PDF / IMG / DOC … — the row glyph, same vocabulary as the docs blocks. */
+function attachmentKind(att: PeekAttachment): string {
+  const ext = attachmentExt(att);
+  if (isImageAttachment(att)) return "IMG";
+  if (!ext) return "FILE";
+  return ext.slice(0, 4).toUpperCase();
+}
+
+/** Human file size for the file rows. */
+function attachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 /* ---------------------------------------------------------------------------
    CardPeek — "Mission dock" centre peek for a task card, shared by the Cockpit
@@ -119,7 +160,6 @@ function statusTag(label: string): string {
 }
 const MONTH_SHORT = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 const MONTH_TITLE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /* ---------------------------------------------------------------------------
    Relation + recurrence vocabulary. The card detail endpoint returns the raw
@@ -128,62 +168,15 @@ const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
    read through the helpers below.
    ------------------------------------------------------------------------- */
 
-type RepeatRule = "none" | "daily" | "weekly" | "monthly" | "monthly-weekday" | "yearly";
-
 type PeekCard = Card & {
   tags?: string[] | null;
   assignees?: string[] | null;
   assigneeNames?: Record<string, string> | null;
   blockedBy?: string[] | null;
   blocked?: boolean;
-  repeat?: RepeatRule | null;
-  repeatWeekday?: number | null;
-  repeatOccurrence?: number | null;
-  repeatUntil?: string | null;
-  repeatInterval?: number | null;
   /** minutes after each occurrence's own createdAt (null = absolute dates) */
   dueOffsetMinutes?: number | null;
   remindOffsetMinutes?: number | null;
-};
-
-/** Mirrors REPEAT_RULES on the server; ids are the wire values. */
-const REPEAT_OPTIONS: SelectSheetOption[] = [
-  { id: "none", label: "Does not repeat" },
-  { id: "daily", label: "Daily" },
-  { id: "weekly", label: "Weekly" },
-  { id: "monthly", label: "Monthly" },
-  { id: "monthly-weekday", label: "Monthly · weekday" },
-  { id: "yearly", label: "Yearly" },
-];
-const REPEAT_ABBR: Record<string, string> = {
-  daily: "d",
-  weekly: "w",
-  monthly: "mo",
-  "monthly-weekday": "mo",
-  yearly: "y",
-};
-const REPEAT_WORD: Record<string, string> = {
-  daily: "day",
-  weekly: "week",
-  monthly: "month",
-  "monthly-weekday": "month",
-  yearly: "year",
-};
-/** Which weekday of the month a "Monthly · weekday" rule lands on. Mirrors
- *  OCCURRENCE_ORDINALS in pages/calendar/views.tsx so both pickers agree. */
-const OCCURRENCE_ORDINALS: readonly { value: number; label: string }[] = [
-  { value: 1, label: "1st" },
-  { value: 2, label: "2nd" },
-  { value: 3, label: "3rd" },
-  { value: 4, label: "4th" },
-  { value: -1, label: "Last" },
-];
-const OCCURRENCE_WORD: Record<number, string> = {
-  1: "1st",
-  2: "2nd",
-  3: "3rd",
-  4: "4th",
-  "-1": "Last",
 };
 
 /** Multi-assignees with the legacy single-value column as the fallback. */
@@ -193,51 +186,12 @@ function effectiveAssignees(card: PeekCard): string[] {
   return [];
 }
 
-/** "Repeats weekly · every 2w · on Mon · until 12 Dec" for the summary line. */
-function repeatSummary(
-  rule: string,
-  interval: number,
-  weekday: number | null | undefined,
-  until: string | null | undefined,
-  occurrence?: number | null
-): string {
-  if (!rule || rule === "none") return "";
-  const bits = [`Repeats ${rule === "monthly-weekday" ? "monthly" : rule}`];
-  if (interval > 1) bits.push(`every ${interval}${REPEAT_ABBR[rule] ?? ""}`);
-  if ((rule === "weekly" || rule === "monthly-weekday") && weekday != null) {
-    if (rule === "monthly-weekday") {
-      /* the ordinal is the whole meaning of the rule: "1st Mon" is the first
-         Monday of each month, not merely "some Monday" */
-      const ord = OCCURRENCE_WORD[occurrence ?? 1] ?? "1st";
-      bits.push(`${ord} ${WEEKDAY[weekday] ?? ""}`);
-    } else {
-      bits.push(`on ${WEEKDAY[weekday] ?? ""}`);
-    }
-  }
-  if (until) bits.push(`until ${formatDay(until)}`);
-  return bits.join(" · ");
-}
-
-/** Repeat fields only, as one PATCH body (nulls clear a field server-side). */
-function repeatPayload(rule: string, patch: Record<string, unknown> = {}) {
-  return {
-    repeat: rule,
-    repeatInterval: 1,
-    repeatWeekday: null,
-    repeatOccurrence: null,
-    repeatUntil: null,
-    ...patch,
-  };
-}
-
 /* ---------------------------------------------------------------------------
-   Relative deadlines, used only while a card repeats. The deadline is stored
-   as MINUTES AFTER EACH OCCURRENCE IS CREATED (dueOffsetMinutes /
-   remindOffsetMinutes), so a task completed three days late still spawns a
-   due date ahead of it. The absolutes (dueDate / remindAt) keep describing
-   THIS occurrence and are written alongside the offset: that is what the board
-   and the chips read until the card completes, and it is what keeps the chip
-   honest while the spawn reads the offsets.
+   Relative deadlines kept from the old recurrence flow. The deadline is
+   stored as MINUTES AFTER THE CARD IS CREATED (dueOffsetMinutes /
+   remindOffsetMinutes). New occurrences are ordinary cards with absolute
+   dates; only cards that carry a stored offset still render it, so nothing
+   depends on a per-card repeat rule any more.
    ------------------------------------------------------------------------- */
 
 /** Same one-year bound the server validates: 525600 minutes. */
@@ -377,10 +331,9 @@ function initialsOf(name: string | null | undefined, fallback: string): string {
    Hand-typed dates + the tag-colour vocabulary.
    ------------------------------------------------------------------------- */
 
-/** Hint shown under the due / repeat-until field when the text won't parse. */
+/** Hint shown under the due field when the text won't parse. */
 const DATE_HINT = "Not a date, try 2026-10-30";
 const MONTH_INPUTS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-const WEEKDAY_SHORT = ["S", "M", "T", "W", "T", "F", "S"];
 
 /** 0-based month for a typed month name ("Oct", "october"), else null. */
 function monthIndexOf(name: string): number | null {
@@ -789,9 +742,15 @@ export const PEEK_CSS = `
 .pk-gap { height: 22px; }
 .pk-sechead { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
 .pk-sechead .pk-lab { margin: 0; }
-/* the description header anchors the Links dropdown (stage 31B) */
-.pk-deschead { position: relative; }
+/* the description header anchors the Links dropdown (stage 31B); the label
+   takes the first line and the Files + Links chips sit on their own line
+   below it, left-aligned as a pair, with each dropdown hanging under its chip */
+.pk-deschead { position: relative; flex-wrap: wrap; }
+.pk-deschead .pk-lab { flex: 1 0 100%; }
 .pk-linkchip { margin-left: auto; flex: none; }
+.pk-deschead .pk-linkchip { margin-left: 0; }
+.pk-deschead .pk-filespanel,
+.pk-deschead .pk-linkspanel { left: 0; right: auto; }
 .pk-linkspanel {
   position: absolute;
   right: 0;
@@ -942,6 +901,100 @@ export const PEEK_CSS = `
 .pk-link-x.armed { width: auto; padding: 0 6px; color: var(--pk-rose); background: rgba(225, 29, 72, 0.09); font-size: 8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .pk-link-x:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 1px; }
 .pk-links-empty { margin: 0; font-size: 12px; color: var(--pk-ink-4); }
+
+/* Files panel: the Links dropdown's twin, so the two chips share one look. */
+.pk-filespanel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  width: 326px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px 10px;
+  border: 1px solid var(--pk-hair-3);
+  border-radius: 10px;
+  background: var(--pk-panel);
+  box-shadow: 0 18px 40px rgba(15, 32, 52, 0.18);
+}
+.pk-filelist { display: flex; flex-direction: column; gap: 8px; }
+.pk-filecard {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.pk-filethumb {
+  appearance: none;
+  flex: none;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  display: grid;
+  place-items: center;
+}
+.pk-filethumb img {
+  display: block;
+  max-height: 120px;
+  max-width: 150px;
+  object-fit: contain;
+  border: 1px solid var(--pk-hair-3);
+  border-radius: 6px;
+  background: var(--pk-panel-3);
+}
+.pk-filethumb:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; border-radius: 6px; }
+.pk-filerow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.pk-filekind {
+  flex: none;
+  min-width: 34px;
+  padding: 3px 5px;
+  border: 1px solid var(--pk-hair-2);
+  border-radius: 4px;
+  background: var(--pk-panel-3);
+  font-family: var(--pk-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--pk-ice-deep);
+  text-align: center;
+}
+.pk-filemeta { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.pk-filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--pk-ink-2);
+}
+.pk-filesize {
+  font-family: var(--pk-mono);
+  font-size: 10px;
+  color: var(--pk-ink-4);
+}
+.pk-filedrop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pk-hair-2);
+  transition: background 0.15s, border-color 0.15s;
+}
+.pk-filedrop.over {
+  background: rgba(14, 165, 233, 0.07);
+  border-color: rgba(14, 165, 233, 0.3);
+  border-radius: 6px;
+}
+.pk-filedrop .pk-add { margin-left: 0; flex: none; }
+.pk-filedrop .pk-add:disabled { opacity: 0.55; cursor: progress; }
+.pk-filedrop > span { font-size: 10px; color: var(--pk-ink-4); line-height: 1.3; }
 
 .pk-linkform {
   margin-top: 7px;
@@ -1977,6 +2030,10 @@ export const PEEK_CSS = `
   .pk-strip { flex-wrap: wrap; gap: 20px 12px; padding: 12px 16px; }
   /* the Links panel takes the full content width of the sheet */
   .pk-linkspanel { left: 16px; right: 16px; width: auto; }
+  /* both description-header dropdowns: full content width (the deschead
+     scoped rule above beats this block without it) */
+  .pk-deschead .pk-linkspanel,
+  .pk-deschead .pk-filespanel { left: 16px; right: 16px; width: auto; }
   /* small "+ Add" chip adders */
   .pk-add { min-height: 44px; min-width: 44px; }
   /* select-like rows: .ss-trigger (Status BACKLOG / Priority HIGH / Assigned ME)
@@ -2012,6 +2069,7 @@ export const PEEK_CSS = `
 
 export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatuses }: CardPeekProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   /** The board's own lanes, in order. Falls back to the default four while a
    *  surface has no board to read (the preview route). */
   const laneStatuses = useMemo(() => cardStatuses ?? FALLBACK_STATUSES, [cardStatuses]);
@@ -2025,9 +2083,16 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const [boardCards, setBoardCards] = useState<PeekCard[]>([]);
   /** A recurring card completed here spawns its successor; this is the notice. */
   const [spawned, setSpawned] = useState<PeekCard | null>(null);
-  const [intervalDraft, setIntervalDraft] = useState("1");
   const [comments, setComments] = useState<CardComment[]>([]);
   const [links, setLinks] = useState<CardLink[]>([]);
+  /* Files attached to this card: images render as thumbnails, PDFs and the
+     other document types as rows. The panel is the Files chip beside Links. */
+  const [attachments, setAttachments] = useState<PeekAttachment[]>([]);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [fileDropOver, setFileDropOver] = useState(false);
+  const filesChipRef = useRef<HTMLButtonElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
   /* Two-way relations from the symmetric `links` table (task/page/event). The
      server already dropped any row whose target no longer resolves, so a chip
      here always points at something real. */
@@ -2065,7 +2130,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
      portalled to body; Due and Reminder carry their editors in here now that
      they are chips instead of dock dials */
   const [chipSheet, setChipSheet] = useState<
-    "tags" | "blockers" | "repeat" | "due" | "remind" | null
+    "tags" | "blockers" | "due" | "remind" | null
   >(null);
   const [chipPos, setChipPos] = useState<SheetPos | null>(null);
   const [chipQuery, setChipQuery] = useState("");
@@ -2084,9 +2149,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const [paletteFor, setPaletteFor] = useState<string | null>(null);
   const [confirmTag, setConfirmTag] = useState<string | null>(null);
   const [tagNotice, setTagNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  /* repeat-until now takes typed text too */
-  const [untilDraft, setUntilDraft] = useState<string | null>(null);
-  const [untilError, setUntilError] = useState<string | null>(null);
   const chipTriggerRef = useRef<HTMLButtonElement | null>(null);
   const chipSheetRef = useRef<HTMLDivElement | null>(null);
   const [dialEdit, setDialEdit] = useState<"due" | "remind" | null>(null);
@@ -2182,6 +2244,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     setSpawned(null);
     setComments([]);
     setLinks([]);
+    setAttachments([]);
     setError(null);
     (async () => {
       try {
@@ -2190,13 +2253,20 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
         setCard(detail.card);
         setDescDraft(null);
         setTitleDraft(detail.card.title);
-        setIntervalDraft(String(detail.card.repeatInterval ?? 1));
         const commentsRes = await api<{ comments: CardComment[] }>(
           `/api/user/cards/${cardId}/comments`
         );
         if (alive) setComments(commentsRes.comments);
         const linksRes = await api<{ links: CardLink[] }>(`/api/user/cards/${cardId}/links`);
         if (alive) setLinks(linksRes.links);
+        try {
+          const filesRes = await api<{ attachments: PeekAttachment[] }>(
+            `/api/user/cards/${cardId}/attachments`
+          );
+          if (alive) setAttachments(filesRes.attachments ?? []);
+        } catch {
+          /* files are additive; a failed read leaves the panel empty */
+        }
         try {
           const relRes = await api<{ items: LinkRel[] }>(
             `/api/user/links?type=card&id=${encodeURIComponent(cardId)}`
@@ -2246,8 +2316,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     setRemError(null);
     dueSentRef.current = null;
     remSentRef.current = null;
-    setUntilDraft(null);
-    setUntilError(null);
     setChipQuery("");
     /* a different card's description always opens collapsed */
     setDescExpanded(false);
@@ -2438,6 +2506,32 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     };
   }, [linksOpen]);
 
+  /* the Files panel beside it follows the same dismiss rules: Escape or a
+     click outside closes only the panel, never the peek underneath */
+  useEffect(() => {
+    if (!filesOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setFilesOpen(false);
+      filesChipRef.current?.focus();
+    };
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node | null;
+      if (!t) return;
+      if (document.querySelector(".pk-filespanel")?.contains(t)) return;
+      if (filesChipRef.current?.contains(t)) return;
+      setFilesOpen(false);
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onDown, true);
+    };
+  }, [filesOpen]);
+
   /* the panel caps its own height (min(292px, 42vh)), so a long list scrolls:
      measured, not guessed — the fade only renders while it really overflows */
   useLayoutEffect(() => {
@@ -2476,19 +2570,13 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     return () => window.clearTimeout(timer);
   }, [tagNotice]);
 
-  /* the server canonicalises repeatUntil — drop the typed draft once it lands */
-  useEffect(() => {
-    setUntilDraft(null);
-    setUntilError(null);
-  }, [card?.id, card?.repeatUntil]);
-
   /* Esc closes; focus stays inside the dialog while it is open. An open
      SelectSheet, the chip dropdown and the priority levels editor own
      Escape themselves. */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector(".ss-sheet, .pk-chipsheet, .pk-linkspanel, .pk-pe"))
+      if (document.querySelector(".ss-sheet, .pk-chipsheet, .pk-linkspanel, .pk-filespanel, .pk-pe"))
         return;
       closeSheet();
     };
@@ -2585,11 +2673,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     return () => window.clearTimeout(timer);
   }, [spawned]);
 
-  /* The interval field is draft-backed, so typing never fires a request. */
-  useEffect(() => {
-    setIntervalDraft(String(card?.repeatInterval ?? 1));
-  }, [card?.id, card?.repeatInterval]);
-
   async function patchCard(updates: Record<string, unknown>) {
     try {
       const res = await api<{ card: PeekCard; spawned?: PeekCard | null }>(
@@ -2642,87 +2725,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     await patchCard({ blockedBy: next });
   }
 
-  async function saveRepeatRule(rule: string) {
-    // Weekly / monthly-weekday need a weekday to land on; default to today's.
-    const needsWeekday = rule === "weekly" || rule === "monthly-weekday";
-    const weekday = needsWeekday ? card?.repeatWeekday ?? new Date().getDay() : null;
-    /* only "Monthly · weekday" carries an ordinal; every other rule clears it
-       so a stale "3rd" can never survive into a weekly rule and fire later */
-    const occurrence = rule === "monthly-weekday" ? card?.repeatOccurrence ?? 1 : null;
-    const wasRelative = (card?.repeat ?? "none") !== "none";
-    const patch: Record<string, unknown> = needsWeekday
-      ? { repeatWeekday: weekday, repeatInterval: repeatIntervalValue() }
-      : {};
-    const extra: Partial<PeekCard> = {};
-    if (rule === "none") {
-      /* back to a one-off: nulls say "use the absolute dates", so a card can
-         never keep a stale offset it no longer acts on */
-      patch.dueOffsetMinutes = null;
-      patch.remindOffsetMinutes = null;
-      extra.dueOffsetMinutes = null;
-      extra.remindOffsetMinutes = null;
-    } else if (!wasRelative) {
-      /* first rule turns on: adopt relative deadlines from the dates already
-         set (or one day when there is none), and refresh THIS occurrence's
-         absolutes to match, so the chip tells the same story as the spawn */
-      const dueMinutes = deriveDueOffset(card?.dueDate);
-      patch.dueOffsetMinutes = dueMinutes;
-      extra.dueOffsetMinutes = dueMinutes;
-      if (card?.dueDate) {
-        const dueIso = isoAfter(dueMinutes);
-        patch.dueDate = dueIso;
-        extra.dueDate = dueIso;
-      }
-      if (card?.remindAt) {
-        const remindMinutes = deriveRemindOffset(dueMinutes, card.remindAt);
-        const remindIso = isoAfter(remindMinutes);
-        patch.remindOffsetMinutes = remindMinutes;
-        patch.remindAt = remindIso;
-        extra.remindOffsetMinutes = remindMinutes;
-        extra.remindAt = remindIso;
-      }
-    }
-    /* the deadline editor belongs to the mode we are landing in */
-    if (dialEdit) {
-      setDialEdit(null);
-      setDueError(null);
-      setRemError(null);
-    }
-    optimistic({
-      repeat: rule as RepeatRule,
-      repeatWeekday: weekday,
-      repeatOccurrence: occurrence,
-      ...extra,
-    });
-    await patchCard(repeatPayload(rule, { ...patch, repeatOccurrence: occurrence }));
-  }
-
-  async function saveWeekday(day: number) {
-    optimistic({ repeatWeekday: day });
-    await patchCard({ repeatWeekday: day });
-  }
-
-  async function saveOccurrence(value: number) {
-    if (value === (card?.repeatOccurrence ?? 1)) return;
-    optimistic({ repeatOccurrence: value });
-    await patchCard({ repeatOccurrence: value });
-  }
-
-  async function saveInterval(raw: string) {
-    const parsed = Number.parseInt(raw, 10);
-    const next = Number.isFinite(parsed) ? Math.min(365, Math.max(1, parsed)) : 1;
-    setIntervalDraft(String(next));
-    if (next === (card?.repeatInterval ?? 1)) return;
-    optimistic({ repeatInterval: next });
-    await patchCard({ repeatInterval: next });
-  }
-
-  function repeatIntervalValue(): number {
-    const parsed = Number.parseInt(intervalDraft, 10);
-    return Number.isFinite(parsed) ? Math.min(365, Math.max(1, parsed)) : 1;
-  }
-
-  /* ---------------- chip dropdown (tags · blocked by · repeat · due · reminder) ---- */
+  /* ---------------- chip dropdown (tags · blocked by · due · reminder) ---- */
 
   function closeChipSheet(refocus: boolean) {
     /* The due / reminder editors live in this dropdown now, so an outside click
@@ -2735,9 +2738,9 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     setDueError(null);
     setRemError(null);
     if (edit === "due") {
-      if (isRelative()) void commitDueOffset();
+      if (isDueRelative()) void commitDueOffset();
       else void commitDue(dueDraft);
-    } else if (edit === "remind" && isRelative()) {
+    } else if (edit === "remind" && isRemindRelative()) {
       void commitRemindOffset();
     }
     setChipSheet(null);
@@ -2748,7 +2751,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   }
 
   function openChipSheet(
-    mode: "tags" | "blockers" | "repeat" | "due" | "remind",
+    mode: "tags" | "blockers" | "due" | "remind",
     trigger: HTMLButtonElement
   ) {
     if (chipSheet === mode) {
@@ -2772,7 +2775,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   function dueEditorNode() {
     if (dialEdit !== "due") return null;
     return (
-      isRelative() ? (
+      isDueRelative() ? (
           <div className="pk-rel">
             <input
               type="text"
@@ -2867,7 +2870,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   function remindEditorNode() {
     if (dialEdit !== "remind") return null;
     return (
-      isRelative() ? (
+      isRemindRelative() ? (
           <div className="pk-rel">
             <input
               type="text"
@@ -2951,14 +2954,19 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
 
   /* ---------------- due date: typed text commits on blur / Enter ---------------- */
 
-  /** Relative deadlines are live only while a repeat rule is active; a one-off
-   *  task keeps the absolute date pickers exactly as they were. */
-  function isRelative(): boolean {
-    return (card?.repeat ?? "none") !== "none";
+  /** A stored offset is now the only thing that selects the relative editor:
+   *  recurrence no longer lives on the card, and ordinary cards keep their
+   *  absolute date pickers. */
+  function isDueRelative(): boolean {
+    return card?.dueOffsetMinutes != null;
+  }
+
+  function isRemindRelative(): boolean {
+    return card?.remindOffsetMinutes != null;
   }
 
   function startDueEdit() {
-    if (isRelative()) {
+    if (isDueRelative()) {
       const minutes = card?.dueOffsetMinutes ?? deriveDueOffset(card?.dueDate);
       const unit = offsetUnitOf(minutes);
       setDueRelUnit(unit);
@@ -2973,7 +2981,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   }
 
   function startRemindEdit() {
-    if (isRelative()) {
+    if (isRemindRelative()) {
       const dueMinutes = card?.dueOffsetMinutes ?? deriveDueOffset(card?.dueDate);
       const minutes = card?.remindOffsetMinutes ?? deriveRemindOffset(dueMinutes, card?.remindAt);
       const unit = offsetUnitOf(minutes);
@@ -3049,31 +3057,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     setDueError(null);
     setDueDraft("");
     if (iso !== card?.dueDate) await patchCard({ dueDate: iso });
-  }
-
-  /* repeat-until takes typed text with the same parse / hint rules */
-  async function commitUntil(raw: string) {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setUntilDraft(null);
-      setUntilError(null);
-      if (card?.repeatUntil) {
-        optimistic({ repeatUntil: null });
-        await patchCard({ repeatUntil: null });
-      }
-      return;
-    }
-    const iso = parseDayInput(trimmed);
-    if (!iso) {
-      setUntilError(DATE_HINT);
-      return;
-    }
-    setUntilDraft(null);
-    setUntilError(null);
-    if (iso !== card?.repeatUntil) {
-      optimistic({ repeatUntil: iso });
-      await patchCard({ repeatUntil: iso });
-    }
   }
 
   /* ---------------- per-tag colours (prefs.tagColors) ---------------- */
@@ -3234,6 +3217,75 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
     }
   }
 
+  /* --- files -------------------------------------------------------------
+     Uploads go to /api/user/cards/:cardId/attachments as multipart `file` fields,
+     one request per file so one bad file does not sink the batch. Bytes come
+     back through /api/user/card-attachments/:id/file, ?inline=1 for previews. */
+  function attachmentHref(att: PeekAttachment): string {
+    return `/api/user/card-attachments/${att.id}/file`;
+  }
+
+  function openAttachment(att: PeekAttachment) {
+    const href = attachmentHref(att);
+    if (isImageAttachment(att) || isPdfAttachment(att)) {
+      window.open(`${href}?inline=1`, "_blank", "noopener,noreferrer");
+      return;
+    }
+    // Documents download: Content-Disposition stays `attachment` server-side.
+    const a = document.createElement("a");
+    a.href = href;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function uploadFiles(picked: File[]) {
+    if (!picked.length || uploading) return;
+    setUploading(true);
+    for (const file of picked) {
+      const form = new FormData();
+      form.append("file", file);
+      try {
+        const res = await fetch(`/api/user/cards/${cardId}/attachments`, {
+          method: "POST",
+          credentials: "include",
+          body: form,
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => null)) as { message?: string } | null;
+          throw new Error(data?.message ?? `${file.name} could not be uploaded.`);
+        }
+        const body = (await res.json()) as { attachment?: PeekAttachment };
+        if (body.attachment) setAttachments((prev) => [...prev, body.attachment!]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : `${file.name} could not be uploaded.`);
+      }
+    }
+    setUploading(false);
+  }
+
+  async function deleteAttachment(att: PeekAttachment) {
+    const previous = attachments;
+    setAttachments((prev) => prev.filter((a) => a.id !== att.id));
+    try {
+      // DELETE lives on /card-attachments/:id; /file is GET-only, so the old
+      // DELETE .../file URL fell through to the API's JSON 404.
+      const res = await fetch(`/api/user/card-attachments/${att.id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { message?: string } | null;
+        throw new Error(data?.message ?? "The file could not be removed.");
+      }
+      onChanged?.();
+    } catch (err) {
+      setAttachments(previous);
+      setError(err instanceof Error ? err.message : "The file could not be removed.");
+    }
+  }
+
   /* --- two-way relations (the symmetric `links` table) ---------------------
      Attaching from the card writes ONE row; the target side reads that same
      row, so the relationship shows back on the page/event/card without a
@@ -3372,42 +3424,16 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const isBlocked =
     card?.blocked ?? liveBlockers.some((row) => !row.done);
 
-  const repeatRule = (card?.repeat ?? "none") as RepeatRule;
-  const repeatEvery = card?.repeatInterval ?? 1;
-  const repeatWeekday = card?.repeatWeekday ?? null;
-  const showWeekday = repeatRule === "weekly" || repeatRule === "monthly-weekday";
-  /* the ordinal row belongs to "Monthly · weekday" alone */
-  const showOccurrence = repeatRule === "monthly-weekday";
-  const repeatOccurrence = card?.repeatOccurrence ?? 1;
-  const repeatLine = repeatSummary(
-    repeatRule,
-    repeatEvery,
-    repeatWeekday,
-    card?.repeatUntil,
-    repeatOccurrence
-  );
-  const untilValue = card?.repeatUntil ? card.repeatUntil.slice(0, 10) : "";
-  /* weekday the pickers display — unset weekly/monthly rules fall back to today */
-  const effectiveWeekday = repeatWeekday ?? new Date().getDay();
-  /* one-line repeat value for the header chip: "weekly", "daily · every 2d" */
-  const repeatRuleText =
-    repeatRule === "none"
-      ? "none"
-      : `${repeatRule === "monthly-weekday" ? "monthly" : repeatRule}${
-          repeatEvery > 1 ? ` · every ${repeatEvery}${REPEAT_ABBR[repeatRule] ?? ""}` : ""
-        }`;
+  /* A card is never the template. When it was materialised from one, its
+     reference is the only recurrence control it carries; everything else is
+     managed from the template manager. */
+  const recurringRef = card?.recurringId ? recurringCode(card.recurringId) : null;
 
-  /* Relative deadlines while a repeat rule is live: the offset, never an
-     absolute weekday that would be wrong after the next respawn, is what the
-     dial header, the chip and the dial body read. With no offset stored (a
-     repeat card that predates the feature) the absolutes still tell the truth,
-     exactly as they do for a one-off. */
-  const relativeMode = repeatRule !== "none";
-  /* An offset only counts while a repeat rule is live; without one (a one-off,
-     or a repeat card that predates offsets) the absolutes still describe this
-     occurrence, so they stay on screen exactly as before. */
-  const dueOffset = relativeMode ? card?.dueOffsetMinutes ?? null : null;
-  const remindOffset = relativeMode ? card?.remindOffsetMinutes ?? null : null;
+  /* Relative deadlines: only a stored offset selects this view. New
+     occurrences are ordinary cards with absolute dates, so there is no repeat
+     rule to consult any more. */
+  const dueOffset = card?.dueOffsetMinutes ?? null;
+  const remindOffset = card?.remindOffsetMinutes ?? null;
   /* what each dial shows while it is not being edited */
   const dueBody = dueOffset != null
     ? offsetWords(dueOffset)
@@ -3433,12 +3459,12 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
      the typed number while the editor is open (nothing shown when it will not
      parse) */
   let nextDueIso: string | null = dueOffset != null ? isoAfter(dueOffset) : null;
-  if (relativeMode && dialEdit === "due") {
+  if (dueOffset != null && dialEdit === "due") {
     const parsed = parseOffset(dueRelDraft, dueRelUnit);
     nextDueIso = "error" in parsed ? null : isoAfter(parsed.minutes);
   }
   let nextRemindIso: string | null = remindOffset != null ? isoAfter(remindOffset) : null;
-  if (relativeMode && dialEdit === "remind") {
+  if (remindOffset != null && dialEdit === "remind") {
     const parsed = parseOffset(remRelDraft, remRelUnit);
     nextRemindIso = "error" in parsed ? null : isoAfter(parsed.minutes);
   }
@@ -3462,9 +3488,9 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
         // Same promise as the text fields: a backdrop click must not lose a
         // date the user just typed (the commit runs even as we unmount).
         if (dialEdit === "due") {
-          if (isRelative()) void commitDueOffset();
+          if (isDueRelative()) void commitDueOffset();
           else void commitDue(dueDraft);
-        } else if (dialEdit === "remind" && isRelative()) {
+        } else if (dialEdit === "remind" && isRemindRelative()) {
           void commitRemindOffset();
         }
         closeSheet();
@@ -3594,21 +3620,28 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                       <path d="M6 9l6 6 6-6" />
                     </svg>
                   </button>
-                  <button
-                    type="button"
-                    className={`pk-chip pk-chipbtn${repeatRule === "none" ? " ghost" : ""}`}
-                    aria-haspopup="dialog"
-                    aria-expanded={chipSheet === "repeat"}
-                    onClick={(e) => openChipSheet("repeat", e.currentTarget)}
-                  >
-                    <span className="pk-chip-lab">Repeat</span>
-                    <span className={`pk-chip-txt${repeatRule === "none" ? " mut" : ""}`}>
-                      {repeatRuleText}
-                    </span>
-                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M6 9l6 6 6-6" />
-                    </svg>
-                  </button>
+                  {recurringRef && (
+                    <button
+                      type="button"
+                      className="pk-chip pk-chipbtn"
+                      aria-label={`Open recurring template ${recurringRef}`}
+                      title="Open the recurring template"
+                      onClick={() => {
+                        window.dispatchEvent(
+                          new CustomEvent("crescent:open-recurring", {
+                            detail: { templateId: card.recurringId },
+                          })
+                        );
+                        onClose();
+                      }}
+                    >
+                      <span className="pk-chip-lab">Recurring</span>
+                      <span className="pk-chip-txt">{recurringRef}</span>
+                      <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M7 17L17 7M9 7h8v8" />
+                      </svg>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`pk-chip pk-chipbtn${dueBody === "Not set" ? " ghost" : ""}`}
@@ -3754,6 +3787,152 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                   <p className="pk-lab">
                     Description <span className="mut">— click to edit in place</span>
                   </p>
+                  {/* Files and Links share the header's right edge: each chip
+                      opens its own frosted dropdown, so a card's documents sit
+                      beside its relations without taking over the brief. */}
+                  <button
+                    type="button"
+                    ref={filesChipRef}
+                    className={`pk-chip pk-chipbtn pk-filechip${
+                      attachments.length ? "" : " ghost"
+                    }`}
+                    aria-haspopup="dialog"
+                    aria-expanded={filesOpen}
+                    aria-label={`${t("peekFiles.title")}, ${attachments.length} attached`}
+                    onClick={() => {
+                      setLinksOpen(false);
+                      setFilesOpen((open) => !open);
+                    }}
+                  >
+                    <span className="pk-chip-lab">{t("peekFiles.title")}</span>
+                    <span className="pk-chip-txt">{attachments.length}</span>
+                    <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {filesOpen && (
+                    <div
+                      className="pk-filespanel"
+                      role="dialog"
+                      aria-label={t("peekFiles.title")}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setFileDropOver(true);
+                      }}
+                      onDragLeave={() => setFileDropOver(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setFileDropOver(false);
+                        const picked = Array.from(e.dataTransfer.files ?? []);
+                        if (picked.length) void uploadFiles(picked);
+                      }}
+                    >
+                      <div className="pk-linklist">
+                        <div className="pk-linkscroll">
+                          {attachments.length === 0 ? (
+                            <p className="pk-links-empty">{t("peekFiles.empty")}</p>
+                          ) : (
+                            <div className="pk-filelist">
+                              {attachments.map((att) =>
+                                isImageAttachment(att) ? (
+                                  <div className="pk-filecard" key={att.id}>
+                                    <button
+                                      type="button"
+                                      className="pk-filethumb"
+                                      title={att.filename}
+                                      aria-label={t("peekFiles.openFile", { name: att.filename })}
+                                      onClick={() => openAttachment(att)}
+                                    >
+                                      <img
+                                        src={`${attachmentHref(att)}?inline=1`}
+                                        alt={att.filename}
+                                        loading="lazy"
+                                      />
+                                    </button>
+                                    <span className="pk-filemeta">
+                                      <span className="pk-filename" title={att.filename}>
+                                        {att.filename}
+                                      </span>
+                                      <span className="pk-filesize">
+                                        {attachmentSize(att.size)}
+                                      </span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="pk-link-x"
+                                      aria-label={t("peekFiles.removeFile", { name: att.filename })}
+                                      title={t("peekFiles.remove")}
+                                      onClick={() => void deleteAttachment(att)}
+                                    >
+                                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                                        <path d="M6 6l12 12M18 6L6 18" />
+                                      </svg>
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="pk-filerow" key={att.id}>
+                                    <span className="pk-filekind" aria-hidden="true">
+                                      {attachmentKind(att)}
+                                    </span>
+                                    <span className="pk-filemeta">
+                                      <span className="pk-filename" title={att.filename}>
+                                        {att.filename}
+                                      </span>
+                                      <span className="pk-filesize">
+                                        {attachmentSize(att.size)}
+                                      </span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="pk-add"
+                                      aria-label={t("peekFiles.openFile", { name: att.filename })}
+                                      onClick={() => openAttachment(att)}
+                                    >
+                                      {t("peekFiles.open")}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="pk-link-x"
+                                      aria-label={t("peekFiles.removeFile", { name: att.filename })}
+                                      title={t("peekFiles.remove")}
+                                      onClick={() => void deleteAttachment(att)}
+                                    >
+                                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                                        <path d="M6 6l12 12M18 6L6 18" />
+                                      </svg>
+                                    </button>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className={`pk-filedrop${fileDropOver ? " over" : ""}`}>
+                        <button
+                          type="button"
+                          className="pk-add"
+                          disabled={uploading}
+                          onClick={() => filesInputRef.current?.click()}
+                        >
+                          {uploading ? t("peekFiles.uploading") : t("peekFiles.add")}
+                        </button>
+                        <span>{t("peekFiles.dropHint")}</span>
+                        <input
+                          ref={filesInputRef}
+                          type="file"
+                          multiple
+                          hidden
+                          accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.txt,.csv,.md,.json,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
+                          onChange={(e) => {
+                            const picked = Array.from(e.target.files ?? []);
+                            e.currentTarget.value = "";
+                            if (picked.length) void uploadFiles(picked);
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                   {/* Links lives at the top-right of this header now: the list
                       is a dropdown hanging from the chip, so the description,
                       its links and the footer own the left column's flow. */}
@@ -3766,7 +3945,10 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                     aria-haspopup="dialog"
                     aria-expanded={linksOpen}
                     aria-label={`Links, ${relations.length + links.length} attached`}
-                    onClick={() => setLinksOpen((open) => !open)}
+                    onClick={() => {
+                      setFilesOpen(false);
+                      setLinksOpen((open) => !open);
+                    }}
                   >
                     <span className="pk-chip-lab">Links</span>
                     <span className="pk-chip-txt">{relations.length + links.length}</span>
@@ -4024,11 +4206,9 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
               ? "Tags"
               : chipSheet === "blockers"
                 ? "Blocked by"
-                : chipSheet === "repeat"
-                  ? "Repeat"
-                  : chipSheet === "due"
-                    ? "Due"
-                    : "Reminder"
+                : chipSheet === "due"
+                  ? "Due"
+                  : "Reminder"
           }
           style={
             chipPos
@@ -4249,126 +4429,6 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
             </>
           )}
 
-          {chipSheet === "repeat" && (
-            <>
-              <div className="pk-sheetlist" role="listbox" aria-label="Repeat rule">
-                {REPEAT_OPTIONS.map((option) => {
-                  const on = repeatRule === option.id;
-                  return (
-                    <div
-                      key={option.id}
-                      className={`pk-trow${on ? " on" : ""}`}
-                      role="option"
-                      aria-selected={on}
-                      onClick={() => void saveRepeatRule(option.id)}
-                    >
-                      <span className="pk-trow-t">{option.label}</span>
-                      {on && (
-                        <svg className="pk-tcheck" viewBox="0 0 24 24" aria-hidden="true">
-                          <path d="M4 12l5 5L20 6" />
-                        </svg>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              {repeatRule !== "none" && (
-                <div className="pk-xt">
-                  {showWeekday && (
-                    <div className="pk-xrow">
-                      <span className="pk-xk">On</span>
-                      <div className="pk-wds" role="group" aria-label="Repeat weekday">
-                        {WEEKDAY.map((label, i) => (
-                          <button
-                            key={label}
-                            type="button"
-                            className={`pk-wd${effectiveWeekday === i ? " on" : ""}`}
-                            aria-pressed={effectiveWeekday === i}
-                            aria-label={label}
-                            title={label}
-                            onClick={() => void saveWeekday(i)}
-                          >
-                            {WEEKDAY_SHORT[i]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {showOccurrence && (
-                    <div className="pk-xrow">
-                      <span className="pk-xk">Occurrence</span>
-                      <div className="pk-wds" role="group" aria-label="Which weekday of the month">
-                        {OCCURRENCE_ORDINALS.map((entry) => (
-                          <button
-                            key={entry.value}
-                            type="button"
-                            className={`pk-wd pk-wd--word${
-                              repeatOccurrence === entry.value ? " on" : ""
-                            }`}
-                            aria-pressed={repeatOccurrence === entry.value}
-                            aria-label={`${entry.label} ${WEEKDAY[effectiveWeekday] ?? "weekday"} of the month`}
-                            title={entry.label}
-                            onClick={() => void saveOccurrence(entry.value)}
-                          >
-                            {entry.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="pk-xrow">
-                    <label className="pk-num">
-                      Every
-                      <input
-                        type="number"
-                        min={1}
-                        max={365}
-                        inputMode="numeric"
-                        value={intervalDraft}
-                        aria-label={`Repeat every N ${REPEAT_WORD[repeatRule] ?? "unit"}s`}
-                        onChange={(e) => setIntervalDraft(e.target.value)}
-                        onBlur={(e) => void saveInterval(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                        }}
-                      />
-                      {`${REPEAT_WORD[repeatRule] ?? "unit"}${repeatEvery > 1 ? "s" : ""}`}
-                    </label>
-                    <label className="pk-num">
-                      Until
-                      <input
-                        type="text"
-                        value={untilDraft ?? untilValue}
-                        placeholder="YYYY-MM-DD"
-                        aria-label="Repeat until"
-                        onChange={(e) => {
-                          setUntilDraft(e.target.value);
-                          setUntilError(null);
-                        }}
-                        onBlur={() => void commitUntil(untilDraft ?? untilValue)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void commitUntil(untilDraft ?? untilValue);
-                          }
-                        }}
-                      />
-                    </label>
-                  </div>
-                  {untilError && (
-                    <p className="pk-dv-err" role="alert">
-                      {untilError}
-                    </p>
-                  )}
-                  {repeatLine && <p className="pk-repeat-sum">{repeatLine}</p>}
-                </div>
-              )}
-              <div className="pk-sheetfoot">
-                <span>{repeatRule === "none" ? "No recurrence" : "Repeats on this card"}</span>
-                <span>Esc to close</span>
-              </div>
-            </>
-          )}
           {chipSheet === "due" && (
             <>
               <div className="pk-dvedit">{dueEditorNode()}</div>
