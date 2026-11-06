@@ -4,6 +4,7 @@ import { z } from "zod";
 import { and, asc, eq, gte, isNull, lte, ne, or } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
+  cards,
   events,
   userPrefs,
   EVENT_KINDS,
@@ -15,6 +16,7 @@ import { requireAgentScope } from "../middleware/agent.js";
 import { logActivity } from "../lib/activity.js";
 import { deleteLinksFor } from "./links.js";
 import { personalSpaceId } from "../lib/spaces.js";
+import { TASK_FIELD_BY_KIND } from "../lib/cardEvents.js";
 import type { AppEnv } from "../lib/types.js";
 
 const isoDateTime = z.string().datetime({ offset: true });
@@ -174,6 +176,7 @@ function publicEvent(event: {
   color: string | null;
   timezone: string | null;
   spaceId: string | null;
+  cardId: string | null;
 }) {
   return {
     id: event.id,
@@ -192,7 +195,13 @@ function publicEvent(event: {
     color: event.color,
     timezone: event.timezone,
     spaceId: event.spaceId,
+    cardId: event.cardId,
   };
+}
+
+/** Reminder and deadline events carry exactly one instant: `starts_at`. */
+function isSingleInstantKind(kind: (typeof EVENT_KINDS)[number]): boolean {
+  return kind === "reminder" || kind === "deadline";
 }
 
 /**
@@ -324,7 +333,13 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
         startsAt: new Date(body.startsAt),
         kind: body.kind,
         notes: body.notes ?? null,
-        endsAt: body.endsAt ? new Date(body.endsAt) : null,
+        // A reminder/deadline is a single instant; a client-supplied end is
+        // ignored rather than stored as a second, contradictory timestamp.
+        endsAt: isSingleInstantKind(body.kind)
+          ? null
+          : body.endsAt
+            ? new Date(body.endsAt)
+            : null,
         allDay: body.allDay ?? false,
         repeat: body.repeat ?? "none",
         repeatWeekday: body.repeatWeekday ?? null,
@@ -362,7 +377,12 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     if (parsed.data.startsAt !== undefined) patch.startsAt = new Date(parsed.data.startsAt);
     if (parsed.data.kind !== undefined) patch.kind = parsed.data.kind;
     if (parsed.data.notes !== undefined) patch.notes = parsed.data.notes;
-    if (parsed.data.endsAt !== undefined) {
+    // Reminder/deadline: force the single timestamp even on a partial PATCH
+    // (e.g. a title-only edit) and ignore any client-supplied end. Switching
+    // away from those kinds honours `endsAt` as usual.
+    if (isSingleInstantKind(parsed.data.kind ?? existing.kind)) {
+      patch.endsAt = null;
+    } else if (parsed.data.endsAt !== undefined) {
       patch.endsAt = parsed.data.endsAt ? new Date(parsed.data.endsAt) : null;
     }
     if (parsed.data.allDay !== undefined) patch.allDay = parsed.data.allDay;
@@ -404,6 +424,29 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     }
 
     const [event] = await db.update(events).set(patch).where(eq(events.id, id)).returning();
+    /**
+     * The link is two-way: moving a card-linked reminder/deadline on the
+     * calendar has to move the card field it mirrors, or the two surfaces
+     * disagree (QA: PATCH startsAt 08:00Z -> 15:00Z, card stayed 08:00Z).
+     * Only a time change writes back — a title/colour/notes edit leaves the
+     * card alone. Both kinds carry exactly one instant, so the full new
+     * `starts_at` lands in the card's own timestamptz column (`remind_at` for
+     * a reminder, `due_date` for a deadline — TASK_FIELD_BY_KIND, the same
+     * mapping the delete handler clears with) and the event's `ends_at` stays
+     * null, matching what syncCardLinkedEvent writes in the card->event
+     * direction.
+     */
+    if (
+      patch.startsAt !== undefined &&
+      event.cardId &&
+      (event.kind === "reminder" || event.kind === "deadline")
+    ) {
+      const taskField = TASK_FIELD_BY_KIND[event.kind];
+      await db
+        .update(cards)
+        .set(taskField === "remind_at" ? { remindAt: event.startsAt } : { dueDate: event.startsAt })
+        .where(eq(cards.id, event.cardId));
+    }
     logCalendar(c, "update", `event "${event.title}"`);
     return c.json({ event: publicEvent(event) });
   });
@@ -416,15 +459,34 @@ export function eventRoutesFor(auth: "user" | "agent"): Hono<AppEnv> {
     const deleted = await db
       .delete(events)
       .where(eq(events.id, id))
-      .returning({ id: events.id, title: events.title });
+      .returning({
+        id: events.id,
+        title: events.title,
+        cardId: events.cardId,
+        kind: events.kind,
+      });
     if (!deleted.length) {
       return c.json({ error: "not_found", message: "No event with that id." }, 404);
+    }
+    // Deleting the event that mirrors a card field clears that field, so the
+    // card cannot keep showing a reminder/deadline whose calendar row is gone.
+    // `clearedTaskField` tells the caller exactly what changed.
+    let clearedTaskField: "remind_at" | "due_date" | null = null;
+    const row = deleted[0];
+    if (row.cardId && (row.kind === "reminder" || row.kind === "deadline")) {
+      clearedTaskField = TASK_FIELD_BY_KIND[row.kind];
+      await db
+        .update(cards)
+        .set(
+          clearedTaskField === "remind_at" ? { remindAt: null } : { dueDate: null }
+        )
+        .where(eq(cards.id, row.cardId));
     }
     // A recurring series is a single row, so deleting it also removes the
     // links every occurrence inherited from it.
     await deleteLinksFor("event", id);
     logCalendar(c, "delete", `event "${deleted[0].title}"`);
-    return c.json({ deleted: true, id });
+    return c.json({ deleted: true, id, clearedTaskField });
   });
 
   return r;
