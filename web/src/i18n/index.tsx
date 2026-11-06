@@ -288,6 +288,9 @@ export interface CockpitMessages {
   /** The four signal tiles. */
   tileBooked: string;
   tileFocus: string;
+  tileCreated: string;
+  unitTasks: string;
+  tileCreatedWeek: string;
   tileLibrary: string;
   tileLastEnds: string;
   tileNoEvents: string;
@@ -297,6 +300,7 @@ export interface CockpitMessages {
   unitPages: string;
   unitNotes: string;
   openBoard: string;
+  openMissionControl: string;
   memoUpdated: string;
   memoNoneYet: string;
   /** Coarse relative stamps ("2h ago"). */
@@ -325,6 +329,8 @@ export interface CockpitMessages {
   myQueue: string;
   openCount: string;
   capturePlaceholder: string;
+  /** The capture row is now My Queue's search bar. */
+  searchPlaceholder: string;
   dueTodayAt: string;
   overdueBy: string;
   dueOn: string;
@@ -348,6 +354,8 @@ export interface CockpitMessages {
   queueFilterNote: string;
   queueSortNote: string;
   queueEmpty: string;
+  /** A search that matched no card at all. */
+  searchEmpty: string;
   queuePresetPriorityDue: string;
   queuePresetDuePriority: string;
   queuePresetNewest: string;
@@ -421,6 +429,8 @@ export interface CalMessages {
     allDayOn: string;
     when: string;
     date: string;
+    startDate: string;
+    endDate: string;
     time: string;
     start: string;
     end: string;
@@ -445,6 +455,10 @@ export interface CalMessages {
     type: string;
     typeEvent: string;
     typeReminder: string;
+    typeDeadline: string;
+    deleteLinkedTitle: string;
+    deleteLinkedReminder: string;
+    deleteLinkedDeadline: string;
     repeat: string;
     repeatNone: string;
     repeatDaily: string;
@@ -482,6 +496,18 @@ export interface LinksMessages {
   urlLabel: string;
   urlPlaceholder: string;
   overflow: string;
+}
+
+export interface PeekFilesMessages {
+  title: string;
+  empty: string;
+  add: string;
+  dropHint: string;
+  uploading: string;
+  open: string;
+  remove: string;
+  openFile: string;
+  removeFile: string;
 }
 
 export interface WsMessages {
@@ -681,6 +707,7 @@ export interface SheetMessages {
   moveDown: string;
   combineAria: string;
   summaryEmpty: string;
+  ruleNeedsValue: string;
   presetPriorityDue: string;
   presetDuePriority: string;
   presetNewest: string;
@@ -723,8 +750,12 @@ export interface RecurMessages {
   remindLabel: string;
   remindNever: string;
   remindAtCreation: string;
-  remind1dBefore: string;
-  remind1wBefore: string;
+  /** RETIRED (superseded by remindPreset1d/1w): kept optional so the 16
+   *  locale files that still carry them stay type-valid — they cannot be
+   *  deleted from the interface without breaking `npx tsc` in files this
+   *  task is not allowed to edit. Nothing reads them any more. */
+  remind1dBefore?: string;
+  remind1wBefore?: string;
   remindHint: string;
   deadlineLabel: string;
   deadlineNone: string;
@@ -751,19 +782,67 @@ export interface RecurMessages {
   everyYears: string;
   previewFirst: string;
   previewRemindAt: string;
-  previewRemind1d: string;
-  previewRemind1w: string;
+  previewRemind1d?: string;
+  previewRemind1w?: string;
   previewDue: string;
   previewEndsNever: string;
   previewEndsUntil: string;
-  whereLabel: string;
-  whereBody: string;
+  whereLabel?: string;
+  whereBody?: string;
   footNote: string;
   create: string;
   creating: string;
   createFailed: string;
   rolledBack: string;
   createdButFailed: string;
+
+  /* --- spec §5 NEW: group headers --- */
+  groupCard: string;
+  groupSchedule: string;
+  groupAlerts: string;
+
+  /* --- spec §5 NEW: destination lane (replaces the retired pill) --- */
+  laneLabel: string;
+  laneHint: string;
+  laneAria: string;
+  laneOnlyOne: string;
+  laneNone: string;
+  createNoLane: string;
+
+  /* --- spec §5 NEW: timing block (start date + time of day) --- */
+  timeLabel: string;
+  startLabel: string;
+  timeAria: string;
+  startAria: string;
+  timeHint: string;
+  timeInvalid: string;
+  startInvalid: string;
+
+  /* --- spec §5 NEW: offset control (number + unit + direction) --- */
+  remindPreset1d: string;
+  remindPreset1w: string;
+  remindOffsetAria: string;
+  deadlineOffsetAria: string;
+  offsetValueAria: string;
+  offsetUnitAria: string;
+  offsetDirectionAria: string;
+  offsetBefore: string;
+  offsetAfter: string;
+  unitMinute: string;
+  unitMinutes: string;
+  unitHour: string;
+  unitHours: string;
+  offsetInvalid: string;
+  warnRemindAfterDue: string;
+
+  /* --- spec §5 NEW: ends / a11y labels / preview --- */
+  untilAria: string;
+  endsHint: string;
+  untilBeforeStart: string;
+  intervalAria: string;
+  ordinalAria: string;
+  weekdayAria: string;
+  previewRemind: string;
 }
 
 export interface Messages {
@@ -775,6 +854,7 @@ export interface Messages {
   cal: CalMessages;
   ws: WsMessages;
   links: LinksMessages;
+  peekFiles: PeekFilesMessages;
   state: StateMessages;
   sheet: SheetMessages;
   recur: RecurMessages;
@@ -793,14 +873,14 @@ export type TParams = Record<string, string | number>;
 export const EN: Messages = {
   nav: {
     cockpit: "Cockpit",
-    board: "Mission board",
+    board: "Mission Control",
     chronology: "Chronology",
     calendar: "Calendar",
     workspace: "Workstation",
     vault: "Vault",
     agents: "Agents",
     people: "People",
-    settings: "Systems Control",
+    settings: "System Control",
     short: {
       cockpit: "Cockpit",
       board: "Mission",
@@ -823,14 +903,14 @@ export const EN: Messages = {
     liveCount: "{{count}} agents live",
     liveCountOne: "1 agent live",
     kicker: {
-      cockpit: "Command deck",
-      board: "Mission board",
-      chronology: "Chronology",
-      workspace: "Workstation",
-      vault: "Credential vault",
-      agents: "Agent registry",
+      cockpit: "Dashboard",
+      board: "Task Board",
+      chronology: "Calendar",
+      workspace: "Documents",
+      vault: "Credential Management",
+      agents: "API/MCP Integrations",
       people: "Crew",
-      settings: "Preferences",
+      settings: "Settings",
     },
     jump: "Jump to card, event, page or agent",
     jumpAria: "Search cards, events, pages and agents",
@@ -862,7 +942,7 @@ export const EN: Messages = {
     no: "No",
   },
   settings: {
-    title: "Systems Control",
+    title: "System Control",
     subtitle: "Console configuration",
     nameTitle: "Your name",
     first: "First",
@@ -912,7 +992,7 @@ export const EN: Messages = {
     done: "Done",
     boardEmpty: "Click anywhere on this board to pin a note there.",
     boardEmptyMobile: "Tap + above to add your first memo.",
-    missionBoard: "Mission Board",
+    missionBoard: "Mission Control",
     boardNothing: "Nothing open. Done cards don’t show here.",
     boardNoMatch: "No cards match the current filters.",
     chronology: "Chronology",
@@ -968,10 +1048,13 @@ export const EN: Messages = {
     memoBoardEmptyMobile: "Tap + above to add your first memo.",
     flightPlan: "Today’s flight plan",
     blocksBooked: "{{count}} blocks · {{hours}}h {{minutes}}m booked",
-    openCalendar: "Open calendar",
+    openCalendar: "Open Chronology",
     planEmpty: "Nothing on the flight plan today.",
     tileBooked: "Booked today",
     tileFocus: "Focus left",
+    tileCreated: "Tasks created",
+    unitTasks: "tasks",
+    tileCreatedWeek: "{{count}} this week",
     tileLibrary: "Library",
     tileLastEnds: "{{count}} blocks · last ends {{time}}",
     tileNoEvents: "No events today",
@@ -981,6 +1064,7 @@ export const EN: Messages = {
     unitPages: "pages",
     unitNotes: "notes",
     openBoard: "Open board ↗",
+    openMissionControl: "Open Mission Control →",
     memoUpdated: "updated {{when}}",
     memoNoneYet: "none yet",
     agoNow: "just now",
@@ -1004,6 +1088,7 @@ export const EN: Messages = {
     myQueue: "My queue",
     openCount: "{{count}} open",
     capturePlaceholder: "Capture a card or memo…",
+    searchPlaceholder: "Search cards…",
     dueTodayAt: "Due today {{time}}",
     overdueBy: "Overdue {{duration}}",
     dueOn: "Due {{date}}",
@@ -1027,8 +1112,9 @@ export const EN: Messages = {
     queueFilterNote:
       "Applies to this widget only — the board keeps its own rules. The default shows every card that isn't finished.",
     queueSortNote:
-      'The queue lists the first {{rows}} cards in this order — "{{open}} open" counts them all.',
+      'The queue lists every matching card in this order — scroll for more. "{{open}} open" counts them all.',
     queueEmpty: "No cards match these queue rules.",
+    searchEmpty: "No cards match.",
     queuePresetPriorityDue: "Priority → Due",
     queuePresetDuePriority: "Due → Priority",
     queuePresetNewest: "Newest first",
@@ -1036,7 +1122,7 @@ export const EN: Messages = {
     window24h: "24h",
     agentCalls: "{{count}} calls",
     agentIdle: "idle",
-    agentsLink: "Agents",
+    agentsLink: "Agents →",
     column: {
       inbox: "Inbox",
       backlog: "Backlog",
@@ -1096,6 +1182,8 @@ export const EN: Messages = {
       allDayOn: "Has start + end times",
       when: "When",
       date: "Date",
+      startDate: "Start date",
+      endDate: "End date",
       time: "Time",
       start: "Start",
       end: "End",
@@ -1120,6 +1208,12 @@ export const EN: Messages = {
       type: "Type",
       typeEvent: "Event",
       typeReminder: "Reminder",
+      typeDeadline: "Deadline",
+      deleteLinkedTitle: "Delete linked item",
+      deleteLinkedReminder:
+        "Deleting this reminder will also clear the reminder on “{{title}}”.",
+      deleteLinkedDeadline:
+        "Deleting this deadline will also clear the due date on “{{title}}”.",
       repeat: "Repeat",
       repeatNone: "Once",
       repeatDaily: "Daily",
@@ -1311,6 +1405,18 @@ export const EN: Messages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  /* Card detail — the Files chip beside Links. */
+  peekFiles: {
+    title: "Files",
+    empty: "No files yet",
+    add: "＋ add files",
+    dropHint: "drop images, PDFs or documents here · 25 MB each",
+    uploading: "uploading…",
+    open: "open",
+    remove: "Remove file",
+    openFile: "Open {{name}}",
+    removeFile: "Remove {{name}}",
+  },
   /* Mission board — the state editor's completion ring and the delete-state
      destination dialog (stage 17). The delete strings never assume Inbox:
      `{{state}}` always carries whichever state the runtime rule chose. */
@@ -1357,6 +1463,7 @@ export const EN: Messages = {
     moveDown: "Move down",
     combineAria: "Combine filter rules with",
     summaryEmpty: "No rules yet — every card shows",
+    ruleNeedsValue: "{{count}} rule(s) need a value",
     presetPriorityDue: "Priority → Due",
     presetDuePriority: "Due → Priority",
     presetNewest: "Newest first",
@@ -1372,7 +1479,7 @@ export const EN: Messages = {
     menuNew: "New task",
     menuRecurring: "Add recurring task",
     title: "Add recurring task",
-    badge: "↻ recurring",
+    badge: "Recurring",
     taskLabel: "Task",
     taskPlaceholder: "Weekly ops review",
     taskRequired: "Give the task a name first.",
@@ -1396,16 +1503,13 @@ export const EN: Messages = {
     remindLabel: "Remind",
     remindNever: "Never",
     remindAtCreation: "At creation",
-    remind1dBefore: "1 day before the deadline",
-    remind1wBefore: "1 week before the deadline",
-    remindHint: "Relative to each new card, not a fixed date.",
+    remindHint: "Pick a preset or type any offset. Measured from the creation instant.",
     deadlineLabel: "Deadline",
     deadlineNone: "None",
-    deadline1d: "1 day after creation",
-    deadline3d: "3 days after creation",
-    deadline1w: "1 week after creation",
-    deadlineHint:
-      "Stored as an offset, so a card finished late still spawns the next one with its deadline ahead of it.",
+    deadline1d: "1 day",
+    deadline3d: "3 days",
+    deadline1w: "1 week",
+    deadlineHint: "Any offset after creation. Presets are shortcuts.",
     endsLabel: "Ends",
     endsNever: "Never",
     endsOnDate: "On a date",
@@ -1424,20 +1528,63 @@ export const EN: Messages = {
     everyYears: "every {{count}} years",
     previewFirst: "first one {{date}}",
     previewRemindAt: "reminded at creation",
-    previewRemind1d: "reminded 1 day before the deadline",
-    previewRemind1w: "reminded 1 week before the deadline",
-    previewDue: "due {{date}}",
+    previewDue: "due {{when}}",
     previewEndsNever: "runs until you stop it",
     previewEndsUntil: "until {{date}}",
-    whereLabel: "Where it lands",
-    whereBody:
-      "The lane you had selected. The first card appears on the board immediately — you are not waiting for a schedule to fire.",
     footNote: "You can edit the rule later from any card.",
     create: "Create recurring task",
     creating: "Creating…",
     createFailed: "Could not create the recurring task.",
     rolledBack: "The card was rolled back — nothing was left on the board.",
     createdButFailed: "The task exists on the board but its repeat rule could not be saved: {{message}}",
+
+    /* spec §5 NEW — group headers */
+    groupCard: "The card",
+    groupSchedule: "Schedule",
+    groupAlerts: "Reminders & deadline",
+
+    /* spec §5 NEW — destination lane (replaces the retired pill) */
+    laneLabel: "Lands in",
+    laneHint: "Where each card appears the moment it is created.",
+    laneAria: "Destination lane",
+    laneOnlyOne: "This board has one lane, so there is nothing to choose yet.",
+    laneNone: "This board has no lanes to land in. Add a lane first.",
+    createNoLane: "Add a lane to this board first.",
+
+    /* spec §5 NEW — timing block */
+    timeLabel: "Time of day",
+    startLabel: "Starts on",
+    timeAria: "Time of day each card is created",
+    startAria: "Date the series starts",
+    timeHint: "Cards are created at this instant — reminders and deadlines are measured from it.",
+    timeInvalid: "Set a time of day, for example 09:00.",
+    startInvalid: "Set the date the series starts.",
+
+    /* spec §5 NEW — offset control */
+    remindPreset1d: "1 day before",
+    remindPreset1w: "1 week before",
+    remindOffsetAria: "Reminder offset",
+    deadlineOffsetAria: "Deadline offset",
+    offsetValueAria: "Amount",
+    offsetUnitAria: "Unit",
+    offsetDirectionAria: "Direction",
+    offsetBefore: "before",
+    offsetAfter: "after",
+    unitMinute: "minute",
+    unitMinutes: "minutes",
+    unitHour: "hour",
+    unitHours: "hours",
+    offsetInvalid: "Use a whole number from 0 to 999.",
+    warnRemindAfterDue: "Reminder falls after the deadline.",
+
+    /* spec §5 NEW — ends / a11y labels / preview */
+    untilAria: "Last date the series runs",
+    endsHint: "Past this date, no new cards are created.",
+    untilBeforeStart: "The end date cannot be before the start date.",
+    intervalAria: "Repeat interval",
+    ordinalAria: "Which weekday of the month",
+    weekdayAria: "Weekday",
+    previewRemind: "reminded {{when}}",
   },
 };
 

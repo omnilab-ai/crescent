@@ -17,6 +17,8 @@ import { backgroundRoutes } from "./routes/background.js";
 import { userPrefsRoutes } from "./routes/prefs.js";
 import { pageRoutes, agentPageRoutes } from "./routes/pages.js";
 import { pageAttachmentRoutes } from "./routes/pageAttachments.js";
+import { agentPageAttachmentRoutes } from "./routes/agentPageAttachments.js";
+import { cardAttachmentRoutes, agentCardAttachmentRoutes } from "./routes/cardAttachments.js";
 import { vaultRoutes, agentVaultRoutes } from "./routes/vault.js";
 import { memoRoutes } from "./routes/memos.js";
 import { cardExtrasRoutes, agentCardCommentRoutes, agentCardLinkRoutes } from "./routes/card_extras.js";
@@ -24,10 +26,16 @@ import { messageRoutes } from "./routes/messages.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { agentNotifyRoutes } from "./routes/agentNotify.js";
 import { userLinkRoutes, agentLinkRoutes, backfillPageCardLinks, cleanupOrphanLinks } from "./routes/links.js";
+import { recurringRoutes } from "./routes/recurring.js";
 import { friendRoutes } from "./routes/friends.js";
 import { ensurePersonalSpacesForAllUsers } from "./lib/spaces.js";
 import { archiveExpiredCards, ARCHIVE_SWEEP_INTERVAL_MS } from "./lib/archiveSweep.js";
-import { backfillCompletedAt } from "./lib/statuses.js";
+import {
+  materialiseDueRecurringTasks,
+  RECURRING_SWEEP_INTERVAL_MS,
+} from "./lib/recurringSweep.js";
+import { migrateRecurringCards } from "./lib/recurringMigration.js";
+import { backfillCardLinkedEvents } from "./lib/cardEvents.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -61,12 +69,20 @@ app.route("/api/user", pageAttachmentRoutes);
 app.route("/api/user", vaultRoutes);
 app.route("/api/user", memoRoutes);
 app.route("/api/user", cardExtrasRoutes);
+// Card file attachments (images, PDFs, the docs document types). The paths are
+// /api/cards/:cardId/attachments and /api/card-attachments/:id/file, kept
+// distinct from the docs attachment routes mounted under /api/user.
+app.route("/api/user", cardAttachmentRoutes);
 app.route("/api/user", messageRoutes);
 // Comms feed: the Messages pop-up reads this now. Stored notifications (friend
 // requests/accepts, agent keys) merged at read time with cards due today or
 // tomorrow and events starting in the next 48h — no cron, no derived rows.
 app.route("/api/user", notificationRoutes);
 app.route("/api/user", userLinkRoutes);
+// Recurring task templates (the series object) and the manual materialiser
+// trigger. The 60s sweep below is the normal creation path; these routes never
+// create a card themselves.
+app.route("/api/user", recurringRoutes);
 // Friends + personal spaces: requests/accept/decline/remove, and the container
 // every board, event and page is filed under.
 app.route("/api/user", friendRoutes);
@@ -79,6 +95,9 @@ app.route("/api/user", friendRoutes);
 app.route("/api/agent", agentKanbanRoutes);
 app.route("/api/agent", agentEventRoutes);
 app.route("/api/agent", agentPageRoutes);
+// Docs attachments for agents: list/file need the docs read scope, upload the
+// docs write scope. Same storage + allowlist as the user routes above.
+app.route("/api/agent", agentPageAttachmentRoutes);
 app.route("/api/agent", agentVaultRoutes);
 app.route("/api/agent", agentLinkRoutes);
 // Card link pills (GET/POST /cards/:cardId/links, DELETE /card-links/:linkId),
@@ -89,6 +108,9 @@ app.route("/api/agent", agentCardLinkRoutes);
 // and approvals off the thread and posts its own questions / progress reports
 // back into it (kanban scope). Mounted with the other card-extras routes.
 app.route("/api/agent", agentCardCommentRoutes);
+// Card file attachments for agents: same three (plus delete) endpoints, guarded
+// by the kanban scope — read for list/file, write for upload/delete.
+app.route("/api/agent", agentCardAttachmentRoutes);
 // Comms: an agent with the `comms` scope can push a notification into its
 // OWNER's feed (POST) and read that feed back (GET). Same table and column
 // shape as the human feed in routes/notifications.ts, so the Comms pop-up
@@ -225,20 +247,19 @@ if (config.nodeEnv !== "test") {
       );
     });
 
-  // One-off data backfill (idempotent): cards already sitting in a closed
-  // state before the completion stamp existed get completed_at = updated_at,
-  // so "Done" counts them instead of dropping them into neither the Done tile
-  // nor Open. Guarded by completed_at IS NULL, so every later boot is a no-op.
-  // Never fatal, never destructive.
-  void backfillCompletedAt()
-    .then((stamped) => {
-      if (stamped > 0) {
-        console.log(`[crescent] backfilled ${stamped} completed_at stamp(s)`);
+  // One-off data backfill (idempotent): cards already carrying a remind_at /
+  // due_date before hard-linked events existed get exactly one linked
+  // reminder/deadline row. Guarded by the (card_id, kind) lookup, so every
+  // later boot is a no-op. Never fatal, never destructive.
+  void backfillCardLinkedEvents()
+    .then((created) => {
+      if (created > 0) {
+        console.log(`[crescent] linked ${created} card reminder/deadline event(s)`);
       }
     })
     .catch((err: unknown) => {
       console.error(
-        "[crescent] completed_at backfill failed:",
+        "[crescent] card event backfill failed:",
         describeSweepError(err)
       );
     });
@@ -257,6 +278,46 @@ if (config.nodeEnv !== "test") {
         describeSweepError(err)
       );
     });
+
+  // One-off data migration (idempotent): legacy cards that carried their own
+  // repeat rule become the first occurrence of a real recurring_tasks template.
+  // The card keeps its id, title and column and only gains recurring_id /
+  // occurrence_at. Single transaction, guarded by recurring_id IS NULL, so a
+  // second boot is a no-op. Never fatal, never destructive.
+  void migrateRecurringCards()
+    .then((migrated) => {
+      if (migrated > 0) {
+        console.log(`[crescent] migrated ${migrated} recurring card(s) to templates`);
+      }
+    })
+    .catch((err: unknown) => {
+      console.error(
+        "[crescent] recurring card migration failed:",
+        describeSweepError(err)
+      );
+    });
+
+  // Recurring templates: this is what actually creates an occurrence card, at
+  // its scheduled instant, never on page load and never from the editor.
+  // Every 60 seconds plus once at boot so a restart does not leave a due
+  // occurrence waiting. Idempotent and race-safe by the unique index +
+  // FOR UPDATE SKIP LOCKED (see lib/recurringSweep.ts).
+  const runRecurringSweep = () => {
+    void materialiseDueRecurringTasks()
+      .then((created) => {
+        if (created > 0) {
+          console.log(`[crescent] recurring sweep: ${created} card(s) created`);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error(
+          "[crescent] recurring sweep failed:",
+          describeSweepError(err)
+        );
+      });
+  };
+  runRecurringSweep();
+  setInterval(runRecurringSweep, RECURRING_SWEEP_INTERVAL_MS);
 
   // Terminal states carry an archive timer; this interval is what actually
   // removes a card from the board when its timer runs out. ARCHIVE ONLY — the

@@ -394,6 +394,17 @@ const zhHant: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  peekFiles: {
+    title: "檔案",
+    empty: "還沒有檔案",
+    add: "＋ 新增檔案",
+    dropHint: "將圖片、PDF 或文件拖曳到此處 · 每個 25 MB",
+    uploading: "上傳中…",
+    open: "開啟",
+    remove: "移除檔案",
+    openFile: "開啟 {{name}}",
+    removeFile: "移除 {{name}}",
+  },
   state: {
     ringLabel: "完成度環",
     ringHelp: "卡片任務簡報中儀表的填滿程度。你建立的狀態從 0% 開始 — 設定它的意義。",

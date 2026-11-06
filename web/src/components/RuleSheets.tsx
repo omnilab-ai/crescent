@@ -11,10 +11,12 @@ import {
   OPS_FOR_PICK,
   OPS_FOR_TEXT,
   SORT_PRESETS,
-  cloneFilterGroups,
   filterSummarySegments,
   formatDue,
   groupAtPath,
+  normalizeFilterTree,
+  ruleComplete,
+  seedRuleValue,
   samePath,
   updateGroupAtPath,
   type FiltAttr,
@@ -343,6 +345,20 @@ const RULES_SHEET_CSS = `
   flex-wrap: wrap;
   padding: 12px 18px 15px;
   border-top: 1px solid var(--kb-hair);
+}
+/* A rule whose value cell is still blank: the row says so where the eye
+   already is, and Apply refuses to store a filter the engine would drop. */
+.kb-rule-row--incomplete .kb-rule-value select,
+.kb-rule-row--incomplete .kb-rule-value input {
+  border-color: var(--kb-rose);
+}
+.kb-rule-warn {
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--kb-rose);
 }
 /* the global .btn is width:100% (mobile form default) — inside the sheet's
    one-row footer the buttons must sit side by side, per the renders */
@@ -718,14 +734,22 @@ export function FilterRulesSheet<Card>({
   const sheetRef = useRef<HTMLDivElement | null>(null);
   /* Drafts seed ONCE, when the sheet mounts — editing them never disturbs the
      saved config, and the sheet remounts fresh on every open. */
+  /* Seeding normalises pick-shaped values (see `seedRuleValue`): a config saved
+     with an empty Status value reads as "Status is Inbox" in the editor but is
+     inert to the engine, so the drafts must be corrected here or Apply would
+     write the lie straight back. */
   const [ruleDrafts, setRuleDrafts] = useState<ViewFilter[]>(() =>
-    (config.filters ?? []).map((rule) => ({ ...rule }))
+    (config.filters ?? []).map((rule) => ({
+      ...rule,
+      value: seedRuleValue(rule, attrs),
+    }))
   );
   const [filterLogicDraft, setFilterLogicDraft] = useState<ViewFilterLogic>(() =>
     config.filterLogic === "or" ? "or" : "and"
   );
   const [filterGroupDrafts, setFilterGroupDrafts] = useState<ViewFilterGroup[]>(() =>
-    cloneFilterGroups(config.filterGroups)
+    normalizeFilterTree({ mode: "and", rules: [], groups: config.filterGroups ?? [] }, attrs)
+      .groups ?? []
   );
   /** which group `+ rule` / `+ group` write into; [] = root */
   const [focusPath, setFocusPath] = useState<number[]>([]);
@@ -772,7 +796,13 @@ export function FilterRulesSheet<Card>({
   function addRuleToFocusedGroup() {
     updateFilterGroup(focusPath, (group) => ({
       ...group,
-      rules: [...(group.rules ?? []), { attr: attrs[0]?.code ?? "", op: "is", value: "" }],
+      rules: [
+        ...(group.rules ?? []),
+        (() => {
+          const fresh: ViewFilter = { attr: attrs[0]?.code ?? "", op: "is", value: "" };
+          return { ...fresh, value: seedRuleValue(fresh, attrs) };
+        })(),
+      ],
     }));
   }
 
@@ -803,6 +833,20 @@ export function FilterRulesSheet<Card>({
 
   const filterSummary = filterSummarySegments(rootFilterGroup, attrs, describeValue, t);
 
+  /** Rules that still hold no value (a text/date cell left blank). Saving them
+      would store filters the engine drops as incomplete — the exact defect that
+      made saved filters look on and match nothing — so Apply stays disabled
+      until the drafts are all evaluable. */
+  const incompleteCount = (() => {
+    let n = 0;
+    const walk = (rules: ViewFilter[] | undefined, groups: ViewFilterGroup[] | undefined) => {
+      for (const rule of rules ?? []) if (!ruleComplete(rule, attrs)) n++;
+      for (const sub of groups ?? []) walk(sub.rules, sub.groups);
+    };
+    walk(ruleDrafts, filterGroupDrafts);
+    return n;
+  })();
+
   /**
    * One filter rule row. Reused by the root group and every nested group; the
    * rule is addressed by its path + index instead of a flat array index.
@@ -817,8 +861,12 @@ export function FilterRulesSheet<Card>({
           : attr?.kind === "date" || attr?.kind === "datetime"
             ? OPS_FOR_DATE
             : OPS_FOR_TEXT;
+    const incomplete = !ruleComplete(rule, attrs);
     return (
-      <div className="kb-rule-row" key={`${path.join("-")}-r${index}`}>
+      <div
+        className={`kb-rule-row${incomplete ? " kb-rule-row--incomplete" : ""}`}
+        key={`${path.join("-")}-r${index}`}
+      >
         <span className="kb-rule-attr kb-rule-cell">
           <select
             value={rule.attr}
@@ -827,10 +875,10 @@ export function FilterRulesSheet<Card>({
                  empty value would filter nothing. */
               const next = e.target.value;
               const startsBool = attrs.find((a) => a.code === next)?.kind === "bool";
+              const fresh: ViewFilter = { attr: next, op: "is", value: startsBool ? "true" : "" };
               patchRule(path, index, () => ({
-                attr: next,
-                op: "is",
-                value: startsBool ? "true" : "",
+                ...fresh,
+                value: seedRuleValue(fresh, attrs),
               }));
             }}
           >
@@ -1074,12 +1122,18 @@ export function FilterRulesSheet<Card>({
             {t("sheet.addGroup")}
           </button>
           <span style={{ flex: 1 }} />
+          {incompleteCount > 0 && (
+            <span className="kb-rule-warn" role="status">
+              {t("sheet.ruleNeedsValue", { count: incompleteCount })}
+            </span>
+          )}
           <button type="button" className="btn" onClick={onClear}>
             {t("sheet.clear")}
           </button>
           <button
             type="button"
             className="btn btn-primary"
+            disabled={incompleteCount > 0}
             onClick={() =>
               onApply({
                 filters: rootFilterGroup.rules ?? [],

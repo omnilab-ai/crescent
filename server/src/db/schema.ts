@@ -14,7 +14,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 
 /**
  * Scope sections an agent token can be granted. `comms` is the agent-facing
@@ -55,7 +55,7 @@ export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 export const CARD_COLUMNS = ["inbox", "backlog", "doing", "review", "done"] as const;
 export type CardColumn = (typeof CARD_COLUMNS)[number];
 
-export const EVENT_KINDS = ["event", "reminder"] as const;
+export const EVENT_KINDS = ["event", "reminder", "deadline"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 /**
@@ -283,6 +283,65 @@ export const boards = pgTable(
   (t) => [index("boards_space_idx").on(t.spaceId)]
 );
 
+/**
+ * Recurring task TEMPLATES.
+ *
+ * This is the thing the owner manages; a card is never the template. The
+ * legacy per-card repeat columns on `cards` are dead (kept only because
+ * dropping them is a destructive migration we do not need) — recurrence is
+ * read and written here exclusively.
+ *
+ * `starts_at` is computed from the rule and the moment the template is
+ * created; it is never user-typed. `next_at` is the next occurrence still
+ * owed, and the interval sweep in lib/recurringSweep.ts materialises it into a
+ * card at that instant. When the next occurrence would fall past `until`, the
+ * template is marked paused (nothing further is owed) rather than advancing
+ * past the end of the series.
+ */
+export const recurringTasks = pgTable(
+  "recurring_tasks",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    boardId: uuid("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description"),
+    /** Lane key occurrences land in; validated against board_statuses. */
+    column: text("column").notNull(),
+    priority: integer("priority").default(0).notNull(),
+    tags: text("tags").array().default(sql`'{}'::text[]`).notNull(),
+    /** Same shape as cards.assignees: "user" and/or agent ids. */
+    assignees: jsonb("assignees").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
+    rule: text("rule").$type<RepeatRule>().notNull(),
+    interval: integer("interval").default(1).notNull(),
+    /** 0=Sun..6=Sat, used by weekly / monthly-weekday. */
+    weekday: integer("weekday"),
+    /** 1=first..5=fifth, -1=last, used by monthly-weekday. */
+    occurrence: integer("occurrence"),
+    /** End of the series (inclusive UTC day). Null = never ends. */
+    until: timestamp("until", { withTimezone: true }),
+    /** First scheduled occurrence; computed, never user-typed. */
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    /** The next occurrence still owed. */
+    nextAt: timestamp("next_at", { withTimezone: true }).notNull(),
+    paused: boolean("paused").default(false).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("recurring_tasks_board_idx").on(t.boardId),
+    // The sweep's only predicate: unpaused templates whose next occurrence is due.
+    index("recurring_tasks_due_idx")
+      .on(t.nextAt)
+      .where(sql`${t.paused} = false`),
+    check(
+      "recurring_tasks_rule_chk",
+      sql`${t.rule} in ('none','daily','weekly','monthly','monthly-weekday','yearly')`
+    ),
+  ]
+);
+
 export const cards = pgTable(
   "cards",
   {
@@ -333,6 +392,16 @@ export const cards = pgTable(
     /** Step size for the rule, in days/weeks/months/years. */
     repeatInterval: integer("repeat_interval").default(1).notNull(),
     /**
+     * The recurring template this card was materialised from, and the exact
+     * occurrence instant it represents. A card created by hand has both NULL.
+     * The unique index on the pair below is what makes double-materialisation
+     * structurally impossible.
+     */
+    recurringId: uuid("recurring_id").references(() => recurringTasks.id, {
+      onDelete: "set null",
+    }),
+    occurrenceAt: timestamp("occurrence_at", { withTimezone: true }),
+    /**
      * Deadlines for a recurring task are RELATIVE to the moment the occurrence
      * is created, not carried forward from the previous occurrence.
      *
@@ -348,6 +417,15 @@ export const cards = pgTable(
      */
     dueOffsetMinutes: integer("due_offset_minutes"),
     remindOffsetMinutes: integer("remind_offset_minutes"),
+    /**
+     * Where a RECURRING card's next occurrence lands. NULL = the board's entry
+     * state, which is what every legacy card does (and what the popup used to
+     * hard-code at the call sites). Set by the recurring-task dialog, validated
+     * against the board's live states on PATCH, and re-checked at spawn time:
+     * a lane deleted under the series falls back to the entry state instead of
+     * the occurrence vanishing into a key no status owns.
+     */
+    spawnColumn: text("spawn_column"),
     position: doublePrecision("position").default(0).notNull(),
     /**
      * When the card last entered its current state — the anchor for a state's
@@ -364,19 +442,15 @@ export const cards = pgTable(
      * 30+ days ago — archive first, purge later, nothing vanishes on the spot.
      */
     archivedAt: timestamp("archived_at", { withTimezone: true }),
-    /**
-     * When the card first entered a closed state — one with its archive timer
-     * on (the Terminal switch) or the board's completion state; the same rule
-     * loadClosedStatusKeys() in lib/statuses.ts gives the metrics. "Completed
-     * in the last 7 days" is counted from here — `updated_at` moves for
-     * unrelated edits and would fabricate a throughput series.
-     * NULL = never completed.
-     */
-    completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index("cards_board_column_idx").on(t.boardId, t.column)]
+  (t) => [
+    index("cards_board_column_idx").on(t.boardId, t.column),
+    // One card per template per occurrence. NULL recurring_id rows (every
+    // ordinary card) are unaffected: Postgres treats NULLs as distinct.
+    uniqueIndex("cards_recurring_occurrence_uidx").on(t.recurringId, t.occurrenceAt),
+  ]
 );
 
 /**
@@ -503,10 +577,32 @@ export const events = pgTable("events", {
   timezone: text("timezone"),
   /** Invisible container; NULL for rows that predate spaces / agent writes. */
   spaceId: uuid("space_id").references(() => spaces.id, { onDelete: "cascade" }),
+  /**
+   * The kanban card this event is hard-linked to, when it was materialised from
+   * a card's `remind_at` / `due_date`. NULL for ordinary calendar events.
+   * ON DELETE CASCADE: removing the card removes the event it owned, while the
+   * event DELETE path clears the matching card field first.
+   */
+  cardId: uuid("card_id").references(() => cards.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index("events_space_idx").on(t.spaceId)]
+  (t) => [
+    index("events_space_idx").on(t.spaceId),
+    index("events_card_idx").on(t.cardId),
+  ]
 );
+
+/** A card owns its linked reminder/deadline events (one relation each way). */
+export const cardsRelations = relations(cards, ({ many }) => ({
+  events: many(events),
+}));
+
+export const eventsRelations = relations(events, ({ one }) => ({
+  card: one(cards, {
+    fields: [events.cardId],
+    references: [cards.id],
+  }),
+}));
 
 /**
  * Append-only activity trail behind the Cockpit heatmap.
@@ -547,32 +643,92 @@ export const userPrefs = pgTable("user_prefs", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+/** One declared column in a table entry's `data` payload. */
+export type PageEntryColumnType = "text" | "number" | "date" | "select" | "url";
+export type PageEntryColumn = {
+  /** Stable, agent-friendly key: ^[a-z][a-z0-9_]{0,23}$. */
+  key: string;
+  label: string;
+  type: PageEntryColumnType;
+  /** Only select columns carry an option list. */
+  options?: string[];
+};
+/** `pages.data` for kind=table. Cell values are always strings on the wire. */
+export type PageEntryData = {
+  columns: PageEntryColumn[];
+  rows: Record<string, string>[];
+};
+
 /**
- * Notion-style nested pages for the Workspace section. The tree is implicit in
- * parentId; blocks live as jsonb on the page row (client rewrites the whole
- * content array on save). Single-user installs have no workspaces table — the
- * tree is user-global. Self-reference cascades: deleting a parent deletes the
- * subtree.
+ * Workstation entries. One row is one file: a markdown note, an HTML fragment,
+ * an image or a table. Prose lives in `body`; a folder is a slash path column,
+ * so the rail's tree is derived from the rows and never stored client-side.
+ * `content` is the frozen legacy block array; the entry model does not read or
+ * write it.
  */
-export const pages = pgTable("pages", {
-  id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
-  parentId: uuid("parent_id").references((): AnyPgColumn => pages.id, {
-    onDelete: "cascade",
-  }),
-  title: text("title").notNull().default("Untitled"),
-  icon: text("icon"),
-  content: jsonb("content")
-    .$type<unknown[]>()
-    .default(sql`'[]'::jsonb`)
-    .notNull(),
-  position: doublePrecision("position").default(0).notNull(),
-  /** Invisible container; NULL for rows that predate spaces / agent writes. */
+export const pages = pgTable(
+  "pages",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    parentId: uuid("parent_id").references((): AnyPgColumn => pages.id, {
+      onDelete: "cascade",
+    }),
+    title: text("title").notNull().default("Untitled"),
+    icon: text("icon"),
+    /** Legacy block array, frozen. Kept so a rollback still has its data. */
+    content: jsonb("content")
+      .$type<unknown[]>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    /** text | html | image | table. */
+    kind: text("kind").notNull().default("text"),
+    /** Slash path, '' = root, at most three segments. Never used for membership. */
+    folder: text("folder").notNull().default(""),
+    /** Markdown (text), HTML fragment (html), or a caption (image/table). */
+    body: text("body").notNull().default(""),
+    /** kind=table only. */
+    data: jsonb("data").$type<PageEntryData | null>(),
+    /** kind=image only: the attachment row that holds the bytes. */
+    mediaId: uuid("media_id").references((): AnyPgColumn => pageAttachments.id, {
+      onDelete: "set null",
+    }),
+    pinned: boolean("pinned").notNull().default(false),
+    /** Optimistic concurrency: every successful PATCH increments this. */
+    rev: integer("rev").notNull().default(1),
+    position: doublePrecision("position").default(0).notNull(),
+    /** Invisible container; NULL for rows that predate spaces / agent writes. */
+    spaceId: uuid("space_id").references(() => spaces.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("pages_space_idx").on(t.spaceId),
+    index("pages_space_folder_idx").on(t.spaceId, t.folder, t.position),
+    index("pages_updated_idx").on(t.updatedAt.desc()),
+    check("pages_kind_chk", sql`${t.kind} in ('text','html','image','table')`),
+    check(
+      "pages_folder_chk",
+      sql`${t.folder} = '' or (
+        length(${t.folder}) <= 180
+        and ${t.folder} ~ '^[A-Za-z0-9 ._&''()-]+(/[A-Za-z0-9 ._&''()-]+){0,2}$'
+        and ${t.folder} !~ '\\.\\.'
+        and ${t.folder} !~ '(^|/) '
+        and ${t.folder} !~ '( |$)'
+      )`
+    ),
+  ]
+);
+
+/**
+ * Marker rows for workstation folders. Membership is never stored here: the
+ * rail derives it from `pages.folder`. This table exists so a folder with no
+ * entries can still exist, and so a rename has a target row.
+ */
+export const workstationFolders = pgTable("workstation_folders", {
+  path: text("path").primaryKey(),
   spaceId: uuid("space_id").references(() => spaces.id, { onDelete: "cascade" }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t) => [index("pages_space_idx").on(t.spaceId)]
-);
+});
 
 /**
  * Documents attached to a workspace page. `filename` is the original name and
@@ -608,6 +764,35 @@ export const pageAttachments = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index("page_attachments_page_idx").on(t.pageId)]
+);
+
+/**
+ * Files attached to a mission-control card (images, PDFs, the same document
+ * types the docs system accepts). Mirrors page_attachments with the page FK
+ * swapped for a card FK: `filename` is display-only and never reaches the
+ * filesystem, while `storageKey` is the server-minted `<uuid>.<ext>` name
+ * under data/uploads/card-attachments.
+ *
+ * The FK cascades the rows when a card goes; the bytes do not cascade, so
+ * routes/cardAttachments.ts unlinks them on delete.
+ */
+export const cardAttachments = pgTable(
+  "card_attachments",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => cards.id, { onDelete: "cascade" }),
+    /** Original client filename. Display only; never used as a disk path. */
+    filename: text("filename").notNull(),
+    mime: text("mime").notNull(),
+    /** Bytes on disk, so the list can render a size without a stat(). */
+    size: integer("size").notNull(),
+    /** `<uuid>.<ext>` under data/uploads/card-attachments. */
+    storageKey: text("storage_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("card_attachments_card_idx").on(t.cardId)]
 );
 
 export type UserPrefs = {
@@ -1004,6 +1189,7 @@ export type Agent = typeof agents.$inferSelect;
 export type Scope = typeof scopes.$inferSelect;
 export type Board = typeof boards.$inferSelect;
 export type Card = typeof cards.$inferSelect;
+export type RecurringTask = typeof recurringTasks.$inferSelect;
 export type FieldDef = typeof fieldDefs.$inferSelect;
 export type CardFieldValue = typeof cardFieldValues.$inferSelect;
 export type BoardView = typeof boardViews.$inferSelect;

@@ -536,7 +536,7 @@ body::after {
 .kb-card:hover { border-color: rgba(0,83,253,0.45); box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 0 0 2px rgba(0,83,253,0.14), 0 3px 10px rgba(31,35,40,0.10); }
 .kb-card::before { content: ''; position: absolute; inset: 6px; border: 1px solid rgba(31,35,40,0.07); border-radius: 6px; pointer-events: none; }
 .kb-card-title { font-size: 12px; font-weight: 500; position: relative; z-index: 1; margin-bottom: 8px; color: #1f2328; }
-.kb-card-meta { display: flex; align-items: center; justify-content: space-between; position: relative; z-index: 1; }
+.kb-card-meta { display: flex; align-items: center; position: relative; z-index: 1; }
 .kb-left { display: flex; align-items: center; gap: 6px; }
 .kb-assignee { font-size: 10px; padding: 2px 6px; border-radius: 6px; border: 1px solid #d0d7de; background: #f6f8fa; color: #656d76; }
 .kb-due { font-size: 10px; font-family: var(--font-mono); color: var(--text-muted); }

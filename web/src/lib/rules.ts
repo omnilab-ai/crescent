@@ -42,6 +42,10 @@ export type ViewConfigBag = {
   /** column codes this view hides (the per-view Fields picker). "task" can
       never appear here; "actions" is not a field and is never hidden. */
   tableHidden?: string[];
+  /** Set once this view's pre-cap widths have been cleared. Afterwards
+      `tableWidths` are the owner's own drags and are honoured verbatim —
+      the fit-with-cap limits govern DEFAULTS only, never a manual drag. */
+  tableWidthsV2?: boolean;
 };
 
 /** translate a catalogue key without importing the hook at module scope */
@@ -179,6 +183,45 @@ export function ruleComplete<Card>(rule: ViewFilter, attrs: FiltAttr<Card>[]): b
 }
 
 /**
+ * The value a pick-shaped rule (Status / Priority / Assigned) should hold.
+ *
+ * `+ rule` and a change of attribute both start a rule with NO value, but the
+ * editor renders the value cell as a `<select>` of real options, so the browser
+ * paints the first option while the draft still holds `""`. The person setting
+ * the filter therefore reads "Status is Inbox", presses Apply, and saves a rule
+ * that `ruleComplete` then discards as incomplete: the filter matches nothing
+ * while the toolbar chip still claims it is on. Normalising makes the string
+ * the control displays and the string the engine evaluates the same one.
+ *
+ * Text, date and bool attrs have no option list and are left alone — they must
+ * be filled in by hand. `is_empty` takes no value at all.
+ */
+export function seedRuleValue<Card>(rule: ViewFilter, attrs: FiltAttr<Card>[]): string {
+  if (rule.op === "is_empty") return rule.value ?? "";
+  const attr = attrs.find((a) => a.code === rule.attr);
+  if (!attr?.options?.length) return rule.value ?? "";
+  const shown = (attr.optionValueOf ?? ((raw: string | undefined) => raw ?? ""))(rule.value);
+  return attr.options.some((o) => o.value === shown) ? shown : attr.options[0].value;
+}
+
+/**
+ * Deep-copy a filter tree with every pick-shaped value normalised. Applied at
+ * each READ boundary of a saved config (evaluating, counting, summarising) so a
+ * config saved by an older build behaves exactly as the editor shows it, without
+ * needing a migration or a re-save.
+ */
+export function normalizeFilterTree<Card>(
+  group: ViewFilterGroup,
+  attrs: FiltAttr<Card>[]
+): ViewFilterGroup {
+  return {
+    mode: group.mode === "or" ? "or" : "and",
+    rules: (group.rules ?? []).map((rule) => ({ ...rule, value: seedRuleValue(rule, attrs) })),
+    groups: (group.groups ?? []).map((sub) => normalizeFilterTree(sub, attrs)),
+  };
+}
+
+/**
  * One rule against one card, resolved against the card's real value:
  *   priority  compares the configured WEIGHT of the card's level (the editor
  *             stores the weight; older rules stored the raw index and are
@@ -274,19 +317,23 @@ export function applyFilters<Card>(
   config: ViewConfigBag,
   attrs: FiltAttr<Card>[]
 ): Card[] {
-  const root: ViewFilterGroup = {
-    mode: config.filterLogic === "or" ? "or" : "and",
-    rules: config.filters ?? [],
-    groups: config.filterGroups ?? [],
-  };
+  const root = normalizeFilterTree(
+    {
+      mode: config.filterLogic === "or" ? "or" : "and",
+      rules: config.filters ?? [],
+      groups: config.filterGroups ?? [],
+    },
+    attrs
+  );
   if (!groupHasActive(root, attrs)) return cards;
   return cards.filter((card) => groupPasses(root, card, attrs));
 }
 
 /** Complete rules across the WHOLE tree (root + every nested group). */
 export function countActiveRules<Card>(group: ViewFilterGroup, attrs: FiltAttr<Card>[]): number {
-  let count = (group.rules ?? []).filter((rule) => ruleComplete(rule, attrs)).length;
-  for (const sub of group.groups ?? []) count += countActiveRules(sub, attrs);
+  const tree = normalizeFilterTree(group, attrs);
+  let count = (tree.rules ?? []).filter((rule) => ruleComplete(rule, attrs)).length;
+  for (const sub of tree.groups ?? []) count += countActiveRules(sub, attrs);
   return count;
 }
 
@@ -336,17 +383,23 @@ export function applySorts<Card>(
 function configGroupSummary<Card>(
   group: ViewFilterGroup,
   attrs: FiltAttr<Card>[],
-  isRoot: boolean
+  isRoot: boolean,
+  /** The surface's own "what a person sees" formatter (lane name, level label,
+      date). Without it the chip falls back to the raw stored id — `is=inbox`
+      instead of `is Inbox` — which is exactly the unreadable half of a filter
+      that looks configured but says nothing. */
+  humanValue?: (rule: ViewFilter) => string
 ): string {
   const rules: string[] = [];
   for (const f of group.rules ?? []) {
     const label = attrs.find((a) => a.code === f.attr)?.label ?? f.attr;
     const op = OPS.find((o) => o.value === f.op)?.label ?? f.op;
-    const val = f.value ? `=${f.value}` : "";
+    const shown = f.op === "is_empty" ? "" : (humanValue ? humanValue(f) : f.value ?? "");
+    const val = shown ? ` ${shown}` : "";
     rules.push(`${label} ${op}${val}`);
   }
   const subs = (group.groups ?? [])
-    .map((sub) => configGroupSummary(sub, attrs, false))
+    .map((sub) => configGroupSummary(sub, attrs, false, humanValue))
     .filter(Boolean);
   const items = [...rules, ...subs];
   if (!items.length) return "";
@@ -355,15 +408,23 @@ function configGroupSummary<Card>(
 }
 
 /** The filter tree alone as chip text: "STATUS IS NOT DONE · (X OR Y)". */
-export function filterConfigSummary<Card>(config: ViewConfigBag, attrs: FiltAttr<Card>[]): string {
+export function filterConfigSummary<Card>(
+  config: ViewConfigBag,
+  attrs: FiltAttr<Card>[],
+  humanValue?: (rule: ViewFilter) => string
+): string {
   return configGroupSummary(
-    {
-      mode: config.filterLogic === "or" ? "or" : "and",
-      rules: config.filters ?? [],
-      groups: config.filterGroups ?? [],
-    },
+    normalizeFilterTree(
+      {
+        mode: config.filterLogic === "or" ? "or" : "and",
+        rules: config.filters ?? [],
+        groups: config.filterGroups ?? [],
+      },
+      attrs
+    ),
     attrs,
-    true
+    true,
+    humanValue
   );
 }
 
@@ -378,9 +439,13 @@ export function sortsSummary<Card>(config: ViewConfigBag, attrs: FiltAttr<Card>[
 }
 
 /** human mono summary of a view config: "status=DOING · DUE ASC". */
-export function configSummary<Card>(config: ViewConfigBag, attrs: FiltAttr<Card>[]): string {
+export function configSummary<Card>(
+  config: ViewConfigBag,
+  attrs: FiltAttr<Card>[],
+  humanValue?: (rule: ViewFilter) => string
+): string {
   const parts: string[] = [];
-  const filterText = filterConfigSummary(config, attrs);
+  const filterText = filterConfigSummary(config, attrs, humanValue);
   if (filterText) parts.push(filterText);
   const sortsText = sortsSummary(config, attrs);
   if (sortsText) parts.push(sortsText);
@@ -398,8 +463,9 @@ export function filterSummarySegments<Card>(
   t: Tr
 ): SummarySegment[] {
   const out: SummarySegment[] = [];
-  const rules = (group.rules ?? []).filter((rule) => ruleComplete(rule, attrs));
-  const subs = (group.groups ?? []).filter((sub) => groupHasActive(sub, attrs));
+  const tree = normalizeFilterTree(group, attrs);
+  const rules = (tree.rules ?? []).filter((rule) => ruleComplete(rule, attrs));
+  const subs = (tree.groups ?? []).filter((sub) => groupHasActive(sub, attrs));
   const opText = group.mode === "or" ? t("sheet.or") : t("sheet.and");
   let first = true;
   const join = () => {

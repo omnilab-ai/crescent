@@ -394,6 +394,17 @@ const de: LocaleMessages = {
     urlPlaceholder: "https://…",
     overflow: "+{{count}}",
   },
+  peekFiles: {
+    title: "Dateien",
+    empty: "Noch keine Dateien",
+    add: "＋ Dateien hinzufügen",
+    dropHint: "Bilder, PDFs oder Dokumente hier ablegen · je 25 MB",
+    uploading: "wird hochgeladen…",
+    open: "öffnen",
+    remove: "Datei entfernen",
+    openFile: "{{name}} öffnen",
+    removeFile: "{{name}} entfernen",
+  },
   state: {
     ringLabel: "Abschlussring",
     ringHelp: "Wie voll die Anzeige in der Mission-Brief-Karte einer Aufgabe wirkt. Ein neu erstellter Status startet bei 0 % — lege fest, was er bedeutet.",
