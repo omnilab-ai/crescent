@@ -9,7 +9,7 @@
    These functions run during render — they must never throw.
    =========================================================================== */
 
-export type EventKind = "event" | "reminder";
+export type EventKind = "event" | "reminder" | "deadline";
 
 export type RepeatRule =
   | "none"
@@ -35,6 +35,8 @@ export interface RecurringEventLike {
   repeatUntil?: string | null; // inclusive YYYY-MM-DD
   excludedDates?: string[] | null; // YYYY-MM-DD
   color?: string | null;
+  /** Set on events hard-linked to a card's remind_at/due_date. */
+  cardId?: string | null;
 }
 
 /** Local (not UTC) YYYY-MM-DD key for a Date. */

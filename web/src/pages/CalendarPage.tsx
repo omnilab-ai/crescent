@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { api } from "../api/client";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { type PaletteEntry } from "../components/EventColorPalette";
 import { EventTagsField, type EventTagsLabels } from "../components/EventTags";
 import { LinksSection } from "../components/LinkChips";
@@ -61,6 +62,7 @@ import {
   timePartInZone,
   zoneOffsetLabel,
 } from "./calendar/time";
+import type { EventDeleteResult } from "../types";
 
 /* ---------------------------------------------------------------------------
    Crescent Calendar page — Event-dial rebuild (stage 2D).
@@ -87,7 +89,7 @@ import {
      · no emoji: only inline SVG chevrons / close / plus / arrow
 
    All styling lives in PAGE_CSS below; index.css and shell.css are untouched.
-   Event fetch range, recurrence expansion, task reminders, list view, API
+   Event fetch range, recurrence expansion, list view, API
    calls and delete semantics are unchanged.
    ------------------------------------------------------------------------- */
 
@@ -104,6 +106,7 @@ interface EventDraft {
   title: string;
   kind: EventKind;
   date: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD (may be a different day from `date`)
   time: string; // HH:MM or ""
   endTime: string; // HH:MM or ""
   allDay: boolean;
@@ -171,6 +174,25 @@ function monthApiRange(view: Date): { from: string; to: string } {
   };
 }
 
+/**
+ * The agenda's window: a year either side of the viewed month, so the body is
+ * one agenda that runs from the past into the future instead of a fortnight
+ * cut off at the selected day. Anchored on `viewDate` (never on the selected
+ * day): scrolling moves the active date, and that must not re-fetch — or
+ * re-flow — the list under the reader.
+ */
+const AGENDA_PAST_MONTHS = 12;
+const AGENDA_FUTURE_MONTHS = 12;
+
+function agendaApiRange(view: Date): { from: string; to: string } {
+  const y = view.getFullYear();
+  const m = view.getMonth();
+  return {
+    from: new Date(y, m - AGENDA_PAST_MONTHS, 1).toISOString(),
+    to: new Date(y, m + AGENDA_FUTURE_MONTHS + 1, 0, 23, 59, 59, 999).toISOString(),
+  };
+}
+
 /** Build startsAt (and payload extras) from a draft; null when invalid. */
 function draftToTimes(draft: EventDraft): {
   startsAt: string;
@@ -193,16 +215,50 @@ function draftToTimes(draft: EventDraft): {
         return instantInZone(y, mo, dd, Math.floor(mins / 60), mins % 60, zone);
       })();
   if (startMs === null) return null;
-  if (draft.allDay || !draft.endTime) {
+
+  /* Reminder/deadline: one instant. Never serialize an end, even when a stale
+     end time/date is still sitting in the draft after a type switch. */
+  if (draft.kind === "reminder" || draft.kind === "deadline") {
+    return { startsAt: new Date(startMs).toISOString() };
+  }
+
+  const endDate = parseDateKey(draft.endDate || draft.date);
+  if (!endDate) return null;
+
+  if (draft.allDay) {
+    /* Date-only span with the app's day-bound defaults: local midnight to
+       local midnight. Same-day all-day keeps the old single-timestamp shape. */
+    if (endDate.getTime() > date.getTime()) {
+      return {
+        startsAt: new Date(startMs).toISOString(),
+        endsAt: new Date(
+          endDate.getFullYear(),
+          endDate.getMonth(),
+          endDate.getDate(),
+        ).toISOString(),
+      };
+    }
+    return { startsAt: new Date(startMs).toISOString() };
+  }
+
+  if (!draft.endTime) {
     return { startsAt: new Date(startMs).toISOString() };
   }
   const endMins = hhmmToMinutes(draft.endTime);
   if (endMins === null) return null;
-  const startDayMins = draft.time ? hhmmToMinutes(draft.time) ?? 0 : 0;
-  let endMs = instantInZone(y, mo, dd, Math.floor(endMins / 60), endMins % 60, zone);
-  if (endMins <= startDayMins) {
-    // Sweep an end before the start into the next day so it stays valid.
-    endMs += 86_400_000;
+  let endMs = instantInZone(
+    endDate.getFullYear(),
+    endDate.getMonth(),
+    endDate.getDate(),
+    Math.floor(endMins / 60),
+    endMins % 60,
+    zone,
+  );
+  if (endMs <= startMs) {
+    /* Same-day end-before-start keeps the old convenience sweep into the next
+       day; an explicitly earlier END DATE is a real error. */
+    if (endDate.getTime() === date.getTime()) endMs += 86_400_000;
+    else return null;
   }
   return {
     startsAt: new Date(startMs).toISOString(),
@@ -229,7 +285,11 @@ function normalizeHex(color: string | null | undefined): string | null {
 function railColor(event: RecurringEventLike): string {
   const hex = normalizeHex(event.color);
   if (hex) return hex;
-  return event.kind === "reminder" ? "#0f766e" : "#0ea5e9";
+  if (event.kind === "reminder") return "#0f766e";
+  /* Steel is an existing calendar token — the deadline chip stays in the
+     reminder/event family without introducing a new colour. */
+  if (event.kind === "deadline") return "#64748b";
+  return "#0ea5e9";
 }
 
 /** The events endpoint answers with a bare list or a wrapped envelope. */
@@ -579,7 +639,6 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   border-style: dashed; border-color: rgba(34, 211, 238, 0.5);
   background: rgba(34, 211, 238, 0.07);
 }
-.fc-dp-ev.is-task { cursor: default; }
 .fc-dp-bar { width: 3px; align-self: stretch; border-radius: 2px; flex: none; }
 .fc-dp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .fc-dp-name {
@@ -603,9 +662,6 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
 .fc-dp-chip.is-rem {
   border-color: rgba(20, 184, 166, 0.32); background: rgba(20, 184, 166, 0.10); color: #0f766e;
 }
-.fc-dp-chip.is-task {
-  border-color: rgba(14, 165, 233, 0.34); background: rgba(255, 255, 255, 0.8); color: #0b7fb5;
-}
 .fc-dp-empty {
   display: flex; align-items: center; gap: 9px; min-width: 0;
   border: 1px dashed var(--fc-hair-strong); border-radius: 11px;
@@ -626,46 +682,6 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.14em;
   text-transform: uppercase; color: var(--fc-ink-3); margin-right: auto;
   white-space: nowrap;
-}
-
-/* ---------- task reminders (kanban remind_at, read-only merge) ---------- */
-.fc-remind-chip {
-  display: flex; align-items: baseline; gap: 5px;
-  width: 100%; min-width: 0; overflow: hidden;
-  padding: 2px 6px 2px 5px; border-radius: 6px;
-  border: 1px solid rgba(14, 165, 233, 0.22);
-  border-left: 3px solid var(--fc-cyan);
-  background: rgba(14, 165, 233, 0.08);
-}
-.fc-remind-dot {
-  flex: none; width: 9px; height: 9px; line-height: 9px; text-align: center;
-  border-radius: 2px; background: var(--fc-cyan);
-  color: #ffffff; font-family: var(--frost-mono); font-size: 7px; font-weight: 700;
-}
-.fc-remind-chip-time {
-  flex: none; font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600;
-  color: #0b7fb5; white-space: nowrap;
-}
-.fc-remind-chip-title {
-  flex: 1; min-width: 0; font-family: var(--frost-mono); font-size: 10px;
-  font-weight: 600; color: var(--fc-ink-2);
-  /* no ellipsis: same right-edge fade as the event chip title */
-  white-space: nowrap; overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-}
-/* a task keeps its glyph next to its title: flex:none + a nowrap row, so the
-   icon can never wrap away from the words it labels */
-.fc-chip-task {
-  flex: none; align-self: center; display: block;
-  width: 9px; height: 9px; color: var(--fc-ink-3);
-}
-.fc-remind-kind {
-  flex: none; font-family: var(--frost-mono); font-size: 8px; font-weight: 700;
-  letter-spacing: 0.14em;
-  padding: 0 5px; border-radius: 4px;
-  border: 1px solid rgba(14, 165, 233, 0.3); background: rgba(255, 255, 255, 0.75);
-  color: #0b7fb5;
 }
 
 /* ==================================================================
@@ -1070,11 +1086,14 @@ function draftFromEvent(event: CalendarEvent): EventDraft {
   const parsed = parseDateKey(day);
   const clockOf = (iso: string) =>
     zone === BROWSER_ZONE ? timePart(iso) : timePartInZone(iso, zone);
+  const dayOf = (iso: string) =>
+    (zone === BROWSER_ZONE ? isoToDateKey(iso) : dateKeyInZone(iso, zone)) ?? day;
   return {
     id: event.id,
     title: event.title,
     kind: event.kind ?? "event",
     date: day,
+    endDate: event.endsAt ? dayOf(event.endsAt) : day,
     time: event.allDay ? "" : clockOf(event.startsAt),
     endTime: event.endsAt ? clockOf(event.endsAt) : "",
     allDay: Boolean(event.allDay),
@@ -1095,6 +1114,7 @@ function draftForDay(day: string): EventDraft {
     title: "",
     kind: "event",
     date: day,
+    endDate: day,
     time: "",
     endTime: "",
     allDay: false,
@@ -1107,25 +1127,6 @@ function draftForDay(day: string): EventDraft {
     timezone: BROWSER_ZONE,
   };
 }
-
-/* ------------------------------------------------------------------
-   Task reminders (kanban cards with remind_at) merged read-only into the
-   calendar: a cyan dot + mono title + a tiny TASK chip. These are NOT
-   calendar events — no event rows are created or editable from here.
-   ------------------------------------------------------------------ */
-
-type TaskRemind = {
-  id: string;
-  boardId: string;
-  title: string;
-  remindAt: string;
-  assignedTo?: string | null;
-  /** multi-assignee list the board payload now sends */
-  assignees?: string[];
-  /** agent id -> display name ("user" is read as Me) */
-  assigneeNames?: Record<string, string>;
-  column?: string;
-};
 
 /* ------------------------------------------------------------------ */
 /* event dial — centre pop-up                                          */
@@ -1208,16 +1209,29 @@ export function CalendarPage() {
   });
   const [view, setView] = useState<CalView>("month");
   const [events, setEvents] = useState<CalendarEvent[]>([]);
-  const [reminds, setReminds] = useState<TaskRemind[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string>(
     () => bootLink.day ?? dateKey(new Date()),
   );
+  /* Agenda mode is one continuous scroll: a day picked in the strip / mini
+     month / header has to be scrolled into the body, while a day the scroll
+     itself reveals must not (or the body would chase its own tail). The jump
+     carries a sequence so picking the same day twice still re-scrolls. */
+  const [agendaJump, setAgendaJump] = useState<{ key: string; seq: number } | null>(null);
+  const agendaJumpSeq = useRef(0);
+  /** pending debounced ?date= write for a day the scroll revealed */
+  const agendaUrlTimer = useRef<number | null>(null);
   const [draft, setDraft] = useState<EventDraft | null>(null);
   const [draftCtx, setDraftCtx] = useState<DraftContext | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  /* A linked reminder/deadline needs one extra confirmation: deleting its
+     calendar row also clears the card field it mirrors. */
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    event: CalendarEvent;
+    day: string;
+  } | null>(null);
   /* Every fetch takes a ticket; only the newest ticket may write state. That
      is what keeps a month change from being answered with the previous
      month's rows — the old guard simply dropped the second request. */
@@ -1298,22 +1312,13 @@ export function CalendarPage() {
     const seq = ++loadSeq.current;
     setLoading(true);
     try {
-      const { from, to } = monthApiRange(viewDate);
+      const { from, to } = view === "list" ? agendaApiRange(viewDate) : monthApiRange(viewDate);
       const range = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
       const res = await api<unknown>(`/api/user/events?${range}`);
       // A newer load (another month) started while this one was open: its
       // window is the one on screen, so this answer is stale.
       if (seq !== loadSeq.current) return;
       setEvents(extractEvents(res));
-      try {
-        const remindRes = await api<unknown>(`/api/user/kanban-reminds?${range}`);
-        if (seq !== loadSeq.current) return;
-        const bag = remindRes as { reminds?: TaskRemind[] };
-        setReminds(Array.isArray(bag?.reminds) ? bag.reminds : []);
-      } catch {
-        if (seq !== loadSeq.current) return;
-        setReminds([]);
-      }
       setError(null);
       // Records which window the rows in state belong to; the ?event= link
       // waits for this to match the month on screen.
@@ -1324,7 +1329,7 @@ export function CalendarPage() {
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
-  }, [viewDate]);
+  }, [view, viewDate]);
 
   useEffect(() => {
     void load();
@@ -1367,11 +1372,57 @@ export function CalendarPage() {
 
   /** A day pick from the grid / strip / agenda: state first, URL after. */
   const selectDay = (key: string) => {
+    // A pending scroll write must not land on top of a deliberate pick.
+    if (agendaUrlTimer.current !== null) {
+      window.clearTimeout(agendaUrlTimer.current);
+      agendaUrlTimer.current = null;
+    }
     setSelectedDay(key);
     // Any deliberate move dismisses a "link could not be found" notice.
     setLinkNotice(null);
     setDayParam(key);
   };
+
+  /** Ask the agenda body to bring that day's section to the top. */
+  const requestAgendaJump = (key: string) => {
+    agendaJumpSeq.current += 1;
+    setAgendaJump({ key, seq: agendaJumpSeq.current });
+  };
+
+  /** A pick made outside the agenda body (strip, mini month, header step). */
+  const pickDayInAgenda = (key: string) => {
+    selectDay(key);
+    requestAgendaJump(key);
+  };
+
+  /**
+   * The day the agenda scrolled onto IS the active date: the strip highlight
+   * and every selectedDay-derived panel follow it at once. viewDate is
+   * deliberately left alone — moving it here would re-fetch the window while
+   * the reader is mid-scroll — and the URL write is debounced to the end of
+   * the scroll, so a single flick never floods history or looks like a fresh
+   * ?date= link to the effect that reframes the month.
+   */
+  const agendaScrollDay = useRef<string | null>(null);
+  const selectDayFromAgendaScroll = (key: string) => {
+    if (agendaScrollDay.current === key) return;
+    agendaScrollDay.current = key;
+    setLinkNotice(null);
+    setSelectedDay((prev) => (prev === key ? prev : key));
+    if (agendaUrlTimer.current !== null) window.clearTimeout(agendaUrlTimer.current);
+    agendaUrlTimer.current = window.setTimeout(() => {
+      agendaUrlTimer.current = null;
+      setDayParam(key);
+    }, 220);
+  };
+
+  /** The debounce above must not fire after the page is gone. */
+  useEffect(
+    () => () => {
+      if (agendaUrlTimer.current !== null) window.clearTimeout(agendaUrlTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     const { day, eventId } = readCalendarLink(searchParams);
@@ -1437,17 +1488,6 @@ export function CalendarPage() {
     [events, year, month],
   );
 
-  /* Task reminders by day — rows of GET /api/user/kanban-reminds, keyed UTC-day. */
-  const remindsByDay = useMemo(() => {
-    const map = new Map<string, TaskRemind[]>();
-    for (const remind of reminds) {
-      const key = isoToDateKey(remind.remindAt);
-      if (!key) continue;
-      map.set(key, [...(map.get(key) ?? []), remind]);
-    }
-    return map;
-  }, [reminds]);
-
   const todayKey = dateKey(new Date());
 
   /** Whole visible grid: always full weeks, out-of-month days kept quiet. */
@@ -1468,10 +1508,11 @@ export function CalendarPage() {
   /** The seven days of the week that holds the selected day. */
   const weekDays = useMemo(() => {
     const base = parseDateKey(selectedDay) ?? new Date();
+    // Monday-first, same as weekRawDays: grid and week's occurrence map must share the week or the grid renders empty.
     const start = new Date(
       base.getFullYear(),
       base.getMonth(),
-      base.getDate() - base.getDay(),
+      base.getDate() - ((base.getDay() + 6) % 7),
     );
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
@@ -1517,6 +1558,9 @@ export function CalendarPage() {
     // The day moved, so the URL follows it (replace: no history flood). This
     // also stops a refresh / back from snapping to a day we left behind.
     setDayParam(key);
+    // In agenda mode the mini month is a navigator: recentring the window is
+    // not enough, the active day has to be brought into the body as well.
+    if (view === "list") requestAgendaJump(key);
   };
 
   const shiftWeek = (delta: number) => {
@@ -1538,18 +1582,31 @@ export function CalendarPage() {
       const d = parseDateKey(selectedDay);
       if (d) setViewDate(firstOfMonth(d));
     }
+    // The agenda opens on the active day, wherever the reader left it.
+    if (next === "list") requestAgendaJump(selectedDay);
   };
 
   /**
-   * The agenda pages by its own window (a fortnight), so its arrows move the
-   * anchor day by that much instead of turning a page of the month grid.
+   * The agenda's own arrows step the active day by a fortnight and scroll the
+   * body there — the list itself is one continuous agenda, not a page of a
+   * fortnight, so nothing is re-windowed or re-fetched.
    */
-  const shiftRange = (deltaDays: number) => {
+  const stepAgenda = (deltaDays: number) => {
     const base = parseDateKey(selectedDay) ?? new Date();
     const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays);
-    setSelectedDay(dateKey(next));
-    setViewDate(firstOfMonth(next));
-    setDayParam(dateKey(next));
+    pickDayInAgenda(dateKey(next));
+  };
+
+  /** The mini month's arrows: move the active date a whole month, then scroll. */
+  const stepAgendaMonth = (deltaMonths: number) => {
+    const base = parseDateKey(selectedDay) ?? new Date();
+    const day = Math.min(
+      base.getDate(),
+      new Date(base.getFullYear(), base.getMonth() + deltaMonths + 1, 0).getDate(),
+    );
+    pickDayInAgenda(
+      dateKey(new Date(base.getFullYear(), base.getMonth() + deltaMonths, day)),
+    );
   };
 
   const goToday = () => {
@@ -1557,6 +1614,9 @@ export function CalendarPage() {
     setViewDate(firstOfMonth(now));
     setSelectedDay(dateKey(now));
     setDayParam(dateKey(now));
+    // The agenda may have been scrolled months away: bring today into view
+    // once its window has loaded.
+    if (view === "list") requestAgendaJump(dateKey(now));
   };
 
   /* ---------- draft + persistence ---------- */
@@ -1601,8 +1661,18 @@ export function CalendarPage() {
       setFormError("Start time must be in HH:MM format.");
       return;
     }
-    if (!draft.allDay && draft.endTime && hhmmToMinutes(draft.endTime) === null) {
+    const singleInstant = draft.kind === "reminder" || draft.kind === "deadline";
+    if (
+      !singleInstant &&
+      !draft.allDay &&
+      draft.endTime &&
+      hhmmToMinutes(draft.endTime) === null
+    ) {
       setFormError("End time must be in HH:MM format.");
+      return;
+    }
+    if (!singleInstant && !parseDateKey(draft.endDate || draft.date)) {
+      setFormError("End date must be a valid date.");
       return;
     }
     const times = draftToTimes(draft);
@@ -1658,9 +1728,13 @@ export function CalendarPage() {
     }
   };
 
-  /** Delete: single events get DELETE; series get the day excluded via PATCH. */
+  /** Delete: single events get DELETE; series get the day excluded via PATCH.
+   *  A card-linked reminder/deadline is always a real DELETE so the server can
+   *  clear the card field the row mirrors. */
   const deleteEntry = async (ev: CalendarEvent, day: string) => {
-    if (ev.repeat && ev.repeat !== "none") {
+    const linked =
+      Boolean(ev.cardId) && (ev.kind === "reminder" || ev.kind === "deadline");
+    if (!linked && ev.repeat && ev.repeat !== "none") {
       const excluded = new Set(ev.excludedDates ?? []);
       excluded.add(day);
       try {
@@ -1675,17 +1749,28 @@ export function CalendarPage() {
       return;
     }
     try {
-      await api(`/api/user/events/${ev.id}`, { method: "DELETE" });
+      /* The server reports which card field the delete cleared, if any. */
+      await api<EventDeleteResult>(`/api/user/events/${ev.id}`, { method: "DELETE" });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete the event.");
     }
   };
 
-  /** The dialog's DELETE ghost: same semantics, keyed on the opened row. */
+  /** The dialog's DELETE ghost: same semantics, keyed on the opened row.
+   *  A card-linked reminder/deadline asks first, because its row is the card
+   *  field's calendar mirror and deleting it clears that field too. */
   const deleteFromDraft = async () => {
     const ctx = draftCtx;
     if (!ctx?.event) return;
+    const linked =
+      Boolean(ctx.event.cardId) &&
+      (ctx.event.kind === "reminder" || ctx.event.kind === "deadline");
+    if (linked) {
+      setDeleteConfirm({ event: ctx.event, day: ctx.day });
+      closeDraft();
+      return;
+    }
     closeDraft();
     await deleteEntry(ctx.event, ctx.day);
   };
@@ -1697,7 +1782,7 @@ export function CalendarPage() {
     palette.find((entry) => normalizeHex(entry.color) === normalizeHex(hex))?.label ?? "";
 
   /**
-   * One day of the board: calendar occurrences plus task reminders, sorted.
+   * One day of the board: its calendar occurrences, sorted.
    * `source` lets the week grid pass its own occurrence list (a week reaches
    * into the neighbouring month, which `byDay` does not cover).
    */
@@ -1706,7 +1791,14 @@ export function CalendarPage() {
     for (const occ of source ?? byDay.get(key) ?? []) {
       const ev = occ.event as CalendarEvent;
       const color = railColor(ev);
-      const category = categoryOf(color);
+      /* A category is a stored colour that matches a palette entry, never the
+         fallback rail colour: railColor() returns #0ea5e9 for an untagged
+         event, and when a palette entry happens to use that same hex the row
+         was labelled with that tag while the editor (draft.color = null) showed
+         no tag active. Untagged stays untagged here; the rail keeps its
+         default tint. */
+      const storedColor = normalizeHex(ev.color);
+      const category = storedColor ? categoryOf(storedColor) : "";
       const allDay = Boolean(ev.allDay);
       /* The grid maths need minutes, so read the wall clock as HH:MM in the
          same zone every other calendar surface prints (the browser's own).
@@ -1714,12 +1806,15 @@ export function CalendarPage() {
          hhmmToMinutes returned null and every timed block dropped out of the
          rail (one full-day FREE band, 0m booked). */
       const startClock = allDay || !ev.startsAt ? "" : timePart(ev.startsAt);
-      const endClock = allDay || !ev.endsAt ? "" : timePart(ev.endsAt);
+      const pointInTime = ev.kind === "reminder" || ev.kind === "deadline";
+      /* Reminder/deadline rows store one instant; ignore any legacy end so no
+         range, duration or booked minutes can be invented for them. */
+      const endClock = pointInTime || allDay || !ev.endsAt ? "" : timePart(ev.endsAt);
       const startMin = startClock ? hhmmToMinutes(startClock) : null;
       const endMin = endClock ? hhmmToMinutes(endClock) : null;
       items.push({
         id: `ev-${ev.id}-${occ.dateKey}`,
-        kind: ev.kind === "reminder" ? "reminder" : "event",
+        kind: ev.kind === "reminder" ? "reminder" : ev.kind === "deadline" ? "deadline" : "event",
         title: ev.title,
         color,
         category,
@@ -1731,27 +1826,10 @@ export function CalendarPage() {
         dayKey: occ.dateKey,
         eventId: ev.id,
         /* the chip shows a dot + title only; the tooltip carries the rest */
-        tooltip: `${allDay ? t("cal.month.allDay") : `${startClock} – ${endClock || t("cal.month.allDay")}`} · ${ev.title}${
+        /* a timed event with no endsAt is "12:30", never "12:30 – All-day" */
+        tooltip: `${allDay ? t("cal.month.allDay") : endClock ? `${startClock} – ${endClock}` : startClock} · ${ev.title}${
           category ? ` (${category})` : ""
         }`,
-      });
-    }
-    for (const remind of remindsByDay.get(key) ?? []) {
-      const time = timePart(remind.remindAt);
-      const startMin = hhmmToMinutes(time);
-      items.push({
-        id: `rm-${remind.id}`,
-        kind: "task",
-        title: remind.title,
-        color: "#0ea5e9",
-        category: t("cal.day.taskReminder"),
-        allDay: false,
-        time,
-        end: "",
-        startMin,
-        endMin: startMin === null ? null : startMin + 30,
-        dayKey: key,
-        tooltip: `${time} · ${remind.title} (${t("cal.day.taskReminder")})`,
       });
     }
     const rank = (item: CalDayItem) => (item.allDay ? -1 : (item.startMin ?? 0));
@@ -1815,7 +1893,7 @@ export function CalendarPage() {
       color: entry.color,
       count: weekRawDays.reduce(
         (n, day) =>
-          n + day.items.filter((item) => item.kind === "event" && layerKeyOf(item.color) === key).length,
+          n + day.items.filter((item) => layerKeyOf(item.color) === key).length,
         0,
       ),
       on: !hiddenLayers.includes(key),
@@ -1831,12 +1909,16 @@ export function CalendarPage() {
     today: day.key === todayKey,
     selected: day.key === selectedDay,
     items: day.items
-      /* the hour grid is a working surface: it lays out real calendar blocks and
-         computes load from them. Task reminders are kanban nudges with no
-         duration — they live in the month board's day cell, and drawing them
-         here would both skew the hour range into the small hours and load
-         "booked" with time nobody is booked for. */
-      .filter((item) => item.kind === "event")
+      /* The week model is the three calendar kinds only. CalDayItem still
+         carries the legacy "task" variant (views.tsx, untouched here) and
+         nothing produces it since the mirror was retired, so narrow it away
+         before the CalWeekItem map. The week helpers skip the drawing span of
+         reminders/deadlines when computing booked minutes and free windows:
+         a point in time books no time. */
+      .filter(
+        (item): item is CalDayItem & { kind: "event" | "reminder" | "deadline" } =>
+          item.kind !== "task",
+      )
       .filter((item) => !hiddenLayers.includes(layerKeyOf(item.color)))
       .map((item) => {
         weekRowIndex.set(item.id, { eventId: item.eventId, dayKey: item.dayKey });
@@ -1845,6 +1927,7 @@ export function CalendarPage() {
           title: item.title,
           color: item.color,
           category: item.category,
+          kind: item.kind,
           allDay: item.allDay,
           time: item.time,
           end: item.end,
@@ -1899,19 +1982,19 @@ export function CalendarPage() {
     out: cell.out,
     today: cell.key === todayKey,
     selected: cell.key === selectedDay,
-    hasItems:
-      (byDay.get(cell.key)?.length ?? 0) + (remindsByDay.get(cell.key)?.length ?? 0) > 0,
+    hasItems: (byDay.get(cell.key)?.length ?? 0) > 0,
   }));
 
   /* ---------- agenda model (04-calendar-agenda) ---------- */
 
-  /**
-   * The agenda is a fortnight: the strip starts on the Monday of the selected
-   * day's week (the same Monday the week grid and the month board start on) and
-   * runs 14 days, so a click inside the strip never reflows the strip under the
-   * pointer. The body then prints the selected day onward.
-   */
+  /** Days in the date strip. The body is no longer windowed by this. */
   const AGENDA_SPAN = 14;
+
+  /**
+   * The strip starts on the Monday of the selected day's week (the same Monday
+   * the week grid and the month board start on) and runs 14 days, so a click
+   * inside the strip never reflows the strip under the pointer.
+   */
   const agendaWindowStart = (() => {
     const base = parseDateKey(selectedDay) ?? new Date();
     return new Date(
@@ -1921,23 +2004,25 @@ export function CalendarPage() {
     );
   })();
 
-  /** Occurrences for the whole fortnight — it may reach into two months. */
-  const agendaOccurrences = (() => {
+  /**
+   * Occurrences for the whole agenda — a year either side of the viewed month.
+   * Deliberately keyed on the VIEWED month, not the selected day: scrolling
+   * moves the active date, and rebuilding this from it would re-window the
+   * list under the reader (and re-fetch on every section crossed).
+   */
+  const agendaOccurrences = useMemo(() => {
     const map = new Map<string, ExpandedOccurrence[]>();
-    const days = Array.from({ length: AGENDA_SPAN }, (_, i) => new Date(
-      agendaWindowStart.getFullYear(),
-      agendaWindowStart.getMonth(),
-      agendaWindowStart.getDate() + i,
-    ));
-    const months = new Set(days.map((d) => `${d.getFullYear()}-${d.getMonth()}`));
-    for (const tag of months) {
-      const [y, m] = tag.split("-").map(Number);
-      expandEventsByDay(events, y, m).forEach((list, key) => {
-        map.set(key, [...(map.get(key) ?? []), ...list]);
+    const first = new Date(year, month - AGENDA_PAST_MONTHS, 1);
+    const last = new Date(year, month + AGENDA_FUTURE_MONTHS, 1);
+    for (let i = 0; ; i += 1) {
+      const cursor = new Date(first.getFullYear(), first.getMonth() + i, 1);
+      if (cursor.getTime() > last.getTime()) break;
+      expandEventsByDay(events, cursor.getFullYear(), cursor.getMonth()).forEach((list, key) => {
+        map.set(key, list);
       });
     }
     return map;
-  })();
+  }, [events, year, month]);
 
   const agendaDays: CalAgendaDay[] = Array.from({ length: AGENDA_SPAN }, (_, i) => {
     const date = new Date(
@@ -1959,13 +2044,19 @@ export function CalendarPage() {
     };
   });
 
-  /** "WED 28 OCT · 2 events" — one group per day that has something on it. */
-  const agendaGroups: CalAgendaGroup[] = agendaDays
-    .filter((day) => day.key >= selectedDay && day.count > 0)
-    .map((day) => {
-      const items = itemsForDay(day.key, agendaOccurrences.get(day.key) ?? []);
+  /**
+   * "WED 28 OCT · 2 events" — one group per day that has something on it,
+   * past and future alike, in order. This is the one whole agenda the reader
+   * scrolls; it carries no cutoff at the selected day.
+   */
+  const agendaGroups = useMemo<CalAgendaGroup[]>(() => {
+    const groups: CalAgendaGroup[] = [];
+    for (const key of Array.from(agendaOccurrences.keys()).sort()) {
+      const date = parseDateKey(key);
+      if (!date) continue;
+      const items = itemsForDay(key, agendaOccurrences.get(key) ?? []);
+      if (items.length === 0) continue;
       const rows: CalAgendaRow[] = items.map((item) => {
-        const reminder = item.kind === "task";
         const spanMin =
           !item.allDay && item.startMin !== null && item.endMin !== null
             ? Math.max(0, item.endMin - item.startMin)
@@ -1980,31 +2071,63 @@ export function CalendarPage() {
           time: item.allDay ? "ALL" : item.time,
           title: item.title,
           color: item.color,
-          meta: item.allDay
-            ? t("cal.month.allDay")
-            : range || (reminder ? t("cal.day.taskReminder") : ""),
+          meta: item.allDay ? t("cal.month.allDay") : range,
           category: item.category,
-          reminder,
+          /* only the retired task mirror used this flag; every row is a real
+             calendar row now, so it never marks a read-only nudge again */
+          reminder: false,
           item,
         };
       });
-      return {
-        key: day.key,
-        weekday: day.dow,
-        dateLabel: `${day.dateNumber} ${day.monthShort}`,
-        today: day.today,
-        countLabel: `${day.count} ${day.count === 1 ? "event" : "events"}`,
+      groups.push({
+        key,
+        weekday: WEEKDAYS[date.getDay()].slice(0, 3).toUpperCase(),
+        dateLabel: `${date.getDate()} ${MONTH_NAMES[date.getMonth()].slice(0, 3).toUpperCase()}`,
+        today: key === todayKey,
+        countLabel: `${items.length} ${items.length === 1 ? "event" : "events"}`,
         rows,
-      };
-    });
+      });
+    }
+    return groups;
+    // itemsForDay reads the palette (category labels) and t (all-day word)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agendaOccurrences, palette, t, todayKey]);
 
   const agendaReadout = `${agendaDays[0].key} → ${agendaDays[AGENDA_SPAN - 1].key}`;
+
+  /**
+   * The mini month is the agenda's right-hand panel, so it shows the month the
+   * ACTIVE date lives in and marks the active day. Scrolling across a month
+   * boundary moves it; the arrows walk the active date a month at a time
+   * (`stepAgendaMonth`), never the loaded window.
+   */
+  const agendaMini = useMemo(() => {
+    const base = selectedDate ?? viewDate;
+    const y = base.getFullYear();
+    const m = base.getMonth();
+    const leadMon = (new Date(y, m, 1).getDay() + 6) % 7;
+    const total = Math.ceil((leadMon + new Date(y, m + 1, 0).getDate()) / 7) * 7;
+    const start = new Date(y, m, 1 - leadMon);
+    const miniDays: CalMiniDay[] = Array.from({ length: total }, (_, i) => {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = dateKey(d);
+      return {
+        key,
+        dateNumber: d.getDate(),
+        out: d.getMonth() !== m,
+        today: key === todayKey,
+        selected: key === selectedDay,
+        hasItems: (agendaOccurrences.get(key)?.length ?? 0) > 0,
+      };
+    });
+    return { label: `${MONTH_NAMES[m]} ${y}`, days: miniDays };
+  }, [selectedDate, selectedDay, todayKey, agendaOccurrences, viewDate]);
 
   const agendaLabels = {
     agenda: "Agenda",
     strip: "Date strip",
     emptyTitle: t("cal.month.emptyDay"),
-    emptyBody: "No events in these 14 days.",
+    emptyBody: "No events in this agenda.",
     prev: "Previous 14 days",
     next: "Next 14 days",
   };
@@ -2076,6 +2199,7 @@ export function CalendarPage() {
           id: String(ev.id),
           title: ev.title,
           color: railColor(ev),
+          kind: ev.kind ?? "event",
           dow: WEEKDAYS[date.getDay()],
           time: ev.allDay ? t("cal.month.allDay") : timePart(ev.startsAt),
         };
@@ -2088,6 +2212,7 @@ export function CalendarPage() {
         id: row.id,
         title: row.title,
         color: row.color,
+        kind: row.kind,
         when: `${row.dow} ${row.time}`,
       })),
     [nextEvents],
@@ -2097,6 +2222,7 @@ export function CalendarPage() {
     id: row.id,
     title: row.title,
     color: row.color,
+    kind: row.kind,
     dow: row.dow.slice(0, 3).toUpperCase(),
     time: row.time,
   }));
@@ -2109,6 +2235,8 @@ export function CalendarPage() {
     allDayOff: t("cal.editor.allDayOff"),
     allDayOn: t("cal.editor.allDayOn"),
     date: t("cal.editor.date"),
+    startDate: t("cal.editor.startDate"),
+    endDate: t("cal.editor.endDate"),
     start: t("cal.editor.start"),
     end: t("cal.editor.end"),
     notes: t("cal.editor.notes"),
@@ -2117,6 +2245,7 @@ export function CalendarPage() {
     type: t("cal.editor.type"),
     typeEvent: t("cal.editor.typeEvent"),
     typeReminder: t("cal.editor.typeReminder"),
+    typeDeadline: t("cal.editor.typeDeadline"),
     repeat: t("cal.editor.repeat"),
     repeatNone: t("cal.editor.repeatNone"),
     repeatDaily: t("cal.editor.repeatDaily"),
@@ -2152,28 +2281,68 @@ export function CalendarPage() {
 
   /* the head strip of the editor: date · times · duration */
   const editorDraftDate = draft ? parseDateKey(draft.date) : null;
+  const editorEndDate = draft ? parseDateKey(draft.endDate || draft.date) : null;
+  const editorSingleInstant =
+    draft?.kind === "reminder" || draft?.kind === "deadline";
+  const editorTimes = draft ? draftToTimes(draft) : null;
   const editorDuration =
-    draft && !draft.allDay && draft.time && draft.endTime
+    editorTimes?.endsAt
       ? (() => {
-          const from = hhmmToMinutes(draft.time);
-          const to = hhmmToMinutes(draft.endTime);
-          return from !== null && to !== null && to > from ? spanLabel(to - from) : "";
+          const from = Date.parse(editorTimes.startsAt);
+          const to = Date.parse(editorTimes.endsAt);
+          const mins = Math.round((to - from) / 60_000);
+          return Number.isFinite(mins) && mins > 0 ? spanLabel(mins) : "";
         })()
       : "";
+  const editorDayLabel = (date: Date | null, fallback: string) =>
+    date
+      ? date.toLocaleDateString(undefined, {
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+        })
+      : fallback;
   const editorSummary = draft
-    ? [
-        editorDraftDate
-          ? editorDraftDate.toLocaleDateString(undefined, {
-              weekday: "short",
-              day: "numeric",
-              month: "short",
-            })
-          : draft.date,
-        draft.allDay ? t("cal.month.allDay") : draft.time ? `${draft.time}${draft.endTime ? `–${draft.endTime}` : ""}` : "",
-        editorDuration,
-      ]
-        .filter(Boolean)
-        .join(" · ")
+    ? (() => {
+        const startDay = editorDayLabel(editorDraftDate, draft.date);
+        if (draft.allDay) {
+          const spansDay =
+            editorEndDate && editorDraftDate && editorEndDate.getTime() > editorDraftDate.getTime();
+          return [
+            startDay,
+            spansDay ? `→ ${editorDayLabel(editorEndDate, draft.endDate)}` : "",
+            t("cal.month.allDay"),
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        }
+        if (editorSingleInstant) {
+          return [startDay, draft.time].filter(Boolean).join(" · ");
+        }
+        if (!draft.time) return startDay;
+        const sameDay =
+          !editorEndDate ||
+          !editorDraftDate ||
+          editorEndDate.getTime() === editorDraftDate.getTime();
+        if (sameDay) {
+          return [
+            startDay,
+            `${draft.time}${draft.endTime ? `–${draft.endTime}` : ""}`,
+            editorDuration,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+        }
+        return [
+          `${startDay} ${draft.time}`.trim(),
+          draft.endTime
+            ? `→ ${editorDayLabel(editorEndDate, draft.endDate)} ${draft.endTime}`
+            : "",
+          editorDuration,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      })()
     : "";
   /* "WEEK 44" plus a relative day when the catalogue has one. Only today and
      tomorrow exist across the 15 locales, so anything further out keeps the
@@ -2214,7 +2383,10 @@ export function CalendarPage() {
       : "";
 
 
-  const monthLabel = `${MONTH_NAMES[month]} ${year}`;
+  /* In agenda mode the title follows the active date (the scroll moves it);
+     month and week keep framing the viewed month exactly as before. */
+  const titleDate = view === "list" ? (selectedDate ?? viewDate) : viewDate;
+  const monthLabel = `${MONTH_NAMES[titleDate.getMonth()]} ${titleDate.getFullYear()}`;
 
   return (
     <div className="fc-page">
@@ -2237,7 +2409,7 @@ export function CalendarPage() {
               type="button"
               className="fc-step-btn"
               onClick={() =>
-                view === "week" ? shiftWeek(-1) : view === "list" ? shiftRange(-14) : shiftMonth(-1)
+                view === "week" ? shiftWeek(-1) : view === "list" ? stepAgenda(-AGENDA_SPAN) : shiftMonth(-1)
               }
               aria-label={
                 view === "week" ? "Previous week" : view === "list" ? "Previous 14 days" : "Previous month"
@@ -2254,7 +2426,7 @@ export function CalendarPage() {
               type="button"
               className="fc-step-btn"
               onClick={() =>
-                view === "week" ? shiftWeek(1) : view === "list" ? shiftRange(14) : shiftMonth(1)
+                view === "week" ? shiftWeek(1) : view === "list" ? stepAgenda(AGENDA_SPAN) : shiftMonth(1)
               }
               aria-label={
                 view === "week" ? "Next week" : view === "list" ? "Next 14 days" : "Next month"
@@ -2354,11 +2526,6 @@ export function CalendarPage() {
             onNext={() => shiftMonth(1)}
             onSelectDay={selectDay}
             onOpenItem={(item) => {
-              if (item.eventId === undefined) {
-                /* a task reminder has no event row — select its day instead */
-                selectDay(item.dayKey);
-                return;
-              }
               const event = events.find((ev) => ev.id === item.eventId);
               if (event) openEventFromCell(event, item.dayKey);
               else selectDay(item.dayKey);
@@ -2408,12 +2575,8 @@ export function CalendarPage() {
             onOpenItem={(item) => {
               const row = weekRowIndex.get(item.id);
               const eventId = row?.eventId;
-              /* a task reminder has no event row — select its day instead */
-              if (eventId === undefined) {
-                if (row) selectDay(row.dayKey);
-                return;
-              }
-              const event = events.find((ev) => ev.id === eventId);
+              const event =
+                eventId === undefined ? undefined : events.find((ev) => ev.id === eventId);
               if (event) openEventFromCell(event, row?.dayKey ?? selectedDay);
               else if (row) selectDay(row.dayKey);
             }}
@@ -2426,21 +2589,18 @@ export function CalendarPage() {
             days={agendaDays}
             groups={agendaGroups}
             labels={agendaLabels}
-            miniMonthLabel={`${MONTH_NAMES[month]} ${year}`}
+            jumpTo={agendaJump}
+            onVisibleDay={selectDayFromAgendaScroll}
+            miniMonthLabel={agendaMini.label}
             miniWeekdays={["M", "T", "W", "T", "F", "S", "S"]}
-            miniDays={weekMiniDays}
-            onMiniPrev={() => shiftMonth(-1)}
-            onMiniNext={() => shiftMonth(1)}
-            onMiniPick={selectDay}
-            onPickDay={selectDay}
-            onPrev={() => shiftRange(-AGENDA_SPAN)}
-            onNext={() => shiftRange(AGENDA_SPAN)}
+            miniDays={agendaMini.days}
+            onMiniPrev={() => stepAgendaMonth(-1)}
+            onMiniNext={() => stepAgendaMonth(1)}
+            onMiniPick={pickDayInAgenda}
+            onPickDay={pickDayInAgenda}
+            onPrev={() => stepAgenda(-AGENDA_SPAN)}
+            onNext={() => stepAgenda(AGENDA_SPAN)}
             onOpenItem={(item) => {
-              /* a task reminder has no event row — select its day instead */
-              if (item.eventId === undefined) {
-                selectDay(item.dayKey);
-                return;
-              }
               const event = events.find((ev) => ev.id === item.eventId);
               if (event) openEventFromCell(event, item.dayKey);
               else selectDay(item.dayKey);
@@ -2505,6 +2665,25 @@ export function CalendarPage() {
           onClose={closeDraft}
         />
       )}
+
+      {deleteConfirm ? (
+        <ConfirmDialog
+          title={t("cal.editor.deleteLinkedTitle")}
+          message={t(
+            deleteConfirm.event.kind === "deadline"
+              ? "cal.editor.deleteLinkedDeadline"
+              : "cal.editor.deleteLinkedReminder",
+            { title: deleteConfirm.event.title },
+          )}
+          confirmLabel={t("common.delete")}
+          onConfirm={() => {
+            const pending = deleteConfirm;
+            setDeleteConfirm(null);
+            void deleteEntry(pending.event, pending.day);
+          }}
+          onCancel={() => setDeleteConfirm(null)}
+        />
+      ) : null}
     </div>
   );
 }

@@ -12,6 +12,7 @@
  * shorter than 40 minutes collapse to a title-only sliver.
  */
 import type { CSSProperties } from "react";
+import { BellIcon } from "../../components/BellIcon";
 import { spanLabel } from "./views";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -29,6 +30,7 @@ export interface CalWeekItem {
   title: string;
   color: string;
   category: string;
+  kind: "event" | "reminder" | "deadline";
   allDay: boolean;
   time: string;
   end: string;
@@ -76,6 +78,8 @@ export interface CalWeekUpNext {
   id: string;
   title: string;
   color: string;
+  /** reminders carry the bell; events and deadlines do not */
+  kind: "event" | "reminder" | "deadline" | "task";
   /** "WED" — the weekday the row lands on */
   dow: string;
   /** "09:00", or the all-day word */
@@ -131,6 +135,12 @@ export interface CalWeekGridProps {
 /* ------------------------------------------------------------------ */
 /* pure helpers                                                        */
 /* ------------------------------------------------------------------ */
+
+/** A reminder/deadline is one instant; it must not add booked minutes or
+ *  close a free window, even though the grid draws a small block for it. */
+function isPointKind(item: CalWeekItem): boolean {
+  return item.kind === "reminder" || item.kind === "deadline";
+}
 
 /** Minutes an item occupies; a missing end falls back to a 30-minute block. */
 function spanOf(item: CalWeekItem): { start: number; end: number } | null {
@@ -216,6 +226,7 @@ export function layoutDay(
 /** Union of the working-hour minutes actually covered on one day. */
 function workedMinutes(items: CalWeekItem[]): number {
   const spans = items
+    .filter((item) => !isPointKind(item))
     .map((item) => spanOf(item))
     .filter((span): span is { start: number; end: number } => Boolean(span))
     .map((span) => ({
@@ -240,6 +251,7 @@ function workedMinutes(items: CalWeekItem[]): number {
 /** Total minutes a day is booked for, overlaps counted once. */
 function bookedMinutes(items: CalWeekItem[]): number {
   const spans = items
+    .filter((item) => !isPointKind(item))
     .map((item) => spanOf(item))
     .filter((span): span is { start: number; end: number } => Boolean(span))
     .sort((a, b) => a.start - b.start);
@@ -270,7 +282,8 @@ export function weekStats(days: CalWeekDay[], dows: string[]): CalWeekStats {
   const freeWindows: CalWeekFreeWindow[] = [];
 
   days.forEach((day, index) => {
-    count += day.items.length;
+    /* the header counts calendar events; reminders/deadlines are instants */
+    count += day.items.filter((item) => item.kind === "event").length;
     booked += bookedMinutes(day.items);
 
     const dayWorked = workedMinutes(day.items);
@@ -282,6 +295,7 @@ export function weekStats(days: CalWeekDay[], dows: string[]): CalWeekStats {
 
     if (index > 4) return; // Mon–Fri only
     const spans = day.items
+      .filter((item) => !isPointKind(item))
       .map((item) => spanOf(item))
       .filter((span): span is { start: number; end: number } => Boolean(span))
       .map((span) => ({
@@ -760,7 +774,10 @@ export function CalWeekGrid(props: CalWeekGridProps) {
                     const start = Math.max(itemSpan.start, firstMin);
                     const end = Math.min(itemSpan.end, firstMin + span);
                     if (end <= start) return null;
-                    const collapsed = itemSpan.end - itemSpan.start < COLLAPSE_MIN;
+                    /* a point item always keeps its time line: that single
+                       timestamp is the whole row */
+                    const collapsed =
+                      !isPointKind(item) && itemSpan.end - itemSpan.start < COLLAPSE_MIN;
                     const laneWidth = 100 / lanes;
                     const style = {
                       top: `${pct(start)}%`,
@@ -784,7 +801,12 @@ export function CalWeekGrid(props: CalWeekGridProps) {
                           onOpenItem(item);
                         }}
                       >
-                        <span className="cw-ev-t">{item.title}</span>
+                        <span className="cw-ev-t">
+                          {item.kind === "reminder" ? (
+                            <BellIcon style={{ marginRight: 4, verticalAlign: "-1px" }} />
+                          ) : null}
+                          {item.title}
+                        </span>
                         {collapsed ? null : <span className="cw-ev-m">{item.time}</span>}
                       </button>
                     );
@@ -851,7 +873,12 @@ export function CalWeekGrid(props: CalWeekGridProps) {
                 >
                   <span className="cw-updot" style={{ background: row.color }} aria-hidden="true" />
                   <span className="d">{row.dow}</span>
-                  <span className="tt">{row.title}</span>
+                  <span className="tt">
+                    {row.kind === "reminder" ? (
+                      <BellIcon style={{ marginRight: 4, verticalAlign: "-1px" }} />
+                    ) : null}
+                    {row.title}
+                  </span>
                   <span className="t">{row.time}</span>
                 </button>
               ))

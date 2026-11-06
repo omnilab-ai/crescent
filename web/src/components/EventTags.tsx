@@ -91,6 +91,21 @@ function fillName(template: string, name: string): string {
   return template.replace(/\{\{\s*name\s*\}\}/g, name);
 }
 
+/**
+ * Comparison key for "is this tag active?". The same colour can arrive in more
+ * notations: the palette is #rrggbb, but an imported/agent-written event may
+ * carry `#FFF`, `#FFFFFF`, `rgb(255,255,255)` or stray whitespace. Canonicalise
+ * both sides through parseColorRef; anything it cannot read is compared as
+ * trimmed lowercase so a non-colour ref still matches itself.
+ */
+function matchKey(raw: string): string {
+  const s = raw.trim();
+  /* #rrggbbaa keeps its first six digits — the same reading normalizeHex()
+     uses for the agenda/rail category, so the two surfaces cannot disagree. */
+  if (/^#[0-9a-f]{8}$/i.test(s)) return `#${s.slice(1, 7).toLowerCase()}`;
+  return parseColorRef(s) ?? s.toLowerCase();
+}
+
 type EditorState = { mode: "create" } | { mode: "edit"; id: string };
 
 export function EventTagsField({
@@ -226,7 +241,7 @@ export function EventTagsField({
 
       <div className={`ce-pal${manage ? " editing" : ""}`}>
         {entries.map((entry) => {
-          const on = entry.color.toLowerCase() === value.toLowerCase();
+          const on = matchKey(entry.color) === matchKey(value);
           return (
             <button
               key={entry.id}

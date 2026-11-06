@@ -1,4 +1,5 @@
-import type { CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
+import { BellIcon } from "../../components/BellIcon";
 import type { CalDayItem } from "./views";
 import type { CalMiniDay } from "./week";
 
@@ -13,6 +14,12 @@ import type { CalMiniDay } from "./week";
    Rules this file obeys
      · the strip is a 14-day window anchored on the selected day: weekday,
        date, and up to three event dots per cell (the mockup's count dots)
+     · the body is ONE continuous scroll: the page hands it every loaded day
+       that has something on it, in order, from the past into the future — no
+       cutoff at the selected day, so scrolling up really does reveal history
+     · the day whose section sits at the top of the body is reported back
+       (`onVisibleDay`), which is what makes the active date follow the scroll;
+       a pick outside the body (`jumpTo`) scrolls that day into view instead
      · the body prints one group per day that has something on it and skips
        the empty days entirely — an empty range is one centred message, never
        a column of blanks
@@ -76,10 +83,21 @@ export interface CalAgendaLabels {
   next: string;
 }
 
+export interface CalAgendaJump {
+  /** day to bring to the top of the body ("YYYY-MM-DD") */
+  key: string;
+  /** bumped on every deliberate pick so the same day can be re-targeted */
+  seq: number;
+}
+
 export interface CalAgendaProps {
   days: CalAgendaDay[];
   groups: CalAgendaGroup[];
   labels: CalAgendaLabels;
+  /** a day picked outside the body; scroll it into view */
+  jumpTo?: CalAgendaJump | null;
+  /** the day whose section is at the top of the body — the active date */
+  onVisibleDay?: (key: string) => void;
   /** mini month calendar — the same one the week grid carries (03) */
   miniMonthLabel: string;
   miniWeekdays: string[];
@@ -188,6 +206,8 @@ export function CalAgenda(props: CalAgendaProps) {
     days,
     groups,
     labels,
+    jumpTo,
+    onVisibleDay,
     miniMonthLabel,
     miniWeekdays,
     miniDays,
@@ -199,6 +219,126 @@ export function CalAgenda(props: CalAgendaProps) {
     onNext,
     onOpenItem,
   } = props;
+
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  /** the section at the top of the body and its offset — re-applied when the
+      group list changes (a wider fetch prepends months, an edit re-renders a
+      day) so the agenda never jumps under the reader. */
+  const anchorRef = useRef<{ key: string; offset: number } | null>(null);
+  /** the last day reported upward; a scroll inside one section says nothing */
+  const reportedRef = useRef<string | null>(null);
+  /** the last jump we positioned, so a re-render never re-scrolls the body */
+  const handledJumpRef = useRef<number>(-1);
+  const frameRef = useRef<number | null>(null);
+
+  /** The section whose header has passed the top of the scroll viewport. */
+  const topSection = () => {
+    const body = bodyRef.current;
+    if (!body) return null;
+    const sections = Array.from(body.querySelectorAll<HTMLElement>("[data-agenda-day]"));
+    if (sections.length === 0) return null;
+    const bodyTop = body.getBoundingClientRect().top;
+    const atBottom =
+      body.scrollHeight > body.clientHeight + 1 &&
+      body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
+    if (atBottom) {
+      /* the tail of the agenda can never reach the top of the body, so the
+         last section is the one being read */
+      const last = sections[sections.length - 1];
+      return { key: last.dataset.agendaDay ?? "", offset: last.getBoundingClientRect().top - bodyTop };
+    }
+    /* on a phone the body is not the scroller (the page is), so the viewport
+       top is the reference there and the body's own top on desktop */
+    const reference = Math.max(bodyTop, 0) + 6;
+    let best = {
+      key: sections[0].dataset.agendaDay ?? "",
+      offset: sections[0].getBoundingClientRect().top - bodyTop,
+    };
+    for (const section of sections) {
+      const top = section.getBoundingClientRect().top;
+      if (top > reference) break;
+      best = { key: section.dataset.agendaDay ?? best.key, offset: top - bodyTop };
+    }
+    return best;
+  };
+
+  /** Report the top section as the active date (rAF-throttled by the caller). */
+  const reportVisible = () => {
+    const top = topSection();
+    if (!top) return;
+    anchorRef.current = top;
+    if (top.key === reportedRef.current) return;
+    reportedRef.current = top.key;
+    onVisibleDay?.(top.key);
+  };
+
+  const scheduleReport = () => {
+    if (frameRef.current !== null) return;
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null;
+      reportVisible();
+    });
+  };
+
+  /* The listener is bound once, but it must always call the current render's
+     reporter (a newly picked callback, a new group list). */
+  const scheduleRef = useRef(scheduleReport);
+  useEffect(() => {
+    scheduleRef.current = scheduleReport;
+  });
+
+  /** True when the body itself scrolls (desktop); false on the phone, where
+      the page is the scroller and .ca-body is `overflow: visible`. */
+  const bodyScrolls = (body: HTMLElement) => body.scrollHeight > body.clientHeight + 1;
+
+  /* A scroll of the body is a capture-phase event on window (scroll does not
+     bubble), so one listener serves both the desktop body scroller and the
+     phone's page scroll. */
+  useEffect(() => {
+    const onScroll = () => scheduleRef.current();
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+    };
+  }, []);
+
+  /* Before paint: honour a jump, otherwise hold the anchored section in place
+     while the group list changes underneath it. */
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+
+    if (jumpTo && handledJumpRef.current !== jumpTo.seq) {
+      const sections = Array.from(body.querySelectorAll<HTMLElement>("[data-agenda-day]"));
+      if (sections.length > 0) {
+        /* the exact day, else the next day that has something, else the last */
+        const target =
+          sections.find((s) => (s.dataset.agendaDay ?? "") >= jumpTo.key) ??
+          sections[sections.length - 1];
+        if (!bodyScrolls(body)) {
+          /* the page scrolls, not the body: let the browser walk up for us */
+          target.scrollIntoView({ block: "start", behavior: "smooth" });
+        } else {
+          const top =
+            target.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+          const distance = Math.abs(top - body.scrollTop);
+          body.scrollTo({ top: Math.max(0, top), behavior: distance > 1200 ? "auto" : "smooth" });
+        }
+        handledJumpRef.current = jumpTo.seq;
+        anchorRef.current = { key: target.dataset.agendaDay ?? jumpTo.key, offset: 0 };
+        return;
+      }
+    }
+
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const held = body.querySelector<HTMLElement>(`[data-agenda-day="${anchor.key}"]`);
+    if (!held) return;
+    const top =
+      held.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+    body.scrollTop = Math.max(0, top - anchor.offset);
+  }, [jumpTo, groups]);
 
   return (
     <div className="ca-root">
@@ -242,7 +382,7 @@ export function CalAgenda(props: CalAgendaProps) {
           </button>
         </div>
 
-        <div className="ca-body">
+        <div className="ca-body" ref={bodyRef}>
           {groups.length === 0 ? (
             <div className="ca-empty">
               <span className="e1">{labels.emptyTitle}</span>
@@ -250,7 +390,7 @@ export function CalAgenda(props: CalAgendaProps) {
             </div>
           ) : (
             groups.map((group) => (
-              <div key={group.key} className="ca-group">
+              <div key={group.key} className="ca-group" data-agenda-day={group.key}>
                 <div className="ca-ghead">
                   <span className="ca-gd">{group.weekday}</span>
                   <span className="ca-gt">{group.dateLabel}</span>
@@ -268,7 +408,12 @@ export function CalAgenda(props: CalAgendaProps) {
                   >
                     <span className="ca-h">{row.time}</span>
                     <span className="ca-mid">
-                      <span className="ca-tt">{row.title}</span>
+                      <span className="ca-tt">
+                        {row.item.kind === "reminder" ? (
+                          <BellIcon style={{ marginRight: 4, verticalAlign: "-1px" }} />
+                        ) : null}
+                        {row.title}
+                      </span>
                       <span className="ca-mt">{row.meta}</span>
                     </span>
                     {row.category ? (

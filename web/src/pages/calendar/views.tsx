@@ -16,6 +16,7 @@
  */
 import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import DatePicker from "../../components/DatePicker";
+import { BellIcon } from "../../components/BellIcon";
 
 /* ------------------------------------------------------------------ */
 /* types                                                               */
@@ -26,10 +27,10 @@ export interface CalPaletteItem {
   color: string;
 }
 
-/** One thing that occupies a day: a calendar event or a task reminder. */
+/** One thing that occupies a day: a calendar event, reminder/deadline or task nudge. */
 export interface CalDayItem {
   id: string;
-  kind: "event" | "reminder" | "task";
+  kind: "event" | "reminder" | "deadline" | "task";
   title: string;
   /** hex, from the palette */
   color: string;
@@ -81,6 +82,8 @@ export interface CalComingUp {
   title: string;
   color: string;
   when: string;
+  /** reminders carry the bell; events and deadlines do not */
+  kind: CalDayItem["kind"];
 }
 
 export interface CalMonthBoardProps {
@@ -117,10 +120,12 @@ export interface CalDraft {
   date: string;
   /** "HH:MM" or "" */
   time: string;
+  /** "YYYY-MM-DD" — may be a different day from `date` */
+  endDate: string;
   endTime: string;
   allDay: boolean;
   notes: string;
-  kind: "event" | "reminder";
+  kind: "event" | "reminder" | "deadline";
   repeat: "none" | "daily" | "weekly" | "monthly" | "monthly-weekday" | "yearly";
   /** "monthly-weekday" — 1st/2nd/3rd/4th/Last. 0..6, Sunday = 0. */
   repeatWeekday?: number;
@@ -141,6 +146,8 @@ export interface CalEditorLabels {
   allDayOff: string;
   allDayOn: string;
   date: string;
+  startDate: string;
+  endDate: string;
   start: string;
   end: string;
   notes: string;
@@ -149,6 +156,7 @@ export interface CalEditorLabels {
   type: string;
   typeEvent: string;
   typeReminder: string;
+  typeDeadline: string;
   repeat: string;
   repeatNone: string;
   repeatDaily: string;
@@ -575,6 +583,13 @@ const RAIL_END = 18 * 60;
 const RAIL_SPAN = RAIL_END - RAIL_START;
 const MIN_GAP = 45;
 
+/** Reminders are the only row type that carries the bell. */
+const isReminder = (kind: CalDayItem["kind"]) => kind === "reminder";
+
+/** Reminder/deadline rows are a single instant, never a start–end range. */
+const isPointInTime = (kind: CalDayItem["kind"]) =>
+  kind === "reminder" || kind === "deadline";
+
 function MonthChip({
   item,
   onOpen,
@@ -594,6 +609,7 @@ function MonthChip({
       }}
     >
       <i style={{ background: item.color }} />
+      {isReminder(item.kind) ? <BellIcon /> : null}
       <span>{item.title}</span>
     </button>
   );
@@ -713,10 +729,15 @@ function DayRail({
                     title={item.tooltip}
                     onClick={() => onOpenItem(item)}
                   >
-                    <div className="tt">{item.title}</div>
+                    <div className="tt">
+                      {isReminder(item.kind) ? (
+                        <BellIcon style={{ marginRight: 4, verticalAlign: "-1px" }} />
+                      ) : null}
+                      {item.title}
+                    </div>
                     <div className="mt">
                       {item.time}
-                      {item.end ? ` – ${item.end}` : ""}
+                      {item.end && !isPointInTime(item.kind) ? ` – ${item.end}` : ""}
                       {item.category ? ` · ${item.category}` : ""}
                     </div>
                   </button>
@@ -743,8 +764,13 @@ function DayRail({
               <div key={item.id} className="cv-allday" style={{ marginBottom: 6, cursor: "default" }}>
                 <span className="sw" style={{ background: item.color }} />
                 <span>
+                  {isReminder(item.kind) ? (
+                    <BellIcon style={{ marginRight: 4, verticalAlign: "-1px" }} />
+                  ) : null}
                   {item.title}
-                  {item.allDay ? "" : ` · ${item.time}${item.end ? ` – ${item.end}` : ""}`}
+                  {item.allDay
+                    ? ""
+                    : ` · ${item.time}${item.end && !isPointInTime(item.kind) ? ` – ${item.end}` : ""}`}
                 </span>
                 {tag ? <span className="lbl">{tag}</span> : null}
               </div>
@@ -870,6 +896,7 @@ export function CalMonthBoard(props: CalMonthBoardProps) {
             comingUp.map((item) => (
               <div key={item.id} className="row">
                 <span className="sw" style={{ background: item.color }} />
+                {item.kind === "reminder" ? <BellIcon /> : null}
                 {item.title}
                 <b>{item.when}</b>
               </div>
@@ -1060,6 +1087,8 @@ export function CalEditor(props: CalEditorProps) {
             : labels.repeatYearly;
 
   const activePill = pillRepeatFor(draft.repeat);
+  /** A reminder or deadline has one instant: no end date, no end time. */
+  const singleInstant = draft.kind === "reminder" || draft.kind === "deadline";
 
   return (
     <>
@@ -1081,7 +1110,30 @@ export function CalEditor(props: CalEditorProps) {
         </div>
 
         <div className="ce-body" ref={bodyRef}>
-          {/* 1 — title */}
+          {/* 1 — type: first-class Event / Reminder / Deadline, above the title */}
+          <div className="ce-fld">
+            <div className="ce-fl">
+              <span className="lbl">{labels.type}</span>
+            </div>
+            <div className="ce-repeat">
+              {(["event", "reminder", "deadline"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`p${draft.kind === value ? " on" : ""}`}
+                  onClick={() => onChange({ kind: value })}
+                >
+                  {value === "event"
+                    ? labels.typeEvent
+                    : value === "reminder"
+                      ? labels.typeReminder
+                      : labels.typeDeadline}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 2 — title */}
           <div className="ce-fld">
             <input
               ref={titleRef}
@@ -1093,7 +1145,7 @@ export function CalEditor(props: CalEditorProps) {
             />
           </div>
 
-          {/* 2 — all-day switch */}
+          {/* 3 — all-day switch */}
           <div className="ce-fld">
             <div className="ce-fl">
               <span className="lbl">{labels.allDay}</span>
@@ -1116,10 +1168,11 @@ export function CalEditor(props: CalEditorProps) {
             </button>
           </div>
 
-          {/* 3 — start / end */}
+          {/* 4 — start / end. A cross-date span keeps its own end date; a
+              reminder/deadline hides every end control. */}
           <div className="ce-fld">
             <div className="ce-fl">
-              <span className="lbl">{labels.date}</span>
+              <span className="lbl">{labels.startDate}</span>
               {durationLabel ? <span className="hint">{durationLabel}</span> : null}
             </div>
             <div className="ce-box ce-datebox">
@@ -1143,22 +1196,45 @@ export function CalEditor(props: CalEditorProps) {
                   />
                   <div className="cap">{labels.start}</div>
                 </div>
-                <div className="dash">→</div>
-                <div>
-                  <input
-                    className="in"
-                    type="time"
-                    value={draft.endTime}
-                    aria-label={labels.end}
-                    onChange={(e) => onChange({ endTime: e.target.value })}
-                  />
-                  <div className="cap">{labels.end}</div>
-                </div>
+                {singleInstant ? null : (
+                  <>
+                    <div className="dash">→</div>
+                    <div>
+                      <input
+                        className="in"
+                        type="time"
+                        value={draft.endTime}
+                        aria-label={labels.end}
+                        onChange={(e) => onChange({ endTime: e.target.value })}
+                      />
+                      <div className="cap">{labels.end}</div>
+                    </div>
+                  </>
+                )}
               </div>
+            )}
+
+            {singleInstant ? null : (
+              <>
+                <div className="ce-fl" style={{ marginTop: 10 }}>
+                  <span className="lbl">{labels.endDate}</span>
+                </div>
+                <div className="ce-box ce-datebox">
+                  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <rect x="3" y="5" width="18" height="16" rx="2.4" />
+                    <path d="M3 10h18M8 3v4M16 3v4" />
+                  </svg>
+                  <DatePicker
+                    value={draft.endDate || draft.date}
+                    onChange={(next) => onChange({ endDate: next ?? (draft.endDate || draft.date) })}
+                    mode="date"
+                  />
+                </div>
+              </>
             )}
           </div>
 
-          {/* 4 — tags */}
+          {/* 5 — tags */}
           {tags}
 
           {/* 4b — Links: relations attach to the event once and show on the
@@ -1257,24 +1333,6 @@ export function CalEditor(props: CalEditorProps) {
                   </div>
                 </div>
               ) : null}
-
-              <div>
-                <div className="ce-fl">
-                  <span className="lbl">{labels.type}</span>
-                </div>
-                <div className="ce-repeat">
-                  {(["event", "reminder"] as const).map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      className={`p${draft.kind === value ? " on" : ""}`}
-                      onClick={() => onChange({ kind: value })}
-                    >
-                      {value === "event" ? labels.typeEvent : labels.typeReminder}
-                    </button>
-                  ))}
-                </div>
-              </div>
 
               <div>
                 <div className="ce-fl">
