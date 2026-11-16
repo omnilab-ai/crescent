@@ -30,6 +30,7 @@ const userFields = {
   lastName: users.lastName,
   locale: users.locale,
   timezone: users.timezone,
+  weekStart: users.weekStart,
   createdAt: users.createdAt,
 };
 
@@ -41,6 +42,8 @@ type UserFieldsRow = {
   lastName: string | null;
   locale: string | null;
   timezone: string | null;
+  /** 0 = Sunday, 1 = Monday; never null (the column defaults to 1). */
+  weekStart: number;
   createdAt: Date | string;
 };
 
@@ -60,6 +63,7 @@ function publicUser(user: UserFieldsRow) {
     lastName: user.lastName,
     locale: user.locale,
     timezone: user.timezone,
+    weekStart: user.weekStart,
     displayName: displayName(user),
     createdAt: user.createdAt,
   };
@@ -212,6 +216,11 @@ const profileSchema = z.object({
   locale: localeSchema.optional(),
   /** Account-default IANA timezone; "" clears (follow browser). */
   timezone: z.string().max(64).optional(),
+  /**
+   * First day of the calendar week: 0 = Sunday, 1 = Monday. Anything else is
+   * an invalid body — the value is a two-way switch, not a weekday index.
+   */
+  weekStart: z.union([z.literal(0), z.literal(1)]).optional(),
 });
 
 // Partial profile update. A field that is omitted is left untouched; an empty
@@ -229,6 +238,7 @@ authRoutes.patch("/profile", requireUserSession, async (c) => {
     lastName?: string | null;
     locale?: string | null;
     timezone?: string | null;
+    weekStart?: number;
   } = {};
   for (const key of ["firstName", "middleName", "lastName"] as const) {
     const value = parsed.data[key];
@@ -243,6 +253,11 @@ authRoutes.patch("/profile", requireUserSession, async (c) => {
   // Same "" = clear convention: NULL puts the account back on the browser tz.
   if (parsed.data.timezone !== undefined) {
     patch.timezone = parsed.data.timezone === "" ? null : parsed.data.timezone;
+  }
+  // 0 (Sunday) and 1 (Monday) are both real values, so this is a plain copy:
+  // there is no "unset" state — the column is NOT NULL and defaults to Monday.
+  if (parsed.data.weekStart !== undefined) {
+    patch.weekStart = parsed.data.weekStart;
   }
 
   const row =

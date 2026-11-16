@@ -8,8 +8,15 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
-import { api } from "../api/client";
-import { SelectSheet, type SelectSheetOption } from "../components/SelectSheet";
+import { api, ApiError } from "../api/client";
+import {
+  VaultTagManager,
+  VaultTagPicker,
+  tagColourOf,
+  tagToneOf,
+  type DeleteResult,
+  type RenameResult,
+} from "../components/VaultTags";
 import { Modal } from "../components/Modal";
 import type { VaultItem } from "../types";
 
@@ -228,57 +235,42 @@ const VAULT_CSS = `
   margin: 10px 12px 7px;
   display: flex; flex-wrap: wrap; gap: 5px;
 }
+/* Spec 2.4: flat 6px cells, colour in the dot + hairline + wash, ink label.
+   One rendering path: the tone rides on --vt-tagc with an ice fallback, so
+   there is no second "has colour" rule to keep in sync. */
 .vt-tag {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-width: 168px;
-  padding: 2px 6px 2px 8px;
-  /* crescent-ui-fix: vault-boundary — pill edge was 1.032:1 against the card and the wash
-     1.06:1, so the tag welded to its neighbours. Same cyan, enough weight to read as a pill. */
-  border: 1px solid rgba(14, 165, 233, 0.45);
-  border-radius: 999px;
-  background: rgba(14, 165, 233, 0.12);
-  color: var(--frost-ice-deep);
+  padding: 2px 7px 2px 5px;
+  border: 1px solid color-mix(in srgb, var(--vt-tagc, var(--frost-ice)) 42%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--vt-tagc, var(--frost-ice)) 14%, transparent);
+  color: var(--frost-ink);
   font-family: var(--frost-mono);
   font-size: 9px;
-  letter-spacing: 0.11em;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
+  line-height: 1.35;
+}
+.vt-tag-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--vt-tagc, var(--frost-ice));
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55);
+}
+.vt-tag[data-tone="default"] .vt-tag-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--frost-ice);
 }
 .vt-tag-t {
   min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-
-/* Per-tag colour from prefs.tagColors, the same map the kanban board reads and
-   writes, so a tag coloured here keeps that colour on the board and back. The
-   stored value is user data: the pill tints toward it and keeps the plain cyan
-   look whenever the tag has no usable colour. */
-.vt-tag.has-colour {
-  background: color-mix(in srgb, var(--vt-tagc) 16%, transparent);
-  border-color: color-mix(in srgb, var(--vt-tagc) 45%, transparent);
-  color: color-mix(in srgb, var(--vt-tagc) 55%, var(--frost-ink));
-}
-
-/* Swatch = a native colour input sized as a small dot on desktop. Clicking it
-   opens the colour dialog; the click never reaches the pill around it. */
-.vt-tagpick {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 1px solid var(--frost-hair);
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  overflow: hidden;
-  appearance: none;
-  -webkit-appearance: none;
-}
-.vt-tagpick::-webkit-color-swatch-wrapper { padding: 0; }
-.vt-tagpick::-webkit-color-swatch { border: none; border-radius: 50%; }
-.vt-tagpick::-moz-color-swatch { border: none; border-radius: 50%; }
-.vt-tagpick:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
 
 /* Bottom password strip */
 .vt-passrow {
@@ -468,14 +460,8 @@ const VAULT_CSS = `
     padding: 10px 8px;
   }
   .vt-passrow .vt-right { gap: 6px; }
-  /* The tag colour swatch is a 14px dot on desktop; on a phone it has to be a
-     44px thumb target, so the input box grows to 44px and the padding shrinks
-     the visible swatch back to a dot. The pill grows with it. */
-  .vt-tagpick {
-    width: 44px;
-    height: 44px;
-    padding: 15px;
-  }
+  /* A tag pill clears 44px on a phone, and its × (30px visual) reaches 44px
+     through the inset hit area defined with the pop-up rules. */
   .vt-tag { min-height: 44px; }
 }
 
@@ -518,7 +504,19 @@ const VAULT_CSS = `
   background: linear-gradient(180deg, #22d3ee 0%, #0284c7 100%);
   color: #ffffff;
 }
-.vt-addbtn { margin-left: auto; flex: none; }
+/* The Tags button owns the auto margin so it sits hard left of Add credential. */
+.vt-tagsbtn { margin-left: auto; flex: none; gap: 6px; }
+.vt-tagsbtn svg { width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.vt-addbtn { margin-left: 0; flex: none; }
+
+/* Spec 2.5: the filter panel answers "where do I change this?" with a way in
+   to the manager — it never sets a colour itself. */
+.vt-tfd-foot {
+  display: flex; justify-content: flex-end;
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--frost-hair-soft);
+}
+.vt-tfd-foot .vt-bbtn { min-height: 28px; padding: 4px 10px; font-size: 9px; }
 
 .vt-alert {
   margin: 0 0 12px;
@@ -532,8 +530,9 @@ const VAULT_CSS = `
 
 /* ----------------------------------------------------------------- tag filter
    The filter is a dial, not a chip strip: a hairline trigger opening a frost
-   panel with one row per tag — tap the row to filter, tap the swatch to colour
-   that tag. Trigger metrics mirror the board's SelectSheet. */
+   panel with one row per tag — tap the row to filter. Colour is only shown as
+   the shared 6px dot; the panel never writes prefs (spec 2.5). Trigger metrics
+   mirror the board's SelectSheet. */
 .vt-tagrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vt-tfd { position: relative; }
 .vt-tfd-trigger {
@@ -663,46 +662,21 @@ const VAULT_CSS = `
   border-bottom: 1.6px solid #ffffff;
   transform: rotate(-45deg);
 }
+/* The same 6px marker every other surface wears: colour rides on --vt-tagc
+   with an ice fallback, so a plain tag and a toned tag share one rule. */
 .vt-tfd-dot {
   flex: none;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: rgba(14, 165, 233, 0.22);
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--vt-tagc, rgba(14, 165, 233, 0.22));
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.10);
 }
-.vt-tfd-dot.has-colour { background: var(--vt-tagc); }
 .vt-tfd-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.vt-tfd-swatch {
-  position: relative;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  border: 1px solid rgba(15, 23, 42, 0.14);
-  overflow: hidden;
-  cursor: pointer;
-}
-.vt-tfd-swatch input[type="color"] {
-  position: absolute;
-  inset: -6px;
-  width: calc(100% + 12px);
-  height: calc(100% + 12px);
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
-}
-.vt-tfd-swatch input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
-.vt-tfd-swatch input[type="color"]::-webkit-color-swatch { border: none; }
-.vt-tfd-swatch input[type="color"]::-moz-color-swatch { border: none; }
-.vt-tfd-swatch:focus-within {
-  outline: 2px solid var(--frost-ice);
-  outline-offset: 2px;
 }
 
 /* --------------------------------------------------------------------- kinds */
@@ -746,13 +720,17 @@ const VAULT_CSS = `
    specificity, decides ties). */
 @media (max-width: 760px) {
   .vt-bbtn { min-height: 44px; padding: 10px 14px; font-size: 10px; }
-  .vt-addbtn { width: 100%; justify-content: center; }
+  /* Spec 2.6: the header becomes a two-cell row — title on its own line, then
+     Tags and Add credential split the next row 1fr 1fr. */
+  .vt-page .fc-head { flex-wrap: wrap; align-items: stretch; gap: 8px; }
+  .vt-page .fc-title { width: 100%; }
+  .vt-tagsbtn, .vt-addbtn { margin-left: 0; flex: 1 1 0; min-width: 0; justify-content: center; }
+  .vt-addbtn { width: auto; }
   .vt-tfd-trigger { min-height: 44px; width: 100%; }
   .vt-tfd-value { max-width: none; flex: 1 1 auto; font-size: 12px; }
   .vt-tfd-panel { width: min(300px, calc(100vw - 32px)); max-height: 60vh; }
   .vt-tfd-pick { min-height: 44px; }
-  .vt-tfd-swatch { width: 44px; height: 44px; }
-  .vt-tfd-swatch input[type="color"] { inset: -8px; }
+  .vt-tfd-foot .vt-bbtn { min-height: 44px; }
   .vt-kindchip { min-height: 44px; padding: 10px 14px; font-size: 10px; }
   .vt-tagrow { align-items: stretch; }
   .vt-tagrow .vt-fhint { align-self: center; }
@@ -971,24 +949,17 @@ const VAULT_CSS = `
   overflow-wrap: anywhere;
 }
 .vt-meta .mv.link { color: var(--frost-ice-deep); }
-/* -------------------------------------------------- the tags chip input
-    Approved amendment: the Tags cell is editable inside the pop-up — every
-    pill renames in place and carries an × to remove, and a trailing field
-    appends. One chip input, the same .vt-tag pills the cards wear; no new
-    component library. */
+/* -------------------------------------------------- the tags cell
+    Pick-from-list, mission-board language: the pills carry an × (that removes
+    the tag from THIS credential only) and the dashed "+ Tag" cell opens the
+    shared VaultTagPicker. Nothing here can rename a tag globally (C1). */
 .vt-pop-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-/* the pop-up wears the design's whiter pill; a tagged colour still tints it */
-.vt-pop-tags .vt-tag:not(.has-colour) {
-  background: rgba(255, 255, 255, 0.62);
-  border-color: rgba(14, 165, 233, 0.34);
-  color: var(--frost-ice-deep);
+/* The same object on the whiter pane: tinted, not repainted. */
+.vt-pop-tags .vt-tag {
+  background: color-mix(in srgb, var(--vt-tagc, var(--frost-ice)) 10%, #ffffff);
+  border-color: color-mix(in srgb, var(--vt-tagc, var(--frost-ice)) 38%, transparent);
+  max-width: 210px;
 }
-.vt-pop-tags .vt-tag { max-width: 210px; }
-.vt-tag-btn {
-  min-width: 0; padding: 0; border: none; background: none; font: inherit; color: inherit;
-  cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.vt-tag-btn:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; border-radius: 3px; }
 .vt-tag-x {
   flex: none; display: grid; place-items: center;
   width: 15px; height: 15px; padding: 0;
@@ -998,24 +969,6 @@ const VAULT_CSS = `
 }
 .vt-tag-x:hover { background: #ffffff; color: var(--frost-rose); }
 .vt-tag-x:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 2px; }
-.vt-tag-edit {
-  width: 128px; min-width: 0; padding: 1px 4px;
-  font: inherit; font-size: 9px; letter-spacing: 0.11em; text-transform: uppercase;
-  color: var(--frost-ink);
-  background: rgba(255, 255, 255, 0.95);
-  border: 1px solid rgba(14, 165, 233, 0.75); border-radius: 4px;
-  outline: none;
-}
-.vt-tag-add {
-  flex: 1 1 120px; min-width: 110px; max-width: 190px;
-  padding: 3px 8px;
-  font-family: var(--frost-mono); font-size: 9px; letter-spacing: 0.11em; text-transform: uppercase;
-  color: var(--frost-ink);
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px dashed var(--frost-hair-strong); border-radius: 999px;
-}
-.vt-tag-add::placeholder { color: var(--frost-ink-3); text-transform: none; letter-spacing: 0.06em; }
-.vt-tag-add:focus-visible { outline: none; border-style: solid; border-color: rgba(14, 165, 233, 0.75); background: #ffffff; box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.18); }
 .vt-tag-err {
   flex: 1 1 100%;
   font-family: var(--frost-mono); font-size: 8px; letter-spacing: 0.08em; text-transform: uppercase;
@@ -1124,11 +1077,10 @@ const VAULT_CSS = `
   .vt-meta { grid-template-columns: 1fr; }
   .vt-meta-cell.vt-span2 { grid-column: auto; }
   .vt-meta-cell { min-height: 44px; }
-  /* the chip input is thumb-sized on a phone: every × and the add field
-     clear 44px without changing how the pills read */
-  .vt-tag-x { width: 30px; height: 30px; font-size: 13px; }
-  .vt-tag-add { min-height: 44px; max-width: none; }
-  .vt-tag-edit { width: min(180px, 60vw); font-size: 10px; }
+  /* the chip input is thumb-sized on a phone: every × clears 44px without
+     changing how the pills read */
+  .vt-tag-x { width: 30px; height: 30px; font-size: 13px; position: relative; }
+  .vt-tag-x::after { content: ""; position: absolute; inset: -7px; border-radius: 8px; }
   .vt-sec { min-height: 52px; }
   .vt-sec .vt-btn { min-height: 44px; padding: 8px 10px; }
   .vt-sec-hint { display: none; }
@@ -1253,65 +1205,19 @@ const EMPTY_DRAFT: Draft = {
 /* ---------------------------------------------------------------- tag colours
    Vault tags share prefs.tagColors with the kanban board (tag name -> colour),
    so a colour set here is the same entry the board reads and writes. Values are
-   user data: today the board's palette stores tone names, and any hex colour is
-   also accepted here. Nothing is written to a server other than the shared map.
+   user data: the board's palette stores tone names, and any legacy hex colour
+   still renders through the shared passthrough branch. The manager is the only
+   control in this file that writes the map; nothing else invents a colour.
    ------------------------------------------------------------------------- */
 const PREFS_PATH = "/api/user/prefs";
 /** How long a colour pick waits before it is written, so dragging through the
     colour dialog coalesces into one PATCH instead of one per pixel. */
 const TAG_COLOUR_SAVE_MS = 500;
 
-/** Tone names the kanban palette stores, mapped to the frost token each paints. */
-const TONE_TOKENS: Record<string, string> = {
-  ice: "--frost-ice",
-  teal: "--frost-teal",
-  amber: "--frost-amber",
-  rose: "--frost-rose",
-};
-
-/** Resolve a frost custom property (e.g. --frost-ice) to its value in the page,
-    so tone names seed the colour dialog without duplicating any hex here. The
-    result is cached: tokens never change while the page is open, and card
-    re-renders (search typing) would otherwise re-read computed style per tag. */
-const tokenCache: Record<string, string> = {};
-function frostToken(name: string): string {
-  const cached = tokenCache[name];
-  if (cached !== undefined && cached !== "") return cached;
-  const value =
-    typeof document === "undefined"
-      ? ""
-      : getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  if (value) tokenCache[name] = value;
-  return value;
-}
-
-/** Is this string something CSS will accept as a colour? (Same leniency as the
-    board: no format policing of user data, the browser does the accepting.) */
-function cssAcceptsColour(value: string): boolean {
-  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") {
-    return /^#[0-9a-f]{3,8}$/i.test(value);
-  }
-  return CSS.supports("color", value);
-}
-
-/** Expand a three-digit hex (and trim the alpha octet off an eight-digit one)
-    so the value is legal for a native colour input, whose value must be
-    six digits. Anything else is returned untouched. */
-function toInputHex(value: string): string {
-  if (/^#[0-9a-f]{6}$/i.test(value)) return value;
-  if (/^#[0-9a-f]{3}$/i.test(value)) {
-    const [r, g, b] = value.slice(1);
-    return `#${r}${r}${g}${g}${b}${b}`;
-  }
-  if (/^#[0-9a-f]{8}$/i.test(value)) return value.slice(0, 7);
-  return value;
-}
-
 /* ------------------------------------------------------------- tag filter dial
    The tag filter is a dropdown, not a strip of chips: one trigger, one panel.
-   Each row toggles that tag in the filter, and the swatch beside it opens the
-   OS colour picker for that tag, so a colour is set here rather than on the
-   card face.
+   Each row toggles that tag in the filter; the shared tone dot shows its colour
+   but colour is set in the tag manager, never here (spec 2.5).
    ------------------------------------------------------------------------- */
 function TagFilterMenu({
   tags,
@@ -1319,16 +1225,14 @@ function TagFilterMenu({
   onToggle,
   onClear,
   colourOf,
-  inputValueOf,
-  onColour,
+  onManage,
 }: {
   tags: string[];
   active: string[];
   onToggle: (tag: string) => void;
   onClear: () => void;
   colourOf: (tag: string) => string | null;
-  inputValueOf: (tag: string) => string;
-  onColour: (tag: string, colour: string) => void;
+  onManage: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -1374,7 +1278,7 @@ function TagFilterMenu({
       </button>
 
       {open && (
-        <div className="vt-tfd-panel" role="group" aria-label="Filter and colour tags">
+        <div className="vt-tfd-panel" role="group" aria-label="Filter by tag">
           <div className="vt-tfd-head">
             <span className="vt-tfd-k">Tags</span>
             {active.length > 0 && (
@@ -1397,7 +1301,7 @@ function TagFilterMenu({
                   >
                     <span className="vt-tfd-box" aria-hidden="true" />
                     <span
-                      className={`vt-tfd-dot${colour ? " has-colour" : ""}`}
+                      className="vt-tfd-dot"
                       style={
                         colour
                           ? ({ ["--vt-tagc" as string]: colour } as CSSProperties)
@@ -1406,17 +1310,21 @@ function TagFilterMenu({
                     />
                     <span className="vt-tfd-label">{tag}</span>
                   </button>
-                  <label className="vt-tfd-swatch" title={`Colour for ${tag}`}>
-                    <input
-                      type="color"
-                      aria-label={`Colour for ${tag}`}
-                      value={inputValueOf(tag)}
-                      onChange={(e) => onColour(tag, e.target.value)}
-                    />
-                  </label>
                 </div>
               );
             })}
+          </div>
+          <div className="vt-tfd-foot">
+            <button
+              type="button"
+              className="vt-bbtn"
+              onClick={() => {
+                setOpen(false);
+                onManage();
+              }}
+            >
+              Manage tags
+            </button>
           </div>
         </div>
       )}
@@ -1434,10 +1342,14 @@ type GrantsState = "loading" | "ready" | "unknown";
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** Agents whose granted tags intersect this item's tags. Grants are per tag. */
+/** Agents whose granted tags intersect this item's tags. Grants are per tag,
+ *  matched case-insensitively exactly as the server's tagsIntersect() does. */
 function granteesFor(item: VaultItem, grantees: Grantee[]): Grantee[] {
   if (item.tags.length === 0) return [];
-  return grantees.filter((agent) => agent.tags.some((tag) => item.tags.includes(tag)));
+  const keys = new Set(item.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean));
+  return grantees.filter((agent) =>
+    agent.tags.some((tag) => keys.has(tag.trim().toLowerCase())),
+  );
 }
 
 function GrantControl({
@@ -1557,124 +1469,57 @@ function GrantControl({
 }
 
 /* ------------------------------------------------------- editable tag row
-   Approved amendment 1: the Tags cell inside the pop-up is a chip input —
-   click a pill to rename it in place, × on a pill removes it, and the
-   trailing field appends. It reuses the card's own .vt-tag pills and writes
-   only through the caller's commit, which PATCHes the item's own
-   /api/user/vault/:id (the exact path the edit sheet already uses). */
+   Pick-from-list (spec 2.1): the pills stay (each × removes that tag from
+   THIS credential only) and the dashed "+ Tag" cell opens VaultTagPicker.
+   There is no rename control here by design (C1): the only control that can
+   re-spell a tag globally is the tag manager, and it shows the consequence
+   first. Every write still rides PATCH /api/user/vault/:id { tags }. */
 function PopupTags({
   tags,
-  colourOf,
+  options,
+  tagColors,
   busy,
+  grantees,
   onCommit,
+  onManage,
 }: {
   tags: string[];
-  colourOf: (tag: string) => string | null;
+  options: string[];
+  tagColors: Record<string, string>;
   busy: boolean;
+  /** agent names granted any of these tags (drives the picker's grant strip).
+   *  Omit while grant state is loading/unknown: the picker must not claim
+   *  "no agent reads this" from data it does not have (C7). */
+  grantees?: string[];
   /** resolve true when the item accepted the new tag list */
   onCommit: (next: string[]) => Promise<boolean>;
+  onManage: () => void;
 }) {
-  const [editing, setEditing] = useState<number | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [addDraft, setAddDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
-  /* Escape must cancel the rename without also committing it on blur. */
-  const cancelRef = useRef(false);
-
-  const startRename = (index: number) => {
-    setEditing(index);
-    setRenameDraft(tags[index]);
-    setError(null);
-  };
-
-  const commitRename = async () => {
-    if (editing === null) return;
-    const index = editing;
-    const previous = tags[index];
-    setEditing(null);
-    if (cancelRef.current) {
-      cancelRef.current = false;
-      return;
-    }
-    const next = renameDraft.trim();
-    if (!next || next.toLowerCase() === previous.toLowerCase()) return;
-    if (tags.some((tag, i) => i !== index && tag.toLowerCase() === next.toLowerCase())) {
-      setError("That tag is already on this credential.");
-      return;
-    }
-    const ok = await onCommit(tags.map((tag, i) => (i === index ? next : tag)));
-    if (!ok) setError("Could not save that tag.");
-  };
-
-  const commitAdd = async () => {
-    const next = addDraft.trim();
-    if (!next) {
-      setAddDraft("");
-      return;
-    }
-    if (tags.some((tag) => tag.toLowerCase() === next.toLowerCase())) {
-      setError("That tag is already on this credential.");
-      setAddDraft("");
-      return;
-    }
-    const ok = await onCommit([...tags, next]);
-    if (ok) setAddDraft("");
-    else setError("Could not save that tag.");
-  };
 
   const removeTag = async (tag: string) => {
     setError(null);
     const ok = await onCommit(tags.filter((t) => t !== tag));
-    if (!ok) setError("Could not save that tag.");
+    if (!ok) setError("Could not save the tag. Nothing was changed.");
   };
 
   return (
     <span className="vt-pop-tags">
-      {tags.map((tag, index) => {
-        const colour = colourOf(tag);
+      {tags.map((tag) => {
+        const colour = tagColourOf(tagColors, tag);
         const style = colour
           ? ({ ["--vt-tagc" as string]: colour } as CSSProperties)
           : undefined;
-        const cls = `vt-tag${colour ? " has-colour" : ""}`;
-        if (editing === index) {
-          return (
-            <span key={tag} className={cls} style={style}>
-              <input
-                className="vt-tag-edit"
-                value={renameDraft}
-                autoFocus
-                aria-label={`Rename tag ${tag}`}
-                onChange={(event) => {
-                  setRenameDraft(event.target.value);
-                  setError(null);
-                }}
-                onBlur={() => void commitRename()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void commitRename();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    cancelRef.current = true;
-                    setEditing(null);
-                  }
-                }}
-              />
-            </span>
-          );
-        }
         return (
-          <span key={tag} className={cls} style={style} title={tag}>
-            <button
-              type="button"
-              className="vt-tag-t vt-tag-btn"
-              aria-label={`Rename tag ${tag}`}
-              disabled={busy}
-              onClick={() => startRename(index)}
-            >
-              {tag}
-            </button>
+          <span
+            key={tag}
+            className="vt-tag"
+            data-tone={tagToneOf(tagColors, tag)}
+            title={tag}
+            style={style}
+          >
+            <span className="vt-tag-dot" aria-hidden="true" />
+            <span className="vt-tag-t">{tag}</span>
             <button
               type="button"
               className="vt-tag-x"
@@ -1687,27 +1532,16 @@ function PopupTags({
           </span>
         );
       })}
-      <input
-        className="vt-tag-add"
-        value={addDraft}
-        placeholder="Add a tag"
-        aria-label="Add a tag"
-        autoComplete="off"
-        spellCheck={false}
+      <VaultTagPicker
+        variant="inline"
+        value={tags}
+        options={options}
+        tagColors={tagColors}
         disabled={busy}
-        onChange={(event) => {
-          setAddDraft(event.target.value);
-          setError(null);
-        }}
-        onBlur={() => {
-          if (addDraft.trim()) void commitAdd();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === ",") {
-            event.preventDefault();
-            void commitAdd();
-          }
-        }}
+        onChange={(next) => onCommit(next)}
+        onManage={onManage}
+        grantedAgents={grantees}
+        aria-label="Tags"
       />
       {error && (
         <span className="vt-tag-err" role="alert">
@@ -1741,6 +1575,8 @@ export function VaultPage() {
   const [popupCopied, setPopupCopied] = useState(false);
   const [grantOpen, setGrantOpen] = useState<string | null>(null);
   const [tagSaving, setTagSaving] = useState(false);
+  const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const tagsBtnRef = useRef<HTMLButtonElement | null>(null);
   const grantOpenRef = useRef<string | null>(null);
   grantOpenRef.current = grantOpen;
   const popupOpener = useRef<HTMLElement | null>(null);
@@ -1750,6 +1586,8 @@ export function VaultPage() {
   const popupCopyTimer = useRef<number | null>(null);
   const tagColorsRef = useRef<Record<string, string>>({});
   const tagColourTimer = useRef<number | null>(null);
+  /** Callers of saveTagColor await the debounced write to learn if it failed. */
+  const tagColourResolvers = useRef<Array<(ok: boolean) => void>>([]);
   const confirmTimer = useRef<number | null>(null);
   const copyTimer = useRef<number | null>(null);
   const cardsRef = useRef<HTMLDivElement | null>(null);
@@ -1857,8 +1695,10 @@ export function VaultPage() {
   }, []);
 
   /* Read the whole map, change only the one key, write the whole map back
-     (same shape the kanban uses), so no other tag's colour is ever clobbered. */
-  const saveTagColor = useCallback((tag: string, colour: string | null) => {
+     (same shape the kanban uses), so no other tag's colour is ever clobbered.
+     The returned promise resolves with the debounced write's outcome, which is
+     how the manager can say "colour not saved" without a PATCH per pixel. */
+  const saveTagColor = useCallback((tag: string, colour: string | null): Promise<boolean> => {
     const previous = tagColorsRef.current;
     const next: Record<string, string> = { ...previous };
     if (colour) next[tag] = colour;
@@ -1866,54 +1706,32 @@ export function VaultPage() {
     tagColorsRef.current = next;
     setTagColors(next);
     if (tagColourTimer.current) window.clearTimeout(tagColourTimer.current);
-    tagColourTimer.current = window.setTimeout(() => {
-      tagColourTimer.current = null;
-      void (async () => {
-        try {
-          await api(PREFS_PATH, { method: "PATCH", body: JSON.stringify({ tagColors: next }) });
-        } catch {
-          /* keep the swatch honest: reload what the server actually holds */
+    return new Promise<boolean>((resolve) => {
+      tagColourResolvers.current.push(resolve);
+      tagColourTimer.current = window.setTimeout(() => {
+        tagColourTimer.current = null;
+        void (async () => {
+          let ok = true;
           try {
-            const res = await api<{ prefs?: Record<string, unknown> }>(PREFS_PATH);
-            const colors = res?.prefs?.tagColors;
-            const map: Record<string, string> = {};
-            if (colors && typeof colors === "object" && !Array.isArray(colors)) {
-              for (const [t, v] of Object.entries(colors as Record<string, unknown>)) {
-                if (typeof v === "string" && v) map[t] = v;
-              }
-            }
-            tagColorsRef.current = map;
-            setTagColors(map);
+            await api(PREFS_PATH, { method: "PATCH", body: JSON.stringify({ tagColors: next }) });
           } catch {
-            /* leave the local map alone */
+            ok = false;
+            /* keep the swatch honest: reload what the server actually holds */
+            await reloadTagColours();
           }
-        }
-      })();
-    }, TAG_COLOUR_SAVE_MS);
+          const resolvers = tagColourResolvers.current;
+          tagColourResolvers.current = [];
+          for (const done of resolvers) done(ok);
+        })();
+      }, TAG_COLOUR_SAVE_MS);
+    });
   }, []);
 
-  /* Colour for a tag as CSS: a stored hex is used as-is, a kanban tone name is
-     resolved to its frost token, and anything unusable falls back to null so
-     the pill keeps its default cyan. */
+  /* Colour for a tag as CSS, through the shared resolution layer (spec 2.0):
+     tone name -> frost token, legacy raw colour -> passthrough, anything else
+     -> null so the chip keeps the neutral hollow-ring default. */
   const tagColour = useCallback(
-    (tag: string): string | null => {
-      const raw = tagColors[tag];
-      if (!raw) return null;
-      if (TONE_TOKENS[raw]) return `var(${TONE_TOKENS[raw]})`;
-      return cssAcceptsColour(raw) ? raw : null;
-    },
-    [tagColors],
-  );
-
-  /* Native colour inputs only take #rrggbb, so a tone name resolves to the hex
-     its frost token paints; an unset tag seeds from the default ice tone. */
-  const tagColourInputValue = useCallback(
-    (tag: string): string => {
-      const raw = tagColors[tag];
-      if (raw && TONE_TOKENS[raw]) return toInputHex(frostToken(TONE_TOKENS[raw]));
-      if (raw && raw.startsWith("#") && cssAcceptsColour(raw)) return toInputHex(raw);
-      return toInputHex(frostToken("--frost-ice"));
-    },
+    (tag: string): string | null => tagColourOf(tagColors, tag),
     [tagColors],
   );
 
@@ -1933,6 +1751,20 @@ export function VaultPage() {
     for (const item of items) for (const tag of item.tags) if (tag) seen.add(tag);
     return [...seen].sort((a, b) => a.localeCompare(b));
   }, [items]);
+
+  /* C9: one overlay at a time. Opening the manager drops any open details
+     pop-up (its own cleanup runs first) and the picker closes on the same
+     outside click; closing returns focus to the Tags button. */
+  const openTagManager = useCallback(() => {
+    setOpenItemId(null);
+    setGrantOpen(null);
+    setTagManagerOpen(true);
+  }, []);
+
+  const closeTagManager = useCallback(() => {
+    setTagManagerOpen(false);
+    window.setTimeout(() => tagsBtnRef.current?.focus(), 0);
+  }, []);
 
   /* Drop filter tags that no longer exist (item deleted / retagged). Depends on
      filterTags only, so it cannot loop. */
@@ -2004,13 +1836,13 @@ export function VaultPage() {
     return () => observer.disconnect();
   }, [visibleItems]);
 
-  /** Every tag already in use — so re-using one is a single click. */
-  const tagVocabulary: SelectSheetOption[] = useMemo(() => {
+  /** Every tag already in use — the picker's vocabulary, no server calls. */
+  const tagVocabulary: string[] = useMemo(() => {
     const seen = new Set<string>();
     for (const item of items) for (const tag of item.tags) if (tag) seen.add(tag);
     for (const tag of draft.tags) if (tag) seen.add(tag);
     for (const tag of editDraft.tags) if (tag) seen.add(tag);
-    return [...seen].sort((a, b) => a.localeCompare(b)).map((tag) => ({ id: tag, label: tag }));
+    return [...seen].sort((a, b) => a.localeCompare(b));
   }, [items, draft.tags, editDraft.tags]);
 
   async function createItem() {
@@ -2103,6 +1935,133 @@ export function VaultPage() {
       setTagSaving(false);
     }
   }
+
+  /** Read the server's prefs map back into local state after a failed write. */
+  async function reloadTagColours(): Promise<void> {
+    try {
+      const res = await api<{ prefs?: Record<string, unknown> }>(PREFS_PATH);
+      const colors = res?.prefs?.tagColors;
+      const map: Record<string, string> = {};
+      if (colors && typeof colors === "object" && !Array.isArray(colors)) {
+        for (const [tag, value] of Object.entries(colors as Record<string, unknown>)) {
+          if (typeof value === "string" && value) map[tag] = value;
+        }
+      }
+      tagColorsRef.current = map;
+      setTagColors(map);
+    } catch {
+      /* leave the local map alone */
+    }
+  }
+
+  /** Write one whole tagColors map immediately (rename/delete colour moves are
+   *  not drags, so they bypass the 500ms debounce and cancel any pending one). */
+  async function writeTagColours(next: Record<string, string>): Promise<boolean> {
+    if (tagColourTimer.current) {
+      window.clearTimeout(tagColourTimer.current);
+      tagColourTimer.current = null;
+    }
+    tagColorsRef.current = next;
+    setTagColors(next);
+    let ok = true;
+    try {
+      await api(PREFS_PATH, { method: "PATCH", body: JSON.stringify({ tagColors: next }) });
+    } catch {
+      ok = false;
+      await reloadTagColours();
+    }
+    /* A pending debounced colour write is superseded by this whole-map write:
+       settle its callers so no palette click hangs on a cleared timer. */
+    const resolvers = tagColourResolvers.current;
+    tagColourResolvers.current = [];
+    for (const done of resolvers) done(ok);
+    return ok;
+  }
+
+  /* C2/C3: ONE call to the server, then the colour key moves in a single prefs
+     PATCH. The client never loops item by item — a partial failure would leave
+     items carrying the new spelling while grants carry the old one. */
+  const renameTag = useCallback(
+    async (from: string, to: string): Promise<RenameResult> => {
+      try {
+        const res = await api<{
+          ok: boolean;
+          changed: boolean;
+          merged?: boolean;
+          grants?: number;
+        }>(`/api/user/vault/tags/${encodeURIComponent(from)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ name: to }),
+        });
+        if (!res.ok) return { ok: false, error: "Could not rename that tag." };
+
+        // Colour follows the name (cosmetic only: access is already correct).
+        // Keys are matched case-insensitively, exactly like tag identity, so a
+        // merge keeps the target colour and never leaves two spellings behind.
+        let colourSaved = true;
+        if (res.changed !== false) {
+          const previous = tagColorsRef.current;
+          const next: Record<string, string> = { ...previous };
+          const findKey = (name: string): string | undefined =>
+            Object.keys(previous).find((key) => key.toLowerCase() === name.toLowerCase());
+          const fromKey = findKey(from);
+          const toKey = findKey(to);
+          const value = fromKey ? previous[fromKey] : undefined;
+          if (fromKey) delete next[fromKey];
+          if (res.merged) {
+            // Merge keeps the target's colour when it has one.
+            if (!toKey && value) next[to] = value;
+          } else if (value) {
+            if (toKey && toKey !== to) delete next[toKey];
+            next[to] = value;
+          }
+          colourSaved = await writeTagColours(next);
+        }
+
+        await load();
+        await loadGrants();
+        return { ok: true, merged: res.merged, agents: res.grants, colourSaved, changed: res.changed };
+      } catch (err) {
+        if (err instanceof ApiError) {
+          const data = err.data as { message?: string } | null;
+          return { ok: false, error: data?.message ?? "Could not rename that tag." };
+        }
+        return { ok: false, error: "Could not rename that tag." };
+      }
+    },
+    [load, loadGrants],
+  );
+
+  /* C4: ONE call, one transaction server-side: items stripped and grants
+     revoked together, so no grant is ever left pointing at nothing. */
+  const deleteTag = useCallback(
+    async (tag: string): Promise<DeleteResult> => {
+      try {
+        await api<{ ok: boolean }>(`/api/user/vault/tags/${encodeURIComponent(tag)}`, {
+          method: "DELETE",
+        });
+        const previous = tagColorsRef.current;
+        const staleKey = Object.keys(previous).find(
+          (key) => key.toLowerCase() === tag.toLowerCase(),
+        );
+        if (staleKey) {
+          const next: Record<string, string> = { ...previous };
+          delete next[staleKey];
+          await writeTagColours(next);
+        }
+        await load();
+        await loadGrants();
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ApiError) {
+          const data = err.data as { message?: string } | null;
+          return { ok: false, error: data?.message ?? "Could not delete that tag." };
+        }
+        return { ok: false, error: "Could not delete that tag." };
+      }
+    },
+    [load, loadGrants],
+  );
 
   async function reveal(item: VaultItem) {
     if (revealed[item.id]) {
@@ -2301,6 +2260,23 @@ export function VaultPage() {
         </h1>
         <button
           type="button"
+          ref={tagsBtnRef}
+          className="vt-bbtn vt-tagsbtn"
+          onClick={openTagManager}
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path
+              d="M1.6 1.6h3.9l4.9 4.9-3.9 3.9-4.9-4.9V1.6z"
+              fill="none"
+              stroke="currentColor"
+              strokeLinejoin="round"
+            />
+            <circle cx="3.9" cy="3.9" r="0.7" fill="currentColor" stroke="none" />
+          </svg>
+          Tags
+        </button>
+        <button
+          type="button"
           className="vt-bbtn is-primary vt-addbtn"
           onClick={() => {
             setDraft(EMPTY_DRAFT);
@@ -2351,8 +2327,7 @@ export function VaultPage() {
                   }
                   onClear={() => setActiveTags([])}
                   colourOf={tagColour}
-                  inputValueOf={tagColourInputValue}
-                  onColour={saveTagColor}
+                  onManage={openTagManager}
                 />
                 {activeTags.length > 1 && <span className="vt-fhint">matches all</span>}
               </div>
@@ -2439,14 +2414,14 @@ export function VaultPage() {
               </div>
               <div className="vt-field vt-span2">
                 <span className="vt-label">Tags</span>
-                <SelectSheet
-                  mode="multi"
-                  creatable
-                  clearable
+                <VaultTagPicker
+                  variant="field"
                   value={draft.tags}
-                  onChange={(next) => setDraft({ ...draft, tags: next })}
                   options={tagVocabulary}
-                  placeholder="No tags"
+                  tagColors={tagColors}
+                  disabled={loading}
+                  onChange={(next) => setDraft({ ...draft, tags: next })}
+                  onManage={openTagManager}
                   aria-label="Tags"
                 />
                 <p className="vt-help">
@@ -2584,14 +2559,14 @@ export function VaultPage() {
                         </div>
                         <div className="vt-field vt-span2">
                           <span className="vt-label">Tags</span>
-                          <SelectSheet
-                            mode="multi"
-                            creatable
-                            clearable
+                          <VaultTagPicker
+                            variant="field"
                             value={editDraft.tags}
-                            onChange={(next) => setEditDraft({ ...editDraft, tags: next })}
                             options={tagVocabulary}
-                            placeholder="No tags"
+                            tagColors={tagColors}
+                            disabled={loading}
+                            onChange={(next) => setEditDraft({ ...editDraft, tags: next })}
+                            onManage={openTagManager}
                             aria-label="Tags"
                           />
                           <p className="vt-help">
@@ -2683,7 +2658,8 @@ export function VaultPage() {
                         return (
                           <span
                             key={tag}
-                            className={`vt-tag${colour ? " has-colour" : ""}`}
+                            className="vt-tag"
+                            data-tone={tagToneOf(tagColors, tag)}
                             title={tag}
                             style={
                               colour
@@ -2691,6 +2667,7 @@ export function VaultPage() {
                                 : undefined
                             }
                           >
+                            <span className="vt-tag-dot" aria-hidden="true" />
                             <span className="vt-tag-t">{tag}</span>
                           </span>
                         );
@@ -2825,9 +2802,12 @@ export function VaultPage() {
                     <span className="mk">Tags</span>
                     <PopupTags
                       tags={openItem.tags}
-                      colourOf={tagColour}
+                      options={tagVocabulary}
+                      tagColors={tagColors}
+                      grantees={grantsState === "ready" ? popupGrantees.map((agent) => agent.name) : undefined}
                       busy={tagSaving}
                       onCommit={(next) => commitPopupTags(openItem, next)}
+                      onManage={openTagManager}
                     />
                   </div>
                 </dl>
@@ -2943,6 +2923,21 @@ export function VaultPage() {
           </div>,
           document.body,
         )}
+
+      {/* The one place to rename, recolour and delete tags (spec 2.2). It reads
+          only the already-loaded items and grantees, so counts are never
+          invented (C7), and it never grants (C10). */}
+      <VaultTagManager
+        open={tagManagerOpen}
+        onClose={closeTagManager}
+        items={items}
+        grantees={grantees}
+        grantsState={grantsState}
+        tagColors={tagColors}
+        onColour={saveTagColor}
+        onRename={renameTag}
+        onDelete={deleteTag}
+      />
     </div>
   );
 }

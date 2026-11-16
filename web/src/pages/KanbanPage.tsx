@@ -768,22 +768,23 @@ const PAGE_CSS = `
   flex: none;
 }
 
-/* glass sheets — view actions, add-view chooser, add split menu */
+/* the shared menu sheet: flat glacier plate, one radius, no gradient, no blur.
+   Deliberately shared: the view menu, the add-view chooser, the card Move
+   menu and the fields picker all inherit it. */
 .kb-menu,
 .kb-menu--right {
   position: absolute;
   top: calc(100% + 7px);
   z-index: 70;
   min-width: 196px;
-  padding: 6px;
-  border: 1px solid rgba(195, 210, 226, 0.85);
-  border-radius: 10px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(241, 248, 253, 0.82) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 2px 6px rgba(15, 32, 52, 0.07),
-    0 22px 46px -26px rgba(14, 42, 70, 0.5);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  padding: 5px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 12px;
+  background: var(--kb-panel);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05),
+    0 18px 38px -20px rgba(15, 23, 42, 0.34);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -804,7 +805,7 @@ const PAGE_CSS = `
   gap: 8px;
   width: 100%;
   min-height: 30px;
-  padding: 7px 10px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -812,7 +813,7 @@ const PAGE_CSS = `
   font-family: var(--kb-mono);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   text-align: left;
   cursor: pointer;
@@ -830,8 +831,8 @@ const PAGE_CSS = `
 .kb-menu button.kb-menu-amber::before { background: var(--kb-amber); }
 .kb-menu-divider {
   height: 1px;
-  margin: 4px 4px 2px;
-  background: var(--kb-hair-strong);
+  margin: 4px 6px;
+  background: var(--kb-hair-soft);
 }
 .kb-menu button.kb-menu-danger { color: var(--kb-rose); }
 .kb-menu button.kb-menu-danger::before { display: none; }
@@ -858,12 +859,12 @@ const PAGE_CSS = `
   color: var(--kb-rose);
 }
 .kb-menu-note {
-  padding: 4px 10px 5px;
+  padding: 6px 8px 7px;
   font-family: var(--kb-mono);
-  font-size: 8px;
-  letter-spacing: 0.16em;
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--kb-ink-4);
+  color: var(--kb-ink-3);
 }
 
 /* small mono chip in the toolbar (filter/sort summary, reset). The duplicated
@@ -2124,25 +2125,61 @@ const PAGE_CSS = `
 .kb-fields-count { color: var(--kb-ink-4); }
 .kb-fields-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   left: auto;
-  min-width: 178px;
+  min-width: 208px;
+  padding: 5px;
   z-index: 30;
 }
-.kb-fields-row[aria-checked="true"]::before { background: var(--kb-ice); }
-.kb-fields-row[aria-checked="false"]::before { background: var(--kb-hair-strong); }
-.kb-fields-row[aria-checked="false"] { color: var(--kb-ink-4); }
+/* the fields rows replace the generic coloured square with a real checkbox */
+.kb-menu button.kb-fields-row::before { content: none; }
+.kb-fields-tick {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 3px;
+  background: var(--kb-panel);
+  color: #ffffff;
+}
+.kb-fields-tick svg { display: block; }
+.kb-fields-row[aria-checked="true"] .kb-fields-tick {
+  border-color: var(--frost-ice);
+  background: var(--frost-ice);
+}
+.kb-fields-row[aria-checked="false"] { color: var(--kb-ink-3); }
+.kb-fields-row[aria-checked="false"] .kb-fields-tick { border-style: dotted; }
 .kb-fields-row.is-locked {
   cursor: default;
   color: var(--kb-ink-3);
 }
-.kb-fields-row.is-locked::before { background: var(--kb-teal); }
+.kb-fields-row.is-locked .kb-fields-tick {
+  border-color: var(--frost-teal);
+  background: var(--frost-teal);
+}
+.kb-fields-row.is-locked:hover {
+  border-color: transparent;
+  background: transparent;
+  color: var(--kb-ink-3);
+}
 .kb-fields-lock {
   margin-left: auto;
-  font-size: 8px;
+  font-family: var(--kb-mono);
+  font-size: 9px;
   letter-spacing: 0.08em;
-  color: var(--kb-ink-4);
+  color: var(--kb-ink-3);
+}
+.kb-menu button.kb-fields-row--action { color: var(--kb-ice-deep); }
+.kb-fields-tick--none {
+  border-color: transparent;
+  background: transparent;
+}
+.kb-menu button.kb-fields-row--action:hover {
+  border-color: rgba(14, 165, 233, 0.3);
+  background: var(--frost-ice-wash);
 }
 .kb-table td {
   padding: 6px 12px;
@@ -2546,24 +2583,60 @@ const PAGE_CSS = `
   top: 0;
   left: 0;
   z-index: 46;
-  min-width: 264px;
+  width: 300px;
+  min-width: 0;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 12px;
   background: var(--kb-panel);
-  border: 1px solid var(--kb-hair);
-  border-radius: 11px;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 22px 48px -20px rgba(14, 42, 70, 0.55);
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05),
+    0 22px 44px -22px rgba(15, 23, 42, 0.36);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.kb-popover--prio .kb-popover-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--kb-hair-soft);
+}
+.kb-popover--prio .kb-popover-title {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--frost-steel);
+}
+/* identical metrics to the sheet's close */
+.kb-popover--prio .kb-popover-close {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 6px;
+  background: var(--kb-panel-2);
+  color: var(--kb-ink-3);
+  font-family: var(--kb-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.kb-popover--prio .kb-popover-close:hover {
+  border-color: rgba(14, 165, 233, 0.45);
+  color: var(--kb-ice-deep);
+  background: var(--frost-ice-wash);
 }
 .kb-popover-foot {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 2px;
+}
+.kb-popover--prio .kb-popover-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--kb-hair-soft);
 }
 /* filter logic: a small AND / OR segmented control above the rules */
 .kb-logic-row {
@@ -2583,31 +2656,37 @@ const PAGE_CSS = `
 }
 .kb-logic-note { letter-spacing: 0.08em; color: var(--kb-ink-4); }
 .kb-prio-note {
-  margin: -2px 0 1px;
+  margin: 0;
+  padding: 8px 12px 6px;
   font-family: var(--kb-mono);
-  font-size: 9px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--kb-ink-4);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.45;
+  text-transform: none;
+  color: var(--kb-ink-3);
 }
+/* one row rhythm shared with the card peek's editor: a fixed leading
+   swatch, one fluid label, a fixed weight cell, a fixed action track */
 .kb-prio-row {
-  display: flex;
+  display: grid;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
-  flex: none;
+  grid-template-columns: 20px minmax(0, 1fr) 52px auto;
+  padding: 3px 12px;
 }
 /* the swatch IS the colour input: a native picker layered invisibly on top */
 .kb-prio-swatch {
   position: relative;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border: 1px solid rgba(15, 23, 42, 0.16);
-  border-radius: 7px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  cursor: pointer;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--kb-hair-strong);
+  box-shadow: none;
   overflow: hidden;
+  cursor: pointer;
 }
 .kb-prio-swatch input[type="color"] {
   position: absolute;
@@ -2620,87 +2699,148 @@ const PAGE_CSS = `
   opacity: 0;
   cursor: pointer;
 }
-.kb-prio-swatch:focus-within { box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.22); }
+.kb-prio-swatch:focus-within { box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16); }
 .kb-prio-label {
-  flex: 1 1 92px;
-  min-width: 80px;
+  height: 30px;
   min-height: 30px;
-  padding: 5px 8px;
+  min-width: 0;
+  padding: 0 8px;
   border: 1px solid var(--kb-hair);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--kb-panel);
   color: var(--kb-ink);
-  font-family: inherit;
-  font-size: 12px;
+  font-family: var(--frost-mono);
+  font-size: 12.5px;
 }
 .kb-prio-value {
-  flex: none;
-  width: 60px;
+  width: 52px;
+  height: 30px;
   min-height: 30px;
-  padding: 5px 6px;
+  padding: 0 4px;
   border: 1px solid var(--kb-hair);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--kb-panel);
   color: var(--kb-ink);
   font-family: var(--kb-mono);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .kb-prio-label:focus,
 .kb-prio-value:focus {
   outline: none;
-  border-color: rgba(14, 165, 233, 0.5);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+  border-color: rgba(14, 165, 233, 0.7);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
 }
 .kb-prio-value:disabled {
-  background: var(--kb-panel-3);
-  color: var(--kb-ink-4);
+  background: var(--frost-panel-3);
+  color: var(--frost-ink-3);
+  border-color: var(--kb-hair);
   cursor: not-allowed;
 }
 .kb-prio-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-left: auto;
+  margin-left: 0;
 }
 .kb-prio-btn {
+  position: relative;
   appearance: none;
-  width: 24px;
-  height: 26px;
+  width: 22px;
+  height: 30px;
   padding: 0;
+  display: grid;
+  place-items: center;
+  font-size: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--kb-ink-3);
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: none;
+}
+.kb-prio-btn svg { display: block; }
+/* a 40px hit area without eating the row's 6px gutter */
+.kb-prio-btn::after { content: ""; position: absolute; inset: -5px -3px; }
+.kb-prio-btn:hover:not(:disabled) {
+  border-color: var(--kb-hair);
+  color: var(--kb-ice-deep);
+  background: var(--frost-ice-wash);
+}
+.kb-prio-btn:disabled { opacity: 0.3; cursor: default; }
+.kb-prio-btn--x:hover:not(:disabled) {
+  border-color: rgba(225, 29, 72, 0.3);
+  color: var(--frost-rose);
+  background: var(--frost-rose-wash);
+}
+.kb-prio-err {
+  grid-column: 1 / -1;
+  margin: 2px 0 0;
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: #be123c;
+}
+/* the footer's two controls: the flat preset chip and the ghost Reset */
+.kb-popover--prio .kb-preset-btn {
+  appearance: none;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 6px;
+  background: var(--kb-panel);
+  color: var(--kb-ink-2);
+  font-family: var(--kb-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-popover--prio .kb-preset-btn:hover:not(:disabled) {
+  border-color: rgba(14, 165, 233, 0.45);
+  color: var(--kb-ice-deep);
+  background: var(--frost-ice-wash);
+}
+.kb-popover--prio .kb-preset-btn:disabled { opacity: 0.45; cursor: default; }
+.kb-popover--prio .btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 12px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--kb-ink-3);
+  box-shadow: none;
   font-family: var(--kb-mono);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-}
-.kb-prio-btn:hover:not(:disabled) {
-  border-color: rgba(14, 165, 233, 0.35);
-  color: var(--kb-ice-deep);
-  background: #eaf6fd;
-}
-.kb-prio-btn:disabled { opacity: 0.3; cursor: default; }
-.kb-prio-btn--x:hover:not(:disabled) {
-  border-color: rgba(225, 29, 72, 0.28);
-  color: #be123c;
-  background: #fff1f3;
-}
-.kb-prio-err {
-  flex: 1 1 100%;
-  margin: 1px 0 0;
-  font-family: var(--kb-mono);
-  font-size: 9px;
-  letter-spacing: 0.08em;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: #be123c;
+  line-height: 1;
+}
+.kb-popover--prio .btn:hover {
+  color: var(--kb-ink);
+  background: transparent;
+  border-color: transparent;
+}
+.kb-popover--prio .btn:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 1px;
 }
 @media (max-width: 480px) {
-  .kb-popover--prio { min-width: 0; }
-  .kb-prio-label { flex: 1 1 60px; }
+  .kb-popover--prio { width: calc(100vw - 24px); max-width: 340px; min-width: 0; }
+  .kb-prio-label,
+  .kb-prio-value { height: 40px; min-height: 40px; font-size: 16px; }
+  .kb-prio-btn { width: 30px; height: 40px; }
+  .kb-prio-btn::after { inset: 0; }
+  .kb-popover--prio .kb-preset-btn,
+  .kb-popover--prio .btn { height: 40px; min-height: 40px; }
 
   /* stage-12C reviewer F2: the Terminal switch stays visually compact (the
      reference render shows a small pill) but gets a ~44x45px hit area via an
@@ -2733,6 +2873,10 @@ const PAGE_CSS = `
 }
 
 @media (max-width: 760px) {
+  /* the fields picker: clamped to the viewport, 40px touch rows */
+  .kb-fields-menu { width: min(240px, calc(100vw - 24px)); min-width: 0; }
+  .kb-fields-menu .kb-fields-row { min-height: 40px; }
+  .kb-fields-menu .kb-fields-tick { width: 16px; height: 16px; }
   .fc-page.kb-page { padding: 16px 14px 22px; gap: 12px; }
   .kb-ribbon { padding: 8px 9px; gap: 8px; }
   .kb-search { order: 9; }
@@ -3001,8 +3145,9 @@ export function KanbanPage() {
      honoured on first load, on every later param change and on back/forward;
      it is never resolved before the board's cards are in, so an id is never
      judged against an empty board. `appliedCardRef` holds the last id this
-     page acted on — the same guard WorkspacePage keeps in appliedPageRef, so a
-     param already honoured can never be re-applied over the user's own work. */
+     page acted on — the same guard the removed WorkspacePage kept in
+     appliedPageRef, so a param already honoured can never be re-applied over
+     the user's own work. */
   const [searchParams, setSearchParams] = useSearchParams();
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   /* A resolved link waiting for its own board's cards to arrive. */
@@ -5515,6 +5660,20 @@ export function KanbanPage() {
                                     className="kb-fields-row is-locked"
                                     tabIndex={-1}
                                   >
+                                    <span className="kb-fields-tick" aria-hidden="true">
+                                      <svg
+                                        width="9"
+                                        height="9"
+                                        viewBox="0 0 12 12"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        strokeWidth="1.8"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                      >
+                                        <path d="M2.5 6.5l2.5 2.5 4.5-5" />
+                                      </svg>
+                                    </span>
                                     Task
                                     <span className="kb-fields-lock">always on</span>
                                   </button>
@@ -5527,20 +5686,71 @@ export function KanbanPage() {
                                       className="kb-fields-row"
                                       onClick={() => toggleField(c.code)}
                                     >
+                                      <span className="kb-fields-tick" aria-hidden="true">
+                                        {!hiddenCols.has(c.code) && (
+                                          <svg
+                                            width="9"
+                                            height="9"
+                                            viewBox="0 0 12 12"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            strokeWidth="1.8"
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                          >
+                                            <path d="M2.5 6.5l2.5 2.5 4.5-5" />
+                                          </svg>
+                                        )}
+                                      </span>
                                       {c.label}
                                     </button>
                                   ))}
+                                  {/* Tags is not a table column: it lives only on
+                                      the card face, so it is offered as its own row
+                                      rather than pushed into TABLE_COLS (a phantom
+                                      colgroup entry would wreck the table's layout
+                                      and width maths). Same code, same hiddenCols
+                                      set, same save path. */}
+                                  <button
+                                    type="button"
+                                    role="menuitemcheckbox"
+                                    aria-checked={!hiddenCols.has("tags")}
+                                    className="kb-fields-row"
+                                    onClick={() => toggleField("tags")}
+                                  >
+                                    <span className="kb-fields-tick" aria-hidden="true">
+                                      {!hiddenCols.has("tags") && (
+                                        <svg
+                                          width="9"
+                                          height="9"
+                                          viewBox="0 0 12 12"
+                                          fill="none"
+                                          stroke="currentColor"
+                                          strokeWidth="1.8"
+                                          strokeLinecap="round"
+                                          strokeLinejoin="round"
+                                        >
+                                          <path d="M2.5 6.5l2.5 2.5 4.5-5" />
+                                        </svg>
+                                      )}
+                                    </span>
+                                    Tags
+                                  </button>
                                   <span className="kb-menu-divider" aria-hidden="true" />
                                   <button
                                     type="button"
                                     role="menuitem"
-                                    className="kb-fields-row"
+                                    className="kb-fields-row kb-fields-row--action"
                                     onClick={() => {
                                       resetAllColumns();
                                       setFieldsMenuOpen(false);
                                       fieldsTriggerRef.current?.focus();
                                     }}
                                   >
+                                    <span
+                                      className="kb-fields-tick kb-fields-tick--none"
+                                      aria-hidden="true"
+                                    />
                                     Reset columns
                                   </button>
                                 </div>
@@ -5693,7 +5903,16 @@ export function KanbanPage() {
                           disabled={index <= 1}
                           onClick={() => movePriorityLevel(index, -1)}
                         >
-                          ↑
+                          <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                            <path
+                              d="M4 10l4-4 4 4"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
                         </button>
                         <button
                           type="button"
@@ -5702,7 +5921,16 @@ export function KanbanPage() {
                           disabled={isNone || index >= priorityLevels.length - 1}
                           onClick={() => movePriorityLevel(index, 1)}
                         >
-                          ↓
+                          <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                            <path
+                              d="M4 6l4 4 4-4"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.7"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
                         </button>
                         <button
                           type="button"
@@ -5711,7 +5939,15 @@ export function KanbanPage() {
                           disabled={!canDeletePriority(index)}
                           onClick={() => deletePriorityLevel(index)}
                         >
-                          x
+                          <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                            <path
+                              d="M4 4l8 8M12 4l-8 8"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                            />
+                          </svg>
                         </button>
                       </div>
                       {prioError?.id === level.id && (
@@ -6320,22 +6556,28 @@ export function KanbanPage() {
                           )}
                             </>
                           )}
-                          {(card.tags ?? []).slice(0, 3).map((tag) => (
-                            <span
-                              key={`tag-${tag}`}
-                              className="kb-chip kb-chip--tag"
-                              title={`Tag ${tag}`}
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                          {(card.tags ?? []).length > 3 && (
-                            <span
-                              className="kb-chip kb-chip--tag"
-                              title={(card.tags ?? []).slice(3).join(", ")}
-                            >
-                              +{(card.tags ?? []).length - 3}
-                            </span>
+                          {/* one condition over both: the +N overflow goes with
+                              the chips, never left behind as a bare counter */}
+                          {!hiddenCols.has("tags") && (
+                            <>
+                              {(card.tags ?? []).slice(0, 3).map((tag) => (
+                                <span
+                                  key={`tag-${tag}`}
+                                  className="kb-chip kb-chip--tag"
+                                  title={`Tag ${tag}`}
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                              {(card.tags ?? []).length > 3 && (
+                                <span
+                                  className="kb-chip kb-chip--tag"
+                                  title={(card.tags ?? []).slice(3).join(", ")}
+                                >
+                                  +{(card.tags ?? []).length - 3}
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
 

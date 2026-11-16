@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { and, desc, eq, ilike, isNull, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { agents, cards, events, pages } from "../db/schema.js";
+import { agents, cards, events } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { loadClosedStatusKeys, loadStatusesByBoard } from "../lib/statuses.js";
 import type { AppEnv } from "../lib/types.js";
@@ -14,7 +14,6 @@ import type { AppEnv } from "../lib/types.js";
  *
  *   card   -> /kanban?card=<id>     (the board's link handler opens the peek)
  *   event  -> /calendar?event=<id>  (the calendar's link handler opens the day)
- *   page   -> /docs?page=<id>       (Workspace deep link)
  *   agent  -> /agents
  *
  * Titles only — the palette is a launcher, not a search engine, and a 2-char
@@ -25,7 +24,7 @@ const MIN_TERM = 2;
 const PER_KIND = 5;
 const MAX_RESULTS = 12;
 
-export type JumpKind = "card" | "event" | "page" | "agent";
+export type JumpKind = "card" | "event" | "agent";
 
 export type JumpResult = {
   kind: JumpKind;
@@ -62,7 +61,7 @@ jumpRoutes.get("/jump", async (c) => {
     ? and(notInArray(cards.column, closedKeys), isNull(cards.archivedAt))
     : isNull(cards.archivedAt);
 
-  const [cardRows, eventRows, pageRows, agentRows] = await Promise.all([
+  const [cardRows, eventRows, agentRows] = await Promise.all([
     db
       .select({
         id: cards.id,
@@ -80,12 +79,6 @@ jumpRoutes.get("/jump", async (c) => {
       .from(events)
       .where(or(ilike(events.title, pattern), ilike(sql`coalesce(${events.notes}, '')`, pattern)))
       .orderBy(desc(events.startsAt))
-      .limit(PER_KIND),
-    db
-      .select({ id: pages.id, title: pages.title, updatedAt: pages.updatedAt })
-      .from(pages)
-      .where(ilike(pages.title, pattern))
-      .orderBy(desc(pages.updatedAt))
       .limit(PER_KIND),
     db
       .select({ id: agents.id, name: agents.name, active: agents.active })
@@ -120,13 +113,6 @@ jumpRoutes.get("/jump", async (c) => {
       title: row.title,
       meta: row.startsAt.toISOString(),
       route: `/calendar?event=${row.id}`,
-    })),
-    ...pageRows.map((row) => ({
-      kind: "page" as const,
-      id: row.id,
-      title: row.title,
-      meta: row.updatedAt.toISOString(),
-      route: `/docs?page=${row.id}`,
     })),
     ...agentRows.map((row) => ({
       kind: "agent" as const,

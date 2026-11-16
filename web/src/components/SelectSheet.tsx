@@ -47,6 +47,17 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
  */
 export type SelectSheetOption = { id: string; label: string };
 
+type SelectSheetLimit = {
+  /** Maximum number of selected ids (multi mode). */
+  max?: number;
+  /** Maximum characters for a newly typed option. */
+  maxLength?: number;
+  /** Explicit message when `max` is reached. */
+  maxMessage?: string;
+  /** Explicit message when `maxLength` is exceeded. */
+  maxLengthMessage?: string;
+};
+
 type SelectSheetBaseProps = {
   options: SelectSheetOption[];
   creatable?: boolean;
@@ -55,6 +66,23 @@ type SelectSheetBaseProps = {
   clearable?: boolean;
   className?: string;
   "aria-label"?: string;
+  /**
+   * Paint each row/trigger dot with the caller's own colour (lane, priority or
+   * tag identity). Returning undefined falls back to the stable option tone.
+   */
+  dotColour?: (id: string) => string | undefined;
+  /**
+   * Multi mode only: wrap every selected chip instead of showing two plus a
+   * "+N" token. The trigger caps its own height so a long list cannot stretch it.
+   */
+  chipWrap?: boolean;
+  /**
+   * Multi mode only: render a remove affordance on each chip. It is a pointer
+   * shortcut; the sheet row stays the keyboard path.
+   */
+  onRemoveChip?: (id: string) => void;
+  /** Caps for creatable multi pickers, surfaced as inline errors, never silently. */
+  limit?: SelectSheetLimit;
 };
 
 export type SelectSheetProps =
@@ -131,6 +159,8 @@ const SELECT_SHEET_CSS = `
 }
 .ss-value.ss-placeholder { color: rgba(15, 23, 42, 0.40); font-weight: 500; }
 .ss-chips { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+.ss-chips.ss-wrap { flex-wrap: wrap; row-gap: 4px; max-height: 76px; overflow-y: auto; }
+.ss-value.ss-chips.ss-wrap { white-space: normal; }
 .ss-chip {
   display: inline-flex; align-items: center; gap: 5px;
   min-width: 0; max-width: 150px;
@@ -141,6 +171,19 @@ const SELECT_SHEET_CSS = `
   color: #0369a1;
 }
 .ss-chip-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-chip-x {
+  flex: none; width: 14px; height: 14px; margin: 0 -4px 0 1px;
+  display: grid; place-items: center; padding: 0;
+  border-radius: 3px; background: transparent; color: #0369a1;
+  opacity: 0.72; cursor: pointer;
+}
+.ss-chip-x:hover { opacity: 1; background: rgba(14, 165, 233, 0.18); }
+.ss-err {
+  margin: 0; padding: 7px 10px;
+  border-top: 1px solid rgba(225, 29, 72, 0.22);
+  background: rgba(225, 29, 72, 0.06);
+  color: #b42318; font-size: 11px; line-height: 1.45;
+}
 .ss-more {
   flex: none;
   font-family: var(--frost-mono, ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace);
@@ -338,6 +381,10 @@ export function SelectSheet(props: SelectSheetProps) {
     clearable = false,
     className = "",
     "aria-label": ariaLabel,
+    dotColour,
+    chipWrap = false,
+    onRemoveChip,
+    limit,
   } = props;
 
   // The discriminated union is erased here; `mode` decides which shape is
@@ -350,6 +397,13 @@ export function SelectSheet(props: SelectSheetProps) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [placement, setPlacement] = useState<SheetPlacement>(INITIAL_PLACEMENT);
+  /**
+   * A tap on an unselected row while the cap is already reached is refused with
+   * the same inline reason as a typed create. Without this, tapping through a
+   * long existing list could exceed `limit.max` and the server would silently
+   * truncate on save, which is the one thing the cap must never do.
+   */
+  const [capHit, setCapHit] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -392,7 +446,17 @@ export function SelectSheet(props: SelectSheetProps) {
   );
   const exactExists =
     trimmed.length > 0 && options.some((o) => o.label.trim().toLowerCase() === lower);
-  const showCreate = creatable && trimmed.length > 0 && !exactExists;
+
+  // Caps are explicit: a typed value over the limit replaces the create row
+  // with the reason, so nothing is silently truncated or dropped.
+  const overMax = limit?.max !== undefined && activeIds.length >= limit.max;
+  const tooLong = limit?.maxLength !== undefined && trimmed.length > limit.maxLength;
+  const showCreate = creatable && trimmed.length > 0 && !exactExists && !overMax && !tooLong;
+  const limitError = tooLong
+    ? limit?.maxLengthMessage ?? "That value is too long."
+    : capHit || (overMax && trimmed.length > 0 && !exactExists)
+      ? limit?.maxMessage ?? "No more values can be added."
+      : null;
 
   const rows = useMemo<Row[]>(() => {
     const list: Row[] = filtered.map((option) => ({ kind: "option" as const, option }));
@@ -404,6 +468,7 @@ export function SelectSheet(props: SelectSheetProps) {
     setOpen(false);
     setQuery("");
     setPending(null);
+    setCapHit(false);
     if (refocus) triggerRef.current?.focus();
   }, []);
 
@@ -440,6 +505,7 @@ export function SelectSheet(props: SelectSheetProps) {
       positionSheet();
       setQuery("");
       setActive(Math.max(0, startActive));
+      setCapHit(false);
       setOpen(true);
     },
     [disabled, positionSheet],
@@ -513,6 +579,18 @@ export function SelectSheet(props: SelectSheetProps) {
     if (row.kind === "option") {
       const id = row.option.id;
       if (isMulti) {
+        // A cap applies to the collection, not only to typing: refuse to add
+        // past it and say why, so the sheet can never grow past what the
+        // server will store.
+        if (
+          !activeIds.includes(id) &&
+          limit?.max !== undefined &&
+          activeIds.length >= limit.max
+        ) {
+          setCapHit(true);
+          return;
+        }
+        setCapHit(false);
         // additive: add when absent, remove only that id when present, and stay
         // open so the next tap builds on this one
         const next = toggleSelection(activeIds, id);
@@ -527,8 +605,11 @@ export function SelectSheet(props: SelectSheetProps) {
     const label = row.label.trim();
     if (!label) return;
     if (isMulti) {
-      if (!activeIds.includes(label)) {
+      // Case-insensitive: selecting "Urgent" then creating "urgent" must not
+      // produce two chips that every other surface treats as one tag.
+      if (!activeIds.some((id) => id.toLowerCase() === label.trim().toLowerCase())) {
         const next = [...activeIds, label];
+        setCapHit(false);
         setPending(next);
         emit(next);
       }
@@ -613,17 +694,70 @@ export function SelectSheet(props: SelectSheetProps) {
       >
         {hasValue ? (
           isMulti ? (
-            <span className="ss-value ss-chips">
-              {labels.slice(0, 2).map((label, i) => (
-                <span key={activeIds[i]} className="ss-chip">
-                  <span className="ss-dot" style={{ background: optionTone(activeIds[i]) }} />
-                  <span className="ss-chip-t">{label}</span>
-                </span>
-              ))}
-              {labels.length > 2 ? <span className="ss-more">+{labels.length - 2}</span> : null}
+            <span className={`ss-value ss-chips${chipWrap ? " ss-wrap" : ""}`}>
+              {(chipWrap ? labels : labels.slice(0, 2)).map((label, i) => {
+                const id = activeIds[i];
+                return (
+                  <span key={id} className="ss-chip">
+                    <span
+                      className="ss-dot"
+                      style={{ background: dotColour?.(id) ?? optionTone(id) }}
+                    />
+                    <span className="ss-chip-t">{label}</span>
+                    {chipWrap && onRemoveChip ? (
+                      <span
+                        className="ss-chip-x"
+                        aria-hidden="true"
+                        title={"Remove " + label}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setCapHit(false);
+                          // Keep the sheet's own base in step with the removal,
+                          // so the next tap cannot re-add what the x just took
+                          // away while the parent's echo is still in flight.
+                          setPending((current) =>
+                            current ? current.filter((entry) => entry !== id) : current,
+                          );
+                          onRemoveChip(id);
+                        }}
+                      >
+                        <svg
+                          width="10"
+                          height="10"
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.6"
+                          strokeLinecap="round"
+                        >
+                          <path d="M3 3l6 6M9 3l-6 6" />
+                        </svg>
+                      </span>
+                    ) : null}
+                  </span>
+                );
+              })}
+              {!chipWrap && labels.length > 2 ? (
+                <span className="ss-more">+{labels.length - 2}</span>
+              ) : null}
             </span>
           ) : (
-            <span className="ss-value">{labels[0]}</span>
+            <>
+              {/* Single-mode trigger dot: only rendered when the caller supplies
+                  an identity colour, so every existing dial (which does not)
+                  renders exactly as before. Lane and Priority read as themselves
+                  at rest, not only inside the sheet. */}
+              {dotColour ? (
+                <span
+                  className="ss-dot"
+                  aria-hidden="true"
+                  style={{
+                    background: dotColour(activeIds[0]) ?? optionTone(activeIds[0]),
+                  }}
+                />
+              ) : null}
+              <span className="ss-value">{labels[0]}</span>
+            </>
           )
         ) : (
           <span className="ss-value ss-placeholder">{placeholder}</span>
@@ -770,7 +904,9 @@ export function SelectSheet(props: SelectSheetProps) {
                   >
                     <span
                       className="ss-dot"
-                      style={{ background: optionTone(row.option.id) }}
+                      style={{
+                        background: dotColour?.(row.option.id) ?? optionTone(row.option.id),
+                      }}
                       aria-hidden="true"
                     />
                     <span className="ss-row-t">{row.option.label}</span>
@@ -795,6 +931,12 @@ export function SelectSheet(props: SelectSheetProps) {
               )
             )}
           </div>
+
+          {limitError ? (
+            <p className="ss-err" role="alert">
+              {limitError}
+            </p>
+          ) : null}
 
           <div className="ss-foot">
             <span>{isMulti ? `${activeIds.length} selected` : "Enter to select"}</span>

@@ -26,7 +26,7 @@ import {
 } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { logActivity } from "../lib/activity.js";
-import { firstOccurrence, isPastUntil } from "../lib/recurrence.js";
+import { firstOccurrence, isPastUntil, toRuleCalendar } from "../lib/recurrence.js";
 import { materialiseDueRecurringTasks } from "../lib/recurringSweep.js";
 import { deleteLinksFor } from "./links.js";
 import type { AppEnv } from "../lib/types.js";
@@ -42,7 +42,8 @@ function normalizeTags(raw: string[] | undefined): string[] {
   const out: string[] = [];
   for (const value of raw) {
     const tag = value.trim().slice(0, MAX_TAG_LENGTH).trim();
-    if (!tag || out.includes(tag)) continue;
+    // Case-insensitive: keep the first spelling, drop "Urgent" after "urgent".
+    if (!tag || out.some((existing) => existing.toLowerCase() === tag.toLowerCase())) continue;
     out.push(tag);
     if (out.length >= MAX_TAGS) break;
   }
@@ -65,6 +66,10 @@ const scheduleFields = {
   interval: z.number().int().min(1).max(365).optional(),
   weekday: z.number().int().min(0).max(6).nullable().optional(),
   occurrence: z.number().int().min(-1).max(5).nullable().optional(),
+  atMinutes: z.number().int().min(0).max(1439).optional(),
+  dayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
+  monthOfYear: z.number().int().min(1).max(12).nullable().optional(),
+  /** Exact end instant; the editor sends the end of the picked HKT day. */
   until: z.string().datetime({ offset: true }).nullable().optional(),
 };
 
@@ -107,6 +112,9 @@ function publicTemplate(row: TemplateRow) {
     interval: row.interval,
     weekday: row.weekday,
     occurrence: row.occurrence,
+    atMinutes: row.atMinutes,
+    dayOfMonth: row.dayOfMonth,
+    monthOfYear: row.monthOfYear,
     until: row.until,
     startsAt: row.startsAt,
     nextAt: row.nextAt,
@@ -144,26 +152,63 @@ async function validAssignees(raw: string[] | undefined): Promise<{ ok: true; id
 }
 
 /**
- * A weekday/ordinal that makes sense for the chosen rule. Weekly without one
- * is legal (it simply repeats on the creation weekday); monthly-weekday needs
- * a weekday, so it falls back to today's rather than storing null.
+ * The four rule parts that make sense for the chosen rule, on the Hong Kong
+ * calendar. Weekly needs a weekday (falling back to today's HKT weekday);
+ * monthly needs a day of month; yearly needs a month and a day;
+ * monthly-weekday needs a weekday and an ordinal. Everything outside a rule's
+ * shape is stored null so a stale value can never leak into the next rule.
  */
 function normalizeSchedule(
   rule: RepeatRule,
   weekday: number | null | undefined,
   occurrence: number | null | undefined,
+  dayOfMonth: number | null | undefined,
+  monthOfYear: number | null | undefined,
   now: Date
-): { weekday: number | null; occurrence: number | null } {
+): {
+  weekday: number | null;
+  occurrence: number | null;
+  dayOfMonth: number | null;
+  monthOfYear: number | null;
+} {
+  const current = toRuleCalendar(now);
+  const dowHkt = current.getUTCDay();
+  const dayHkt = current.getUTCDate();
+  const monthHkt = current.getUTCMonth() + 1;
+
   if (rule === "monthly-weekday") {
     return {
-      weekday: weekday ?? now.getUTCDay(),
+      weekday: weekday ?? dowHkt,
       occurrence: occurrence && occurrence !== 0 ? occurrence : 1,
+      dayOfMonth: null,
+      monthOfYear: null,
     };
   }
   if (rule === "weekly") {
-    return { weekday: weekday ?? null, occurrence: null };
+    return {
+      weekday: weekday ?? dowHkt,
+      occurrence: null,
+      dayOfMonth: null,
+      monthOfYear: null,
+    };
   }
-  return { weekday: null, occurrence: null };
+  if (rule === "monthly") {
+    return {
+      weekday: null,
+      occurrence: null,
+      dayOfMonth: dayOfMonth ?? dayHkt,
+      monthOfYear: null,
+    };
+  }
+  if (rule === "yearly") {
+    return {
+      weekday: null,
+      occurrence: null,
+      dayOfMonth: dayOfMonth ?? dayHkt,
+      monthOfYear: monthOfYear ?? monthHkt,
+    };
+  }
+  return { weekday: null, occurrence: null, dayOfMonth: null, monthOfYear: null };
 }
 
 export const recurringRoutes = new Hono<AppEnv>();
@@ -217,9 +262,26 @@ recurringRoutes.post("/recurring-tasks", async (c) => {
   const now = new Date();
   const rule = body.rule as RepeatRule;
   const interval = body.interval ?? 1;
-  const schedule = normalizeSchedule(rule, body.weekday, body.occurrence, now);
+  const atMinutes = body.atMinutes ?? 540;
+  const schedule = normalizeSchedule(
+    rule,
+    body.weekday,
+    body.occurrence,
+    body.dayOfMonth,
+    body.monthOfYear,
+    now
+  );
   const until = body.until ? new Date(body.until) : null;
-  const startsAt = firstOccurrence(now, rule, interval, schedule.weekday, schedule.occurrence);
+  const startsAt = firstOccurrence(
+    now,
+    rule,
+    interval,
+    schedule.weekday,
+    schedule.occurrence,
+    schedule.dayOfMonth,
+    schedule.monthOfYear,
+    atMinutes
+  );
   if (isPastUntil(startsAt, until)) {
     return c.json(
       { error: "invalid_until", message: "The series has no occurrence before that end date." },
@@ -241,6 +303,9 @@ recurringRoutes.post("/recurring-tasks", async (c) => {
       interval,
       weekday: schedule.weekday,
       occurrence: schedule.occurrence,
+      atMinutes,
+      dayOfMonth: schedule.dayOfMonth,
+      monthOfYear: schedule.monthOfYear,
       until,
       // Computed, never taken from the request body.
       startsAt,
@@ -304,21 +369,36 @@ recurringRoutes.patch("/recurring-tasks/:taskId", async (c) => {
     body.interval !== undefined ||
     body.weekday !== undefined ||
     body.occurrence !== undefined ||
+    body.atMinutes !== undefined ||
+    body.dayOfMonth !== undefined ||
+    body.monthOfYear !== undefined ||
     body.until !== undefined;
 
   const now = new Date();
   const rule = (body.rule ?? existing.rule) as RepeatRule;
   const interval = body.interval ?? existing.interval;
+  const atMinutes = body.atMinutes ?? existing.atMinutes;
   const until = body.until !== undefined ? (body.until ? new Date(body.until) : null) : existing.until;
   const schedule = normalizeSchedule(
     rule,
     body.weekday !== undefined ? body.weekday : existing.weekday,
     body.occurrence !== undefined ? body.occurrence : existing.occurrence,
+    body.dayOfMonth !== undefined ? body.dayOfMonth : existing.dayOfMonth,
+    body.monthOfYear !== undefined ? body.monthOfYear : existing.monthOfYear,
     now
   );
 
   if (scheduleTouched) {
-    const next = firstOccurrence(now, rule, interval, schedule.weekday, schedule.occurrence);
+    const next = firstOccurrence(
+      now,
+      rule,
+      interval,
+      schedule.weekday,
+      schedule.occurrence,
+      schedule.dayOfMonth,
+      schedule.monthOfYear,
+      atMinutes
+    );
     if (isPastUntil(next, until)) {
       return c.json(
         { error: "invalid_until", message: "The series has no occurrence before that end date." },
@@ -329,13 +409,25 @@ recurringRoutes.patch("/recurring-tasks/:taskId", async (c) => {
     patch.interval = interval;
     patch.weekday = schedule.weekday;
     patch.occurrence = schedule.occurrence;
+    patch.atMinutes = atMinutes;
+    patch.dayOfMonth = schedule.dayOfMonth;
+    patch.monthOfYear = schedule.monthOfYear;
     patch.until = until;
     patch.startsAt = next;
     patch.nextAt = next;
   } else if (body.paused === false && existing.paused) {
     // Resume: continue from the next future occurrence instead of dumping the
     // whole paused backlog onto the board one minute at a time.
-    const next = firstOccurrence(now, rule, interval, schedule.weekday, schedule.occurrence);
+    const next = firstOccurrence(
+      now,
+      rule,
+      interval,
+      schedule.weekday,
+      schedule.occurrence,
+      schedule.dayOfMonth,
+      schedule.monthOfYear,
+      atMinutes
+    );
     if (isPastUntil(next, until)) {
       return c.json(
         { error: "series_ended", message: "This series has already passed its end date." },

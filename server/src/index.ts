@@ -15,9 +15,6 @@ import { jumpRoutes } from "./routes/jump.js";
 import { activityRoutes } from "./routes/activity.js";
 import { backgroundRoutes } from "./routes/background.js";
 import { userPrefsRoutes } from "./routes/prefs.js";
-import { pageRoutes, agentPageRoutes } from "./routes/pages.js";
-import { pageAttachmentRoutes } from "./routes/pageAttachments.js";
-import { agentPageAttachmentRoutes } from "./routes/agentPageAttachments.js";
 import { cardAttachmentRoutes, agentCardAttachmentRoutes } from "./routes/cardAttachments.js";
 import { vaultRoutes, agentVaultRoutes } from "./routes/vault.js";
 import { memoRoutes } from "./routes/memos.js";
@@ -57,21 +54,17 @@ app.route("/api/user", agentAdminRoutes);
 app.route("/api/user", userKanbanRoutes);
 app.route("/api/user", eventRoutes);
 app.route("/api/user", cockpitRoutes);
-// ⌘K "jump to…" — titles across cards, events, pages and agents.
+// ⌘K "jump to…" — titles across cards, events and agents.
 app.route("/api/user", jumpRoutes);
 app.route("/api/user", activityRoutes);
 app.route("/api/user", backgroundRoutes);
 // Generic per-account prefs (jsonb bag; PATCH shallow-merges the keys it gets).
 app.route("/api/user", userPrefsRoutes);
-app.route("/api/user", pageRoutes);
-// Workspace documents (user-session only; cards stay links-only).
-app.route("/api/user", pageAttachmentRoutes);
 app.route("/api/user", vaultRoutes);
 app.route("/api/user", memoRoutes);
 app.route("/api/user", cardExtrasRoutes);
-// Card file attachments (images, PDFs, the docs document types). The paths are
-// /api/cards/:cardId/attachments and /api/card-attachments/:id/file, kept
-// distinct from the docs attachment routes mounted under /api/user.
+// Card file attachments (images, PDFs, the document types). The paths are
+// /api/cards/:cardId/attachments and /api/card-attachments/:id/file.
 app.route("/api/user", cardAttachmentRoutes);
 app.route("/api/user", messageRoutes);
 // Comms feed: the Messages pop-up reads this now. Stored notifications (friend
@@ -89,15 +82,11 @@ app.route("/api/user", friendRoutes);
 
 // Agent routes: bearer token + per-section scopes. Never expose users or tokens.
 // Each mount carries its own guard: kanban -> "kanban", calendar -> events,
-// docs -> pages, vault -> tag-granted credentials (read only).
+// vault -> tag-granted credentials (read only).
 // Links are polymorphic, so agentLinkRoutes resolves the section per endpoint
-// (card -> kanban, page -> docs, event -> calendar) inside each handler.
+// (card -> kanban, event -> calendar) inside each handler.
 app.route("/api/agent", agentKanbanRoutes);
 app.route("/api/agent", agentEventRoutes);
-app.route("/api/agent", agentPageRoutes);
-// Docs attachments for agents: list/file need the docs read scope, upload the
-// docs write scope. Same storage + allowlist as the user routes above.
-app.route("/api/agent", agentPageAttachmentRoutes);
 app.route("/api/agent", agentVaultRoutes);
 app.route("/api/agent", agentLinkRoutes);
 // Card link pills (GET/POST /cards/:cardId/links, DELETE /card-links/:linkId),
@@ -234,8 +223,9 @@ if (config.nodeEnv !== "test") {
     });
 
   // One-off data backfill (idempotent): card_links rows that point at a
-  // workspace page become real card<->page links, so the page side sees the
-  // tasks that reference it. Never fatal, never destructive.
+  // workspace page become real card<->page links, so the relationship is
+  // preserved as data rather than an untyped pattern in a URL. Never fatal,
+  // never destructive.
   void backfillPageCardLinks()
     .then((inserted) => {
       console.log(`[crescent] links backfill: ok (${inserted} row(s) migrated)`);

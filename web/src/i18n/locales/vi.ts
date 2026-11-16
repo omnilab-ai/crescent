@@ -142,6 +142,12 @@ const vi: LocaleMessages = {
   },
   cal: {
     view: { month: "Tháng", week: "Tuần", agenda: "Lịch trình" },
+    weekStart: {
+      label: "Tuần bắt đầu",
+      monday: "Thứ Hai",
+      sunday: "Chủ Nhật",
+      failed: "Không thể lưu ngày bắt đầu tuần.",
+    },
     week: {
       categories: "Danh mục",
       categoriesHint: "Tích để hiển thị trong tuần",

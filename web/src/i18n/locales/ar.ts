@@ -142,6 +142,12 @@ const ar: LocaleMessages = {
   },
   cal: {
     view: { month: "الشهر", week: "الأسبوع", agenda: "الأجندة" },
+    weekStart: {
+      label: "يبدأ الأسبوع",
+      monday: "الاثنين",
+      sunday: "الأحد",
+      failed: "تعذّر حفظ أول أيام الأسبوع.",
+    },
     week: {
       categories: "الفئات",
       categoriesHint: "حدّد للعرض في الأسبوع",

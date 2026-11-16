@@ -65,7 +65,6 @@ export type NavId =
   | "cockpit"
   | "board"
   | "chronology"
-  | "workspace"
   | "vault"
   | "agents"
   | "people"
@@ -134,20 +133,6 @@ const NAV: Record<NavId, NavEntry> = {
       </svg>
     ),
   },
-  workspace: {
-    to: "/docs",
-    labelKey: "nav.workspace",
-    shortKey: "nav.short.workspace",
-    kickerKey: "nav.kicker.workspace",
-    shortcut: "⌘4",
-    /* workspace: a sheet with a folded corner */
-    icon: (
-      <svg {...ICON}>
-        <path d="M4 4h10l6 6v10H4z" />
-        <path d="M14 4v6h6" />
-      </svg>
-    ),
-  },
   vault: {
     to: "/vault",
     labelKey: "nav.vault",
@@ -206,19 +191,20 @@ const NAV: Record<NavId, NavEntry> = {
    different cuts of the same catalogue, so a destination can never exist in one
    and be missing from the other:
 
-     sidebar primary    Cockpit ⌘1, Mission board ⌘2, Calendar ⌘3, Workstation ⌘4,
-                        then Vault — above the rule, directly under Workstation
+     sidebar primary    Cockpit ⌘1, Mission board ⌘2, Calendar ⌘3, Vault
      sidebar secondary  Agents, Settings (only these two fall below the rule)
-     bottom bar         Cockpit, Board, Chrono, Station
-     drawer (phones)    Vault, Agents, People, Settings
+     bottom bar         Cockpit, Board, Chrono, Vault
+     drawer (phones)    Agents, People, Settings
 
-   The phone bar deliberately stops at four: everything beyond the daily
-   destinations lives in the top-left drawer. People keeps a home in that
-   drawer only — the approved shell lists nothing between Agents and Settings. */
-const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "workspace", "vault"];
+   Vault replaces the removed Workstation cell in the phone bar, while the
+   drawer keeps the account-scoped destinations only. The phone bar
+   deliberately stops at four: everything beyond the daily destinations lives in
+   the top-left drawer. People keeps a home in that drawer only — the approved
+   shell lists nothing between Agents and Settings. */
+const SIDEBAR_PRIMARY: NavId[] = ["cockpit", "board", "chronology", "vault"];
 const SIDEBAR_SECONDARY: NavId[] = ["agents", "settings"];
-const BOTTOM_BAR: NavId[] = ["cockpit", "board", "chronology", "workspace"];
-const DRAWER: NavId[] = ["vault", "agents", "people", "settings"];
+const BOTTOM_BAR: NavId[] = ["cockpit", "board", "chronology", "vault"];
+const DRAWER: NavId[] = ["agents", "people", "settings"];
 
 /* The route catalogue used to resolve the topbar title: every destination the
    shell knows, including the ones without a sidebar row (People), so a page
@@ -227,15 +213,14 @@ const ALL_NAV: NavId[] = [
   "cockpit",
   "board",
   "chronology",
-  "workspace",
   "vault",
   "agents",
   "people",
   "settings",
 ];
 
-/* ⌘1…4 belong to the four modules; Vault carries no digit, so the shortcut
-   list is derived from the entries that actually print a chip. */
+/* ⌘1…3 belong to the three digit-shortcut destinations; Vault carries no
+   digit, so the shortcut list is derived from the entries that print a chip. */
 const SHORTCUT_NAV: NavId[] = SIDEBAR_PRIMARY.filter((id) => Boolean(NAV[id].shortcut));
 
 /* /calendar stays a working alias of the chronology page; the topbar title has
@@ -394,7 +379,7 @@ export function Shell() {
     if (!compact) setMenuOpen(false);
   }, [compact]);
 
-  /* Deck shortcuts: ⌘/Ctrl+1…4 jump to the four daily destinations, ⌘K (or
+  /* Deck shortcuts: ⌘/Ctrl+1…3 jump to the three digit destinations, ⌘K (or
      Ctrl+K on Windows/Linux) raises the jump palette. Bound on window so they
      work from any page; a page's own handler still runs first. */
   useEffect(() => {
@@ -556,7 +541,8 @@ export function Shell() {
         </div>
 
         <nav className="fc-nav" aria-label={t("nav.sections")}>
-          {/* primary: the four daily destinations, each with its ⌘ digit */}
+          {/* primary: the four daily destinations, the first three with their
+              ⌘ digit */}
           {SIDEBAR_PRIMARY.map((id) => navRow(id, "sidebar"))}
           <div className="fc-nav-sep" role="presentation" />
           {/* secondary: account-scoped destinations, behind the rule */}
@@ -671,7 +657,7 @@ export function Shell() {
         <SwUpdateBadge />
       </main>
 
-      {/* Phones only: five cells, the centre one (Cockpit) raised and filled. */}
+      {/* Phones only: four cells, the first (Cockpit) raised and filled. */}
       <nav className="bottom-nav" aria-label={t("nav.sections")}>
         {BOTTOM_BAR.map((id) => {
           const item = NAV[id];

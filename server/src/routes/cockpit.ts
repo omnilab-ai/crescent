@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { and, asc, desc, ne, gte, lte, lt, or, sql, count, eq, isNull, inArray, notInArray } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { activityLog, agents, boards, cards, events, messages, pageAttachments, pages, spaces, userPrefs } from "../db/schema.js";
+import { activityLog, agents, boards, cards, events, messages, spaces, userPrefs } from "../db/schema.js";
 import { requireUserSession } from "../middleware/session.js";
 import { loadClosedStatusKeys, loadStatusesByBoard } from "../lib/statuses.js";
 import type { AppEnv } from "../lib/types.js";
@@ -66,20 +66,6 @@ function validZone(zone: string | undefined | null): string | null {
     return zone;
   } catch {
     return null;
-  }
-}
-
-/** "YYYY-MM-DD" for the day `at` falls on in `zone`. */
-function dayKeyInZone(at: Date, zone: string): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: zone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(at);
-  } catch {
-    return at.toISOString().slice(0, 10);
   }
 }
 
@@ -341,47 +327,6 @@ cockpitRoutes.get("/cockpit", async (c) => {
   }
   const newTasksWeek = newTasksSeries.reduce((sum, day) => sum + day.n, 0);
 
-  /* The Library tile reads the workstation's own tables: how many pages exist,
-     how many were touched in the last week, and how many files hang off them.
-     Counted here so the deck stays one request. */
-  const librarySince = new Date(now.getTime() - 7 * DAY_MS);
-  const [libraryPages] = await db.select({ n: count() }).from(pages);
-  const [libraryEdited] = await db
-    .select({ n: count() })
-    .from(pages)
-    .where(gte(pages.updatedAt, librarySince));
-  const [libraryFiles] = await db.select({ n: count() }).from(pageAttachments);
-
-  /* The Library tile's line chart: pages created or edited per day, straight
-     off the append-only activity trail. Bucketed in the zone the client's day
-     keys use, so the chart's days line up with the calendar tiles beside it. */
-  const sparkZone = validZone(c.req.query("tz")) ?? timeZone;
-  const docsSince = new Date(now.getTime() - 8 * DAY_MS);
-  const docsDayExpr = sql`date_trunc('day', ${activityLog.createdAt} AT TIME ZONE ${sparkZone})`;
-  const docsRows = await db
-    .select({
-      day: sql<string>`to_char(${docsDayExpr}, 'YYYY-MM-DD')`.as("day"),
-      n: count(),
-    })
-    .from(activityLog)
-    .where(
-      and(
-        eq(activityLog.section, "docs"),
-        inArray(activityLog.action, ["create", "update"]),
-        gte(activityLog.createdAt, docsSince)
-      )
-    )
-    // by output ordinal: the expression carries a bound zone parameter, and
-    // repeating it would make Postgres read two different parameters.
-    .groupBy(sql`1`);
-  const docsByDay = new Map(docsRows.map((row) => [row.day, Number(row.n) || 0]));
-  const librarySeries: { date: string; n: number }[] = [];
-  for (let back = 6; back >= 0; back -= 1) {
-    const key = dayKeyInZone(new Date(now.getTime() - back * DAY_MS), sparkZone);
-    librarySeries.push({ date: key, n: docsByDay.get(key) ?? 0 });
-  }
-
-
   return c.json({
     now: now.toISOString(),
     timezone: timeZone,
@@ -417,14 +362,6 @@ cockpitRoutes.get("/cockpit", async (c) => {
     reminders: reminderCardRows,
     /* "New tasks this week" — a rolling 7-day count plus its per-day series. */
     new_tasks: { week: newTasksWeek, series: newTasksSeries },
-    /* Workstation library totals for the Library tile. */
-    library: {
-      pages: Number(libraryPages?.n ?? 0),
-      edited_this_week: Number(libraryEdited?.n ?? 0),
-      files: Number(libraryFiles?.n ?? 0),
-      /* Pages created/edited per day over the same 7 days (activity_log). */
-      series: librarySeries,
-    },
     telemetry: { window_hours: TELEMETRY_HOURS, agents: telemetry },
   });
 });

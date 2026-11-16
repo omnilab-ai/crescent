@@ -12,6 +12,7 @@ import { EventTagsField, type EventTagsLabels } from "../components/EventTags";
 import { LinksSection } from "../components/LinkChips";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useI18n } from "../i18n";
+import { useAuth } from "../hooks/useAuth";
 import {
   CAL_CSS,
   CalEditor,
@@ -137,6 +138,8 @@ const VIEW_LABELS: Record<CalView, string> = {
 };
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/* One-letter mini-month headers, indexed by Date#getDay() (Sunday = 0). */
+const MINI_WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
@@ -156,6 +159,15 @@ function monthBounds(view: Date): { days: number; lead: number } {
   const m = view.getMonth();
   const days = new Date(y, m + 1, 0).getDate();
   return { days, lead: new Date(y, m, 1).getDay() };
+}
+
+/**
+ * How many cells the first row of a month is pushed right, measured from the
+ * account's first day of week (0 = Sunday, 1 = Monday). `dayOfWeek` comes from
+ * Date#getDay(), so the header and the lead are always derived the same way.
+ */
+function weekLead(dayOfWeek: number, firstDay: number): number {
+  return (dayOfWeek - firstDay + 7) % 7;
 }
 
 /**
@@ -414,6 +426,27 @@ const PAGE_CSS = `
   white-space: nowrap;
 }
 .fc-head-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* first day of week — label + the page's own .ce-switch, one control.
+   The hit area carries the padding so the 34x19 track keeps its look while
+   the whole row is a comfortable target on a phone. */
+.fc-weekstart-hit {
+  display: inline-flex; align-items: center; gap: 8px;
+  margin: 0 0 3px 0; padding: 3px 4px; border: 0; border-radius: 7px;
+  background: none; color: var(--fc-ink-2); font: inherit; cursor: pointer;
+  transition: background 0.16s ease;
+}
+.fc-weekstart-hit:hover { background: var(--fc-b); }
+.fc-weekstart-hit:focus-visible { outline: 2px solid var(--fc-cyan); outline-offset: 1px; }
+.fc-weekstart-lbl {
+  font-family: var(--frost-mono); font-size: 9px; font-weight: 600;
+  letter-spacing: 0.16em; text-transform: uppercase; color: var(--fc-ink-3);
+}
+.fc-weekstart-val {
+  font-family: var(--frost-mono); font-size: 10px; font-weight: 600;
+  letter-spacing: 0.12em; text-transform: uppercase; color: var(--fc-ink-2);
+  min-width: 62px; text-align: left;
+}
 
 /* segmented view switch — the active segment is the only filled block */
 .fc-segmented {
@@ -1033,6 +1066,8 @@ button.fc-dp-ev:focus-visible { outline: 2px solid var(--fc-cyan); outline-offse
   .fc-dp-foot { padding: 10px 12px 12px; flex-wrap: wrap; }
   .fc-dp-chip { display: none; }
   .fc-head-actions { width: 100%; }
+  /* week-start control keeps a 44px tap row while the track stays 34x19 */
+  .fc-weekstart-hit { min-height: 44px; padding: 3px 6px; margin-bottom: 0; }
   .fc-segmented { flex: 1 1 auto; }
   /* MONTH / WEEK / LIST — full 44px rows, still three equal segments */
   .fc-segmented button {
@@ -1181,6 +1216,18 @@ function newPaletteId(): string {
 
 export function CalendarPage() {
   const { t } = useI18n();
+  const { user, updateProfile } = useAuth();
+  /* First day of the calendar week comes from users.week_start (0 = Sunday,
+     1 = Monday — the server default, so an answer without the field, or an
+     older payload, still reads Monday-first). A flip paints immediately from
+     this draft and the account value takes over once the PATCH resolves; a
+     failed save drops the draft, which reverts the whole page at once. */
+  const [weekStartDraft, setWeekStartDraft] = useState<0 | 1 | null>(null);
+  const [weekStartError, setWeekStartError] = useState(false);
+  const firstDay = weekStartDraft ?? (user?.weekStart === 0 ? 0 : 1);
+  useEffect(() => {
+    setWeekStartDraft(null);
+  }, [user?.weekStart]);
   /* ---------- deep links: /calendar?date=YYYY-MM-DD&event=<uuid> ---------- */
   const [searchParams, setSearchParams] = useSearchParams();
   /* Link chips inside the editor navigate the SPA like CardPeek's do. */
@@ -1492,33 +1539,35 @@ export function CalendarPage() {
 
   /** Whole visible grid: always full weeks, out-of-month days kept quiet. */
   const cells = useMemo<{ key: string; day: number; out: boolean }[]>(() => {
-    /* The board's columns are Monday-first (the weekdays prop starts at Monday),
-       so the lead into the first row is Monday-based. A Sunday-based lead painted
-       every first row one column to the right and numbered each row's week one
-       week low. */
-    const leadMon = (lead + 6) % 7;
-    const total = Math.ceil((leadMon + days) / 7) * 7;
-    const start = new Date(year, month, 1 - leadMon);
+    /* The board's first column is `firstDay` (users.week_start) and the
+       weekday header is rendered from that same value, so the lead into the
+       first row is measured from it too. A lead measured from the wrong day
+       paints every first row one column off and numbers each row's week one
+       week low — the header and the lead must never disagree. */
+    const leadFirst = weekLead(lead, firstDay);
+    const total = Math.ceil((leadFirst + days) / 7) * 7;
+    const start = new Date(year, month, 1 - leadFirst);
     return Array.from({ length: total }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       return { key: dateKey(d), day: d.getDate(), out: d.getMonth() !== month };
     });
-  }, [year, month, lead, days]);
+  }, [year, month, lead, days, firstDay]);
 
   /** The seven days of the week that holds the selected day. */
   const weekDays = useMemo(() => {
     const base = parseDateKey(selectedDay) ?? new Date();
-    // Monday-first, same as weekRawDays: grid and week's occurrence map must share the week or the grid renders empty.
+    // Same first day as weekRawDays: the grid and the week's occurrence map
+    // must share the week or the grid renders empty.
     const start = new Date(
       base.getFullYear(),
       base.getMonth(),
-      base.getDate() - ((base.getDay() + 6) % 7),
+      base.getDate() - weekLead(base.getDay(), firstDay),
     );
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       return { date: d, key: dateKey(d) };
     });
-  }, [selectedDay]);
+  }, [selectedDay, firstDay]);
 
   /** Occurrences for the week — a week may reach into the neighbouring month. */
   const weekOccurrences = useMemo(() => {
@@ -1617,6 +1666,22 @@ export function CalendarPage() {
     // The agenda may have been scrolled months away: bring today into view
     // once its window has loaded.
     if (view === "list") requestAgendaJump(dateKey(now));
+  };
+
+  /**
+   * Flip the calendar's first day of week. The page repaints from the draft
+   * immediately; the PATCH is what makes it survive a reload and another
+   * device. A rejected save drops the draft and says so, so the switch never
+   * claims a preference the account does not hold.
+   */
+  const toggleWeekStart = () => {
+    const next: 0 | 1 = firstDay === 1 ? 0 : 1;
+    setWeekStartDraft(next);
+    setWeekStartError(false);
+    updateProfile({ weekStart: next }).catch(() => {
+      setWeekStartDraft(null);
+      setWeekStartError(true);
+    });
   };
 
   /* ---------- draft + persistence ---------- */
@@ -1863,18 +1928,24 @@ export function CalendarPage() {
   /** Click-through coordinates the week item type deliberately does not carry. */
   const weekRowIndex = new Map<string, { eventId?: string | number; dayKey: string }>();
 
-  /** Monday-first, because the board's columns and the week grid share a week. */
-  const weekGridDows = [1, 2, 3, 4, 5, 6, 0].map((d) => WEEKDAYS[d]);
+  /**
+   * Full weekday names in column order, and the mini-month's one-letter row.
+   * The board header, the week grid's column labels and both mini months all
+   * start on the account's first day, so a flipped setting moves them together
+   * with the day cells.
+   */
+  const weekDayLabels = Array.from({ length: 7 }, (_, i) => WEEKDAYS[(firstDay + i) % 7]);
+  const miniWeekdayLabels = Array.from({ length: 7 }, (_, i) => MINI_WEEKDAYS[(firstDay + i) % 7]);
 
   const weekRawDays = (() => {
     const base = parseDateKey(selectedDay) ?? new Date();
-    const monday = new Date(
+    const start = new Date(
       base.getFullYear(),
       base.getMonth(),
-      base.getDate() - ((base.getDay() + 6) % 7),
+      base.getDate() - weekLead(base.getDay(), firstDay),
     );
     return Array.from({ length: 7 }, (_, i) => {
-      const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+      const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = dateKey(date);
       return {
         date,
@@ -1939,7 +2010,7 @@ export function CalendarPage() {
       }),
   }));
 
-  const weekFigures = weekStats(weekGridDays, weekGridDows);
+  const weekFigures = weekStats(weekGridDays, weekDayLabels, firstDay);
 
   /**
    * The new copy the redesign adds. The rest of the page keeps its translated
@@ -1991,16 +2062,16 @@ export function CalendarPage() {
   const AGENDA_SPAN = 14;
 
   /**
-   * The strip starts on the Monday of the selected day's week (the same Monday
-   * the week grid and the month board start on) and runs 14 days, so a click
-   * inside the strip never reflows the strip under the pointer.
+   * The strip starts on the first day of the selected day's week (the same
+   * week start the week grid and the month board use) and runs 14 days, so a
+   * click inside the strip never reflows the strip under the pointer.
    */
   const agendaWindowStart = (() => {
     const base = parseDateKey(selectedDay) ?? new Date();
     return new Date(
       base.getFullYear(),
       base.getMonth(),
-      base.getDate() - ((base.getDay() + 6) % 7),
+      base.getDate() - weekLead(base.getDay(), firstDay),
     );
   })();
 
@@ -2105,9 +2176,9 @@ export function CalendarPage() {
     const base = selectedDate ?? viewDate;
     const y = base.getFullYear();
     const m = base.getMonth();
-    const leadMon = (new Date(y, m, 1).getDay() + 6) % 7;
-    const total = Math.ceil((leadMon + new Date(y, m + 1, 0).getDate()) / 7) * 7;
-    const start = new Date(y, m, 1 - leadMon);
+    const leadFirst = weekLead(new Date(y, m, 1).getDay(), firstDay);
+    const total = Math.ceil((leadFirst + new Date(y, m + 1, 0).getDate()) / 7) * 7;
+    const start = new Date(y, m, 1 - leadFirst);
     const miniDays: CalMiniDay[] = Array.from({ length: total }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = dateKey(d);
@@ -2121,7 +2192,7 @@ export function CalendarPage() {
       };
     });
     return { label: `${MONTH_NAMES[m]} ${y}`, days: miniDays };
-  }, [selectedDate, selectedDay, todayKey, agendaOccurrences, viewDate]);
+  }, [selectedDate, selectedDay, todayKey, agendaOccurrences, viewDate, firstDay]);
 
   const agendaLabels = {
     agenda: "Agenda",
@@ -2437,6 +2508,27 @@ export function CalendarPage() {
               </svg>
             </button>
           </div>
+          {/* First day of week lives here, in the calendar itself, not in
+              Settings: flipping it re-lays the month grid, the week grid and
+              the agenda from the same `firstDay`. */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={firstDay === 0}
+            aria-label={`${t("cal.weekStart.label")}: ${
+              firstDay === 0 ? t("cal.weekStart.sunday") : t("cal.weekStart.monday")
+            }`}
+            className="fc-weekstart-hit"
+            onClick={toggleWeekStart}
+          >
+            <span className="fc-weekstart-lbl">{t("cal.weekStart.label")}</span>
+            <span className={`ce-switch${firstDay === 0 ? " on" : ""}`} aria-hidden="true">
+              <i />
+            </span>
+            <span className="fc-weekstart-val">
+              {firstDay === 0 ? t("cal.weekStart.sunday") : t("cal.weekStart.monday")}
+            </span>
+          </button>
         </div>
 
         <div className="fc-head-actions">
@@ -2491,6 +2583,12 @@ export function CalendarPage() {
         </div>
       )}
 
+      {weekStartError && (
+        <p className="fc-link-note" role="alert">
+          {t("cal.weekStart.failed")}
+        </p>
+      )}
+
       {linkNotice && (
         <p className="fc-link-note" role="status">
           {linkNotice}
@@ -2506,7 +2604,7 @@ export function CalendarPage() {
             monthName={MONTH_NAMES[month]}
             year={year}
             subLine={boardSubLine}
-            weekdays={[1, 2, 3, 4, 5, 6, 0].map((d) => WEEKDAYS[d])}
+            weekdays={weekDayLabels}
             weekHeadLabel={t("cal.month.weekShort")}
             days={boardDays}
             selectedKey={selectedDay}
@@ -2538,10 +2636,10 @@ export function CalendarPage() {
           <CalWeekGrid
             rangeTitle={weekRangeTitle}
             subLine={weekSubLine}
-            dows={weekGridDows}
+            dows={weekDayLabels}
             days={weekGridDays}
             miniMonthLabel={`${MONTH_NAMES[month]} ${year}`}
-            miniWeekdays={["M", "T", "W", "T", "F", "S", "S"]}
+            miniWeekdays={miniWeekdayLabels}
             miniDays={weekMiniDays}
             layersLabel={weekLabels.layers}
             layersHint={weekLabels.layersHint}
@@ -2592,7 +2690,7 @@ export function CalendarPage() {
             jumpTo={agendaJump}
             onVisibleDay={selectDayFromAgendaScroll}
             miniMonthLabel={agendaMini.label}
-            miniWeekdays={["M", "T", "W", "T", "F", "S", "S"]}
+            miniWeekdays={miniWeekdayLabels}
             miniDays={agendaMini.days}
             onMiniPrev={() => stepAgendaMonth(-1)}
             onMiniNext={() => stepAgendaMonth(1)}

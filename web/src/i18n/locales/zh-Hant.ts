@@ -142,6 +142,12 @@ const zhHant: LocaleMessages = {
   },
   cal: {
     view: { month: "月", week: "週", agenda: "行程" },
+    weekStart: {
+      label: "每週起始日",
+      monday: "星期一",
+      sunday: "星期日",
+      failed: "無法儲存每週起始日。",
+    },
     week: {
       categories: "分類",
       categoriesHint: "勾選以在週檢視中顯示",

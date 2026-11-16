@@ -8,6 +8,7 @@ import {
   numeric,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -121,6 +122,12 @@ export const users = pgTable("users", {
   locale: text("locale"),
   /** Account-default IANA timezone; NULL = follow the browser. */
   timezone: text("timezone"),
+  /**
+   * First day of the calendar week: 0 = Sunday, 1 = Monday. Never NULL — the
+   * default of 1 preserves the Monday-first behaviour every existing account
+   * had before the switch existed.
+   */
+  weekStart: smallint("week_start").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -315,10 +322,20 @@ export const recurringTasks = pgTable(
     assignees: jsonb("assignees").$type<string[]>().default(sql`'[]'::jsonb`).notNull(),
     rule: text("rule").$type<RepeatRule>().notNull(),
     interval: integer("interval").default(1).notNull(),
-    /** 0=Sun..6=Sat, used by weekly / monthly-weekday. */
+    /** 0=Sun..6=Sat on the Hong Kong calendar, used by weekly / monthly-weekday. */
     weekday: integer("weekday"),
     /** 1=first..5=fifth, -1=last, used by monthly-weekday. */
     occurrence: integer("occurrence"),
+    /**
+     * The rule's clock, on the HONG KONG calendar: minutes after 00:00 HKT.
+     * 540 = 09:00 HKT. Stored explicitly because a series' time of day must
+     * not be an accident of when the template happened to be created.
+     */
+    atMinutes: integer("at_minutes").default(540).notNull(),
+    /** Day of month on the Hong Kong calendar, 1..31. Monthly and yearly only. */
+    dayOfMonth: integer("day_of_month"),
+    /** Month on the Hong Kong calendar, 1..12. Yearly only. */
+    monthOfYear: integer("month_of_year"),
     /** End of the series (inclusive UTC day). Null = never ends. */
     until: timestamp("until", { withTimezone: true }),
     /** First scheduled occurrence; computed, never user-typed. */
@@ -338,6 +355,15 @@ export const recurringTasks = pgTable(
     check(
       "recurring_tasks_rule_chk",
       sql`${t.rule} in ('none','daily','weekly','monthly','monthly-weekday','yearly')`
+    ),
+    check("recurring_tasks_at_minutes_chk", sql`${t.atMinutes} between 0 and 1439`),
+    check(
+      "recurring_tasks_dom_chk",
+      sql`${t.dayOfMonth} is null or ${t.dayOfMonth} between 1 and 31`
+    ),
+    check(
+      "recurring_tasks_moy_chk",
+      sql`${t.monthOfYear} is null or ${t.monthOfYear} between 1 and 12`
     ),
   ]
 );
@@ -653,16 +679,24 @@ export type PageEntryColumn = {
   /** Only select columns carry an option list. */
   options?: string[];
 };
-/** `pages.data` for kind=table. Cell values are always strings on the wire. */
+/** `pages.data` for kind=table, and the field definitions of a ledger. Cell
+ *  values are always strings on the wire. A ledger's rows live in ledger_rows;
+ *  a legacy table's rows still live here until migrateLedgerRows promotes
+ *  them (the jsonb is kept as the rollback). */
 export type PageEntryData = {
   columns: PageEntryColumn[];
   rows: Record<string, string>[];
 };
 
 /**
- * Workstation entries. One row is one file: a markdown note, an HTML fragment,
- * an image or a table. Prose lives in `body`; a folder is a slash path column,
- * so the rail's tree is derived from the rows and never stored client-side.
+ * Workstation entries. One row is one node: a markdown note, an HTML fragment,
+ * an image, a table/ledger or a folder. `parent_id` is the tree — membership
+ * is never derived from `folder` any more. The path agents and search read
+ * (`/Tokyo Trip/Booking/Bookings`) is computed by walking `parent_id` (see
+ * lib/nodePath.ts), so a rename writes nothing on a descendant.
+ *
+ * `folder` is a legacy denormalised slash label kept for rollback and the
+ * untouched legacy read paths; node routes never write it for membership.
  * `content` is the frozen legacy block array; the entry model does not read or
  * write it.
  */
@@ -680,13 +714,17 @@ export const pages = pgTable(
       .$type<unknown[]>()
       .default(sql`'[]'::jsonb`)
       .notNull(),
-    /** text | html | image | table. */
+    /** text | html | image | table | folder | ledger. */
     kind: text("kind").notNull().default("text"),
-    /** Slash path, '' = root, at most three segments. Never used for membership. */
+    /**
+     * Legacy slash path, '' = root. Denormalised label only: the tree is
+     * `parent_id`, and no node route writes this column.
+     */
     folder: text("folder").notNull().default(""),
     /** Markdown (text), HTML fragment (html), or a caption (image/table). */
     body: text("body").notNull().default(""),
-    /** kind=table only. */
+    /** kind=table (legacy rows) or ledger (field definitions; rows are in
+     *  ledger_rows). Never both: a ledger's rows are promoted out of here. */
     data: jsonb("data").$type<PageEntryData | null>(),
     /** kind=image only: the attachment row that holds the bytes. */
     mediaId: uuid("media_id").references((): AnyPgColumn => pageAttachments.id, {
@@ -703,9 +741,16 @@ export const pages = pgTable(
   },
   (t) => [
     index("pages_space_idx").on(t.spaceId),
+    // The tree's read path: children of one parent in visual order.
+    index("pages_space_parent_position_idx").on(t.spaceId, t.parentId, t.position),
+    // Kept on purpose: GET /pages and /pages/search still order by
+    // (folder, position, created_at) until the legacy column is retired.
     index("pages_space_folder_idx").on(t.spaceId, t.folder, t.position),
     index("pages_updated_idx").on(t.updatedAt.desc()),
-    check("pages_kind_chk", sql`${t.kind} in ('text','html','image','table')`),
+    check(
+      "pages_kind_chk",
+      sql`${t.kind} in ('text','html','image','table','folder','ledger')`
+    ),
     check(
       "pages_folder_chk",
       sql`${t.folder} = '' or (
@@ -720,9 +765,45 @@ export const pages = pgTable(
 );
 
 /**
- * Marker rows for workstation folders. Membership is never stored here: the
- * rail derives it from `pages.folder`. This table exists so a folder with no
- * entries can still exist, and so a rename has a target row.
+ * One row of a ledger (`pages.kind = 'ledger'`, and legacy `kind = 'table'`).
+ * The row is the addressable unit: `fields` is keyed by the ledger's field key
+ * (`pages.data.columns[].key`), so `PATCH /ledgers/:id/rows/:rid` rewrites one
+ * key of one row and two agents editing different rows never collide.
+ *
+ * `rev` is the row's own optimistic-concurrency counter, independent of the
+ * owning page's `rev`. The FK cascades the rows with the page (and with the
+ * whole subtree, because `pages.parent_id` cascades first).
+ *
+ * Field definitions are not stored here: they stay in `pages.data.columns`
+ * (the schema the ledger was created with), so dropping a field never rewrites
+ * row data in place.
+ */
+export const ledgerRows = pgTable(
+  "ledger_rows",
+  {
+    id: uuid("id").default(sql`gen_random_uuid()`).primaryKey(),
+    pageId: uuid("page_id")
+      .notNull()
+      .references((): AnyPgColumn => pages.id, { onDelete: "cascade" }),
+    position: doublePrecision("position").default(0).notNull(),
+    /** Cell values keyed by field key. */
+    fields: jsonb("fields")
+      .$type<Record<string, string>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    /** Optimistic concurrency for this row alone. */
+    rev: integer("rev").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("ledger_rows_page_position_idx").on(t.pageId, t.position)]
+);
+
+/**
+ * Legacy marker rows for workstation folders. Membership is never stored here:
+ * the old rail derived it from `pages.folder`. Superseded by nodes of
+ * `pages.kind = 'folder'` (see POST /nodes); kept while the legacy folder
+ * routes still read it, and not written by any node route.
  */
 export const workstationFolders = pgTable("workstation_folders", {
   path: text("path").primaryKey(),

@@ -142,6 +142,12 @@ const de: LocaleMessages = {
   },
   cal: {
     view: { month: "Monat", week: "Woche", agenda: "Agenda" },
+    weekStart: {
+      label: "Woche beginnt",
+      monday: "Montag",
+      sunday: "Sonntag",
+      failed: "Der Wochenbeginn konnte nicht gespeichert werden.",
+    },
     week: {
       categories: "Kategorien",
       categoriesHint: "Anhaken für die Woche",

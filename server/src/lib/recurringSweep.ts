@@ -132,7 +132,10 @@ export async function materialiseDueRecurringTasks(now: Date = new Date()): Prom
           template.rule as RepeatRule,
           template.interval,
           template.weekday,
-          template.occurrence
+          template.occurrence,
+          template.dayOfMonth,
+          template.monthOfYear,
+          template.atMinutes
         );
         const ended = isPastUntil(following, template.until);
         await tx

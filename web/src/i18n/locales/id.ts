@@ -142,6 +142,12 @@ const id: LocaleMessages = {
   },
   cal: {
     view: { month: "Bulan", week: "Minggu", agenda: "Agenda" },
+    weekStart: {
+      label: "Awal minggu",
+      monday: "Senin",
+      sunday: "Hari Minggu",
+      failed: "Awal minggu tidak dapat disimpan.",
+    },
     week: {
       categories: "Kategori",
       categoriesHint: "Centang untuk tampil di minggu",

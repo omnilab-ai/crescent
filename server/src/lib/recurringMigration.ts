@@ -16,7 +16,7 @@
 import { and, eq, isNotNull, isNull, ne } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { cards, recurringTasks, type RepeatRule } from "../db/schema.js";
-import { isPastUntil, nextOccurrence } from "./recurrence.js";
+import { isPastUntil, nextOccurrence, toRuleCalendar } from "./recurrence.js";
 
 export async function migrateRecurringCards(now: Date = new Date()): Promise<number> {
   return db.transaction(async (tx) => {
@@ -38,14 +38,28 @@ export async function migrateRecurringCards(now: Date = new Date()): Promise<num
       if (rule === "none") continue;
 
       // The card IS the first occurrence: its own due date when it has one,
-      // otherwise the moment of migration.
+      // otherwise the moment of migration. The rule parts are derived from
+      // that instant on the HKT calendar (not from the column default), so a
+      // migrated series keeps the time of day and day of month it already has.
       const occurrenceAt = card.dueDate ?? now;
+      const ruleDate = toRuleCalendar(occurrenceAt);
+      const atMinutes = ruleDate.getUTCHours() * 60 + ruleDate.getUTCMinutes();
+      const dayOfMonth = rule === "monthly" || rule === "yearly" ? ruleDate.getUTCDate() : null;
+      const monthOfYear = rule === "yearly" ? ruleDate.getUTCMonth() + 1 : null;
+      const weekday =
+        rule === "weekly" || rule === "monthly-weekday"
+          ? card.repeatWeekday ?? ruleDate.getUTCDay()
+          : null;
+      const occurrence = rule === "monthly-weekday" ? card.repeatOccurrence ?? 1 : null;
       const following = nextOccurrence(
         occurrenceAt,
         rule,
         card.repeatInterval,
-        card.repeatWeekday,
-        card.repeatOccurrence
+        weekday,
+        occurrence,
+        dayOfMonth,
+        monthOfYear,
+        atMinutes
       );
 
       const [template] = await tx
@@ -60,8 +74,11 @@ export async function migrateRecurringCards(now: Date = new Date()): Promise<num
           assignees: card.assignees ?? [],
           rule,
           interval: card.repeatInterval,
-          weekday: rule === "weekly" || rule === "monthly-weekday" ? card.repeatWeekday : null,
-          occurrence: rule === "monthly-weekday" ? card.repeatOccurrence ?? 1 : null,
+          weekday,
+          occurrence,
+          atMinutes,
+          dayOfMonth,
+          monthOfYear,
           until: card.repeatUntil,
           startsAt: occurrenceAt,
           nextAt: following,

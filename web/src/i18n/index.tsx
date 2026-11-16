@@ -135,7 +135,6 @@ export interface NavMessages {
   jumpKind: {
     card: string;
     event: string;
-    page: string;
     agent: string;
   };
   /** Sidebar brand kicker under the product name. */
@@ -389,6 +388,13 @@ export interface CalMessages {
     month: string;
     week: string;
     agenda: string;
+  };
+  /** First-day-of-week switch in the calendar header. */
+  weekStart: {
+    label: string;
+    monday: string;
+    sunday: string;
+    failed: string;
   };
   /** Week view's left filter panel. */
   week: {
@@ -912,14 +918,13 @@ export const EN: Messages = {
       people: "Crew",
       settings: "Settings",
     },
-    jump: "Jump to card, event, page or agent",
-    jumpAria: "Search cards, events, pages and agents",
+    jump: "Jump to card, event or agent",
+    jumpAria: "Search cards, events and agents",
     jumpEmpty: "No matches",
     jumpHint: "Keep typing — two characters minimum",
     jumpKind: {
       card: "Card",
       event: "Event",
-      page: "Page",
       agent: "Agent",
     },
     brandKicker: "Command deck",
@@ -1047,7 +1052,7 @@ export const EN: Messages = {
     memoBoardEmpty: "Click anywhere on the board to place one.",
     memoBoardEmptyMobile: "Tap + above to add your first memo.",
     flightPlan: "Today’s flight plan",
-    blocksBooked: "{{count}} blocks · {{hours}}h {{minutes}}m booked",
+    blocksBooked: "{{hours}}h {{minutes}}m booked",
     openCalendar: "Open Chronology",
     planEmpty: "Nothing on the flight plan today.",
     tileBooked: "Booked today",
@@ -1143,6 +1148,12 @@ export const EN: Messages = {
       month: "Month",
       week: "Week",
       agenda: "Agenda",
+    },
+    weekStart: {
+      label: "Week starts",
+      monday: "Monday",
+      sunday: "Sunday",
+      failed: "Could not save the first day of the week.",
     },
     week: {
       categories: "Categories",

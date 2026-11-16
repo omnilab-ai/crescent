@@ -142,6 +142,12 @@ const hi: LocaleMessages = {
   },
   cal: {
     view: { month: "माह", week: "सप्ताह", agenda: "एजेंडा" },
+    weekStart: {
+      label: "सप्ताह शुरू होता है",
+      monday: "सोमवार",
+      sunday: "रविवार",
+      failed: "सप्ताह का पहला दिन सहेजा नहीं जा सका।",
+    },
     week: {
       categories: "श्रेणियाँ",
       categoriesHint: "सप्ताह में दिखाने के लिए टिक करें",

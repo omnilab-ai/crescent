@@ -583,13 +583,10 @@ export function CockpitPage() {
     };
   }, [memos]);
 
-  const library = data?.library;
-
   /* ---------- the stat strip's 7-day lines ----------
-     Three series, each a straight reading of stored rows on the same 7 days:
+     Two series, each a straight reading of stored rows on the same 7 days:
        booked  — minutes of timed blocks per day (the flight plan's own rows)
        created — cards created per day, the server's new_tasks series
-       library — pages created/edited per day, counted off activity_log
      A day with nothing on it is a 0, never skipped, and nothing is smoothed. */
   const sparks = useMemo(() => {
     const booked = weekKeys.map((key) =>
@@ -601,13 +598,11 @@ export function CockpitPage() {
       )
     );
     const createdByDay = new Map((data?.new_tasks?.series ?? []).map((day) => [day.date, day.n]));
-    const libraryByDay = new Map((library?.series ?? []).map((day) => [day.date, day.n]));
     return {
       booked,
       created: weekKeys.map((key) => createdByDay.get(key) ?? 0),
-      library: weekKeys.map((key) => libraryByDay.get(key) ?? 0),
     };
-  }, [weekKeys, weekBlocks, data, library]);
+  }, [weekKeys, weekBlocks, data]);
 
   /* ---------- stats ---------- */
 
@@ -1146,22 +1141,6 @@ export function CockpitPage() {
             <Spark points={sparks.created} tone="teal" />
           </div>
 
-          <div className="ck-stat ck-stat--violet">
-            <span className="ck-stat-bar" aria-hidden="true" />
-            <span className="ck-stat-k">{t("cockpit.tileLibrary")}</span>
-            <span className="ck-stat-val">
-              {(library?.pages ?? 0).toLocaleString(locale)}
-              <small>{t("cockpit.unitPages")}</small>
-            </span>
-            <span className="ck-stat-sub">
-              {t("cockpit.tileEdited", {
-                edited: library?.edited_this_week ?? 0,
-                files: library?.files ?? 0,
-              })}
-            </span>
-            <Spark points={sparks.library} tone="violet" />
-          </div>
-
           {/* The only tile that is a control: it opens the memo board. */}
           <button
             type="button"
@@ -1560,7 +1539,7 @@ function FlightPlan({
       <header className="ck-panel-head">
         <span className="ck-panel-title">{t("cockpit.flightPlan")}</span>
         <span className="ck-panel-meta">
-          {t("cockpit.blocksBooked", { count: blocks.length, hours, minutes })}
+          {t("cockpit.blocksBooked", { hours, minutes })}
         </span>
         <button type="button" className="ck-link" onClick={onOpenCalendar}>
           {t("cockpit.openCalendar")}
@@ -1865,11 +1844,21 @@ function QueuePanel({
 
       {/* The rule strip: one chip per sheet, each showing its live summary. */}
       <div className="ck-q-rules">
-        <button type="button" className="ck-q-chip" onClick={() => setSheet("filter")}>
-          {t("cockpit.queueShows")} <b>{showsText}</b>
+        <button
+          type="button"
+          className={`ck-q-chip${hasActiveFilters ? " is-armed" : " is-idle"}`}
+          onClick={() => setSheet("filter")}
+        >
+          <span className="ck-q-chip-lab">{t("cockpit.queueShows")}</span>
+          <b>{showsText}</b>
         </button>
-        <button type="button" className="ck-q-chip" onClick={() => setSheet("sort")}>
-          {t("cockpit.queueSorts")} <b>{sortsText}</b>
+        <button
+          type="button"
+          className={`ck-q-chip${(config.sorts ?? []).length ? " is-armed" : " is-idle"}`}
+          onClick={() => setSheet("sort")}
+        >
+          <span className="ck-q-chip-lab">{t("cockpit.queueSorts")}</span>
+          <b>{sortsText}</b>
         </button>
       </div>
       {rulesError && (
@@ -1998,12 +1987,12 @@ function QueuePanel({
       <div className="ck-capture">
         <div className="ck-capture-field">
           <svg
-            width="13"
-            height="13"
+            width="12"
+            height="12"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth={1.8}
             aria-hidden="true"
           >
             <circle cx="11" cy="11" r="7" />
@@ -2043,9 +2032,20 @@ function TelemetryPanel({
   const currentAgentId = searchParams.get("agent");
   const listRef = useRef<HTMLUListElement | null>(null);
   const [scrollCue, setScrollCue] = useState({ start: 1, top: true, bottom: false });
+  /* Bar pitch is snapped to whole device pixels, so it must be re-derived when
+     the browser zoom (devicePixelRatio) changes without a reload. */
+  const [dpr, setDpr] = useState(() => window.devicePixelRatio);
+  useEffect(() => {
+    const query = matchMedia(`(resolution: ${dpr}dppx)`);
+    const onChange = () => setDpr(window.devicePixelRatio);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, [dpr]);
 
   const count = agents.length;
   const scrollable = count > TELEMETRY_VISIBLE_ROWS;
+  /* Whole-device-pixel slot geometry for the bar strip (see the helper). */
+  const barGeom = telemetryBarGeometry(dpr);
 
   /* A scroll cue must never point the wrong way: read the real scroll box and
      derive both the cut edges and which three rows the footer is counting. */
@@ -2132,10 +2132,17 @@ function TelemetryPanel({
                   : undefined
               }
             >
-              {agents.map((agent) => {
+              {agents.map((agent, agentIndex) => {
                 const last = agent.last_at ? new Date(agent.last_at) : null;
                 const online = last ? now.getTime() - last.getTime() < ONLINE_WINDOW_MS : false;
                 const max = Math.max(...agent.buckets, 1);
+                const gradId = `ck-bar-grad-${agentIndex}`;
+                const viewWidth =
+                  Math.max(0, agent.buckets.length - 1) * barGeom.pitch + barGeom.width;
+                /* Half a device pixel of blank on each side: without it the
+                   first/last bar's outer antialias is clipped by the SVG
+                   viewport and those two bars rasterise narrower. */
+                const barPad = 0.5;
                 return (
                   <li key={agent.id} className="ck-agent">
                     <span className={`ck-dot${online ? "" : " is-idle"}`} aria-hidden="true" />
@@ -2157,18 +2164,39 @@ function TelemetryPanel({
                           )}`
                         : t("cockpit.agentIdle")}
                     </span>
-                    <span className="ck-bars" aria-hidden="true">
-                      {agent.buckets.map((value, index) => (
-                        <span
-                          key={index}
-                          className="ck-bar"
-                          style={{
-                            height: `${Math.max(1, (value / max) * 14).toFixed(1)}px`,
-                            opacity: value ? 1 : 0.18,
-                          }}
-                        />
-                      ))}
-                    </span>
+                    {/* One SVG per row: slots sit on whole device-pixel stops in
+                        the viewBox, so every bar rasterises to the same width at
+                        any devicePixelRatio (page zoom included). */}
+                    <svg
+                      className="ck-bars"
+                      aria-hidden="true"
+                      width={(viewWidth + barPad * 2) / dpr}
+                      height={14}
+                      viewBox={`${-barPad} 0 ${viewWidth + barPad * 2} ${14 * dpr}`}
+                      preserveAspectRatio="none"
+                    >
+                      <defs>
+                        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0" stopColor="#7dd3fc" />
+                          <stop offset="1" style={{ stopColor: "var(--frost-ice, #0ea5e9)" }} />
+                        </linearGradient>
+                      </defs>
+                      {agent.buckets.map((value, index) => {
+                        const barHeight = Math.max(1, (value / max) * 14);
+                        return (
+                          <rect
+                            key={index}
+                            x={index * barGeom.pitch}
+                            y={(14 - barHeight) * dpr}
+                            width={barGeom.width}
+                            height={barHeight * dpr}
+                            rx={dpr}
+                            fill={`url(#${gradId})`}
+                            opacity={value ? 1 : 0.18}
+                          />
+                        );
+                      })}
+                    </svg>
                   </li>
                 );
               })}
@@ -2468,13 +2496,13 @@ const COCKPIT_CSS = `
 }
 
 /* ---------- signal tiles ----------
-   Four equal cells: three readings the app computes, and the memo tile which is
+   Three equal cells: two readings the app computes, and the memo tile which is
    the only one that is a control — so it is dashed and outlined, not a white
    card, exactly like the approved render. */
 
 .ck-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 11px;
   flex: none;
 }
@@ -3106,37 +3134,71 @@ const COCKPIT_CSS = `
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 7px 14px;
+  padding: 5px 14px;
   border-bottom: 1px solid var(--frost-hair-soft);
-  background: var(--frost-glass);
+  background: var(--frost-panel-2);
 }
 
 .ck-q-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
+  height: 20px;
+  padding: 0 8px;
   overflow: hidden;
-  padding: 2px 8px;
-  border: 1px dashed rgba(15, 23, 42, 0.18);
-  border-radius: 999px;
+  border: 1px solid var(--frost-hair);
+  border-radius: 6px;
   background: var(--frost-panel-flat);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 8px;
-  letter-spacing: 0.1em;
+  font-family: var(--frost-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--frost-ink-3);
   white-space: nowrap;
-  text-overflow: ellipsis;
+  color: var(--frost-ink-2);
   cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
+
+/* the label is the quiet half, the value is the data */
+.ck-q-chip-lab { flex: none; color: var(--frost-ink-3); }
 
 .ck-q-chip b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
-  color: var(--frost-ice-deep);
+  letter-spacing: 0.03em;
+  color: var(--frost-ink);
 }
 
+/* the board's own armed language: an ice marker, ice hairline, ice-deep label */
+.ck-q-chip::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: var(--frost-ice);
+}
+.ck-q-chip.is-idle::before { background: var(--frost-hair-strong); }
+.ck-q-chip.is-armed {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-panel-flat);
+  color: var(--frost-ice-deep);
+}
+.ck-q-chip.is-armed b { color: var(--frost-ice-deep); }
+.ck-q-chip.is-idle b { color: var(--frost-ink-3); font-weight: 500; }
+
 .ck-q-chip:hover {
-  border-color: rgba(14, 165, 233, 0.5);
+  border-color: rgba(14, 165, 233, 0.45);
   background: var(--frost-ice-wash);
 }
+.ck-q-chip:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
 
 .ck-q-list {
   list-style: none;
@@ -3281,11 +3343,11 @@ const COCKPIT_CSS = `
   margin-top: auto;
   padding: 1.5px 12px;
   border-top: 1px solid var(--frost-hair-soft);
-  background: rgba(248, 250, 252, 0.7);
+  background: var(--frost-panel-2);
 }
 
-/* The ⌘K field's shell, in miniature: same hairline, same 30px field, same
-   11.5px type — measured off .fc-jump in shell.css. */
+/* The board's .kb-search metrics, which is the control this bar is: one
+   hairline edge of its own, a flat plate, no stacked translucency. */
 .ck-capture-field {
   display: flex;
   align-items: center;
@@ -3293,34 +3355,50 @@ const COCKPIT_CSS = `
   flex: 1 1 auto;
   min-width: 0;
   height: 30px;
-  padding: 0 8px 0 10px;
-  border: 1px solid var(--frost-hair);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.78);
+  padding: 0 9px 0 10px;
+  border: 1px solid var(--frost-hair-strong);
+  border-radius: 6px;
+  background: var(--frost-panel-flat);
   color: var(--frost-ink-3);
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
+
+.ck-capture-field:hover { border-color: rgba(14, 165, 233, 0.45); }
 
 .ck-capture-field:focus-within {
   border-color: var(--frost-ice);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
 }
 
 .ck-capture-field svg {
   flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--frost-ink-3);
+  stroke-width: 1.8;
+  transition: color 0.14s ease;
 }
+.ck-capture-field:hover svg,
+.ck-capture-field:focus-within svg { color: var(--frost-ice-deep); }
 
 .ck-capture-input {
   flex: 1 1 auto;
   min-width: 0;
   border: 0;
   background: transparent;
-  font: inherit;
-  font-size: 11.5px;
+  font-family: var(--frost-mono);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
   color: var(--frost-ink);
   outline: none;
 }
 
 .ck-capture-input::placeholder {
+  font-family: var(--frost-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   color: var(--frost-ink-3);
 }
 
@@ -3495,18 +3573,17 @@ const COCKPIT_CSS = `
   text-overflow: ellipsis;
 }
 
+/* The strip is a single SVG per row whose viewBox is in device pixels: each
+   bar's slot starts on an integer device-pixel stop, so every bar covers the
+   same span at any devicePixelRatio, including fractional page zoom. Its
+   geometry comes from telemetryBarGeometry(); heights and opacity stay the
+   same encoding as before. */
 .ck-bars {
   flex: none;
-  display: flex;
-  align-items: flex-end;
-  gap: 1.5px;
+  display: block;
+  width: auto;
   height: 14px;
-}
-
-.ck-bar {
-  width: 2.5px;
-  border-radius: 1px;
-  background: linear-gradient(180deg, #7dd3fc, var(--frost-ice));
+  overflow: visible;
 }
 
 /* ---------- states ---------- */
@@ -3549,10 +3626,13 @@ const COCKPIT_CSS = `
   }
 
   .ck-sky {
-    grid-template-columns: minmax(0, 1fr) auto;
+    /* One column: the moon, the next-up block and the clock each own a full
+       row, so the captions never compete with the event title for width. */
+    grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-      "moon next"
-      "clock clock";
+      "moon"
+      "next"
+      "clock";
     gap: 10px 12px;
     padding: 14px 16px;
     min-height: 0;
@@ -3597,12 +3677,37 @@ const COCKPIT_CSS = `
 
   .ck-sky-right {
     grid-area: next;
-    justify-items: end;
-    max-width: 46vw;
+    /* Full-width row: the event title gets the whole line to wrap into, which
+       is what lets it give way instead of the moon captions. */
+    justify-items: start;
+    text-align: left;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ck-sky-right > * {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .ck-next-title {
     font-size: 12px;
+    /* CJK and long unbroken Latin names wrap instead of painting over the
+       moon column; the two-line clamp above still bounds the height. */
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .ck-next-row {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* The moon owns a full row now: no ellipsis here, ever. The phase name and
+     both caption lines render at their natural width. */
+  .ck-moon {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .ck-stats {
@@ -3644,6 +3749,27 @@ const COCKPIT_CSS = `
     order: 1;
   }
 
+  /* Flight plan header: three children cannot share 390px, so the title owns
+     line one and the duration + link share line two. The link keeps its 44px
+     tap target from the rule below; margin-left:auto keeps it right-aligned. */
+  .ck-plan .ck-panel-head {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 4px;
+  }
+
+  .ck-plan .ck-panel-title {
+    flex: 1 1 100%;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .ck-plan .ck-panel-meta {
+    min-width: 0;
+    /* the duration itself must never be clipped */
+    white-space: nowrap;
+  }
+
   .ck-queue {
     order: 2;
   }
@@ -3678,20 +3804,36 @@ const COCKPIT_CSS = `
   /* The field carries the tap target now that the input lives inside it. */
   .ck-capture-field {
     height: 44px;
+    border-radius: 6px;
   }
 
+  /* 16px: above the iOS zoom threshold */
   .ck-capture-input {
-    font-size: 14px;
+    font-size: 16px;
   }
+  .ck-capture-input::placeholder {
+    font-size: 10.5px;
+  }
+
+  /* the two rule chips get a legal touch target (40px plate).
+     overflow must go visible or the plate is clipped away: the value still
+     truncates, because the <b> owns its own ellipsis. */
+  .ck-q-rules {
+    padding: 8px 14px;
+  }
+  .ck-q-chip {
+    position: relative;
+    height: 26px;
+    padding: 0 9px;
+    font-size: 10px;
+    overflow: visible;
+  }
+  .ck-q-chip::after { content: ""; position: absolute; inset: -7px 0; }
 }
 
 @media (max-width: 420px) {
   .ck-clock-main {
     font-size: 38px;
-  }
-
-  .ck-moon-meta:last-child {
-    display: none;
   }
 
   .ck-agent-name {
@@ -4098,3 +4240,22 @@ const COCKPIT_CSS = `
   }
 }
 `;
+
+/* One place the telemetry bar geometry is derived, in DEVICE pixels. At a
+   devicePixelRatio whose 4px pitch is whole (1, 1.25, 1.5, 2 …) every slot
+   already starts on a whole device pixel, so the design's 2.5px bar and 1.5px
+   gap are kept as-is. At a fractional pitch (page zoom such as 110%, i.e. dpr
+   1.1 or 2.2) the fractional slot drift makes Chromium rasterise some bars one
+   device pixel wider than others — measured as ink runs of 3,3,4,3,4 … device
+   px. Rounding the pitch and the bar to whole device pixels pins every slot to
+   the same phase; the gap is at least 1 device pixel so bars never merge. */
+function telemetryBarGeometry(dpr: number): { pitch: number; width: number } {
+  const pitch = 4 * dpr;
+  if (Math.abs(pitch - Math.round(pitch)) < 1e-6) {
+    return { pitch: Math.round(pitch), width: 2.5 * dpr };
+  }
+  const pitchDev = Math.max(2, Math.round(pitch));
+  const widthDev = Math.min(Math.max(1, Math.round(2.5 * dpr)), pitchDev - 1);
+  return { pitch: pitchDev, width: widthDev };
+}
+/* end telemetryBarGeometry */

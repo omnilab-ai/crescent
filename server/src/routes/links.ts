@@ -46,8 +46,8 @@ const SECTION_FOR: Record<LinkType, Section> = {
  * nowhere else, because a path the SPA does not serve is a dead link:
  *
  *   card  ->  /kanban?card=<uuid>              web/src/pages/KanbanPage.tsx
- *   page  ->  /docs?page=<uuid>                web/src/pages/WorkspacePage.tsx
- *                                              (the workspace is mounted at /docs)
+ *   page  ->  (no route — the Workstation was removed; page rows and page-side
+ *             links survive in the data model, but nothing serves /docs)
  *   event ->  /calendar?date=<YYYY-MM-DD>&event=<uuid>
  *                                              web/src/pages/CalendarPage.tsx
  *

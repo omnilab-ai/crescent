@@ -141,15 +141,35 @@ const FALLBACK_STATUSES: BoardStatus[] = [
   { key: "done", label: "Done", description: null, color: "#14b8a6", archiveAfterDays: 30, ring: 1, position: 4 },
 ];
 
-/** The lane a card is in, or a bare fallback when the board hasn't loaded. */
+/** The lane a card is in, or a bare fallback when the board hasn't loaded.
+ *  A canonical key keeps the owner's default for THAT key (not always the
+ *  inbox default): with no status list to read, a Done card must still read
+ *  full rather than a near-empty 12%. A key the defaults do not know keeps
+ *  its raw name and starts at empty. */
 function statusFor(cardStatuses: BoardStatus[], column: CardColumn): BoardStatus {
   return (
-    cardStatuses.find((s) => s.key === column) ?? {
+    cardStatuses.find((s) => s.key === column) ??
+    FALLBACK_STATUSES.find((s) => s.key === column) ?? {
       ...FALLBACK_STATUSES[0],
       key: column,
       label: column,
     }
   );
+}
+
+/**
+ * The lane's gauge fill, 0..1. The board's own ring when the payload carries
+ * one; the owner-approved default for that key when it does not — the
+ * cockpit's status list ships key/label/colour only, and an absent ring
+ * computes to `NaN`, which reaches the gauge as `NaN%`, invalidates the whole
+ * conic-gradient at computed-value time and paints nothing at all (not even
+ * the empty track). Clamped so a stored 0 stays 0 and still draws the track.
+ */
+function ringFor(status: BoardStatus): number {
+  if (typeof status.ring === "number" && Number.isFinite(status.ring)) {
+    return Math.min(1, Math.max(0, status.ring));
+  }
+  return FALLBACK_STATUSES.find((s) => s.key === status.key)?.ring ?? 0;
 }
 
 /** Compact code for the lane chip, e.g. "In progress" -> "INPROG". Derived
@@ -1235,7 +1255,13 @@ export const PEEK_CSS = `
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: conic-gradient(from 180deg, var(--pk-ice) 0 var(--pk-pct), var(--pk-hair-2) var(--pk-pct) 100%);
+  /* The track is a colour of its own, not only the tail of the gradient: if
+     --pk-pct is ever missing/invalid the gradient is dropped whole at
+     computed-value time, and a fill declared only inside it leaves a hole
+     instead of an empty dial. A genuine 0 then paints the full grey track —
+     empty by choice, never a broken ring. */
+  background-color: var(--pk-hair-2);
+  background-image: conic-gradient(from 180deg, var(--pk-ice) 0 var(--pk-pct), var(--pk-hair-2) var(--pk-pct) 100%);
   box-shadow: 0 0 0 1px rgba(195, 210, 226, 0.7);
 }
 .pk-gauge b {
@@ -1414,9 +1440,13 @@ export const PEEK_CSS = `
 .pk-comp-head .t { font-family: var(--pk-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.26em; text-transform: uppercase; color: var(--pk-ink-2); }
 .pk-comp-head .n { font-family: var(--pk-mono); font-size: 9px; font-weight: 600; color: var(--pk-ice-deep); background: #e6f7ff; border: 1px solid #bae6fd; border-radius: 99px; padding: 0 7px; }
 .pk-comp-head .quiet { margin-left: auto; font-family: var(--pk-mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pk-ink-4); }
-.pk-comp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  scroll-snap-type: y proximity; scroll-padding-top: 8px; }
-.pk-thread { border-bottom: 1px solid var(--pk-hair-2); scroll-snap-align: start; scroll-margin-top: 8px; }
+/* No scroll snapping here. With scroll-snap-type: y proximity plus a snap
+   target per thread, Chrome settled every wheel notch on the next thread's top:
+   a single notch jumped a whole comment (and could even run backwards), and the
+   lines in between were never painted — the "scrolling skips lines" report.
+   Containment stays; snapping stays gone. */
+.pk-comp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.pk-thread { border-bottom: 1px solid var(--pk-hair-2); }
 .pk-thread:last-child { border-bottom: none; }
 .pk-comment { display: flex; gap: 11px; padding: 11px 26px; min-width: 0; }
 .pk-cavatar {
@@ -1990,12 +2020,17 @@ export const PEEK_CSS = `
   .pk-desc-more { min-height: 44px; padding-right: 10px; }
   .pk-dock { padding: 11px 16px 10px; }
   .pk-dock-row { grid-template-columns: minmax(0, 1fr); }
-  .pk-dock-row > .pk-dial:first-child { padding-right: 0; }
+  /* Single column: the STATUS/PRIORITY divider is now a horizontal hairline,
+     so both sides own 10px of space — the Status gauge row above it and the
+     Priority label below it. The rule is no longer owned by one dial and the
+     gauge never sits flush on the hairline. Desktop is two columns and
+     untouched (14px right gutter on the first dial, vertical rule between). */
+  .pk-dock-row > .pk-dial:first-child { padding-right: 0; padding-bottom: 10px; }
   .pk-dock-row > .pk-dial + .pk-dial {
     border-left: none;
     padding-left: 0;
     border-top: 1px solid var(--pk-hair-2);
-    padding-top: 9px;
+    padding-top: 10px;
   }
   .pk-dialring { gap: 10px; }
   .pk-compart { border-left: none; border-top: 1px solid var(--pk-hair); }
@@ -2059,6 +2094,40 @@ export const PEEK_CSS = `
   .pk-pswatch, .pk-tbtn { min-height: 44px; }
   .pk-wd { width: 44px; height: 44px; }
   .pk-xt .pk-num input { min-height: 44px; }
+
+  /* ---- stage 34A: the composer is a bar at the sheet's edge -------------
+     On a phone the thread renders at full height (L2033), so the foot used to
+     land after the last comment: 1663px below the fold with 25 comments.
+
+     The scrollport is .pk-pane (L1998, the only scroller here) and the stick
+     constraint is .pk-compart's own box, because that is the foot's parent.
+     So the bar can only be pinned inside the comments section: while the
+     compartment is still below the fold no allowed position is on screen, and
+     nothing can float over the dock, the description or the chip bar. Do not
+     give .pk-compart an overflow or contain: paint, that would make it the
+     scrollport and pin the bar to it instead of to the sheet. */
+  .pk-comp-foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    /* opaque: the desktop value, rgba(255, 255, 255, 0.5), lets the thread
+       read through the bar once the bar is over it */
+    background: var(--pk-panel);
+    /* the home indicator owns the last 34px of a notched iPhone and the field
+       must never sit in the swipe zone. env() is 0 without viewport-fit=cover,
+       which web/index.html already declares. keyboard-inset-height is Android
+       Chrome only (iOS keeps it at 0) and costs nothing where it is unknown. */
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + env(keyboard-inset-height, 0px));
+  }
+  /* A hardware-keyboard hint. At 390 it wraps to three lines (52px measured)
+     and, pinned, it would sit between the field and the sheet's edge as a
+     permanent mono band holding the field 52px off the edge. This is the one
+     line here that changes what is on screen rather than where it sits.
+     Desktop keeps it. */
+  .pk-footnote { display: none; }
+  /* The pane is the only scroller on a phone; contain stops the sheet's own
+     rubber-band from lifting the pinned bar off its edge at max scroll. */
+  .pk-pane { overscroll-behavior-y: contain; }
 }
 @media (hover: none) {
   .pk-reply-btn { opacity: 0.7; }
@@ -2097,6 +2166,10 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
      server already dropped any row whose target no longer resolves, so a chip
      here always points at something real. */
   const [relations, setRelations] = useState<LinkRel[]>([]);
+  /* Legacy page links survived the Workstation removal: page-kind relations and
+     `page:` hrefs are hidden rather than rendered as dead destinations. */
+  const visibleRelations = relations.filter((rel) => rel.kind !== "page");
+  const visibleLinks = links.filter((link) => !link.href.startsWith("page:"));
   const [linkFormOpen, setLinkFormOpen] = useState(false);
   /* The Links chip on the description header opens a dropdown panel instead of
      an inline block (stage 31B): `linksOpen` is the panel, `linkScrollable`
@@ -3342,30 +3415,30 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   }
 
   function clickLink(link: CardLink) {
-    if (link.href.startsWith("page:")) {
-      navigate(`/docs?page=${link.href.slice(5)}`);
-    } else {
-      window.open(link.href, "_blank", "noopener,noreferrer");
-    }
+    window.open(link.href, "_blank", "noopener,noreferrer");
   }
 
   /* threaded view: top-level comments, replies indented under their parent */
   const threads = useMemo(() => {
     const tops = comments.filter((cm) => !cm.parentId && !cm.id.startsWith("opt-"));
     const pending = comments.filter((cm) => !cm.parentId && cm.id.startsWith("opt-"));
+    /* newest first: descending createdAt, ties broken by id descending so two
+       same-millisecond posts (split long comments) can never swap on re-render */
     return [
       ...tops,
       ...pending,
     ].sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+        (b.id > a.id ? 1 : b.id < a.id ? -1 : 0)
     );
   }, [comments]);
 
-  /* Open on the newest message, and stay pinned when one is posted: reading a
-     thread should not start at the oldest comment in a 50-message card. */
+  /* Open on the newest comment (top of the list now), and re-pin when one is
+     posted: reading a thread should start at the newest, not scroll down. */
   useEffect(() => {
     const el = compScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = 0;
   }, [card?.id, threads.length]);
 
 
@@ -3473,7 +3546,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
   const priorityLevel = card ? levelAt(priorityLevels, card.priority) : null;
   const priorityWeight = priorityLevel?.value ?? 0;
   const load = String(Math.round(priorityWeight * 100) / 100);
-  const gaugePct = card ? Math.round(statusFor(laneStatuses, card.column).ring * 100) : 0;
+  const gaugePct = card ? Math.round(ringFor(statusFor(laneStatuses, card.column)) * 100) : 0;
   const gaugeStyle = { ["--pk-pct" as string]: `${gaugePct}%` } as CSSProperties;
 
   return createPortal(
@@ -3940,18 +4013,18 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                     type="button"
                     ref={linkChipRef}
                     className={`pk-chip pk-chipbtn pk-linkchip${
-                      relations.length + links.length ? "" : " ghost"
+                      visibleRelations.length + visibleLinks.length ? "" : " ghost"
                     }`}
                     aria-haspopup="dialog"
                     aria-expanded={linksOpen}
-                    aria-label={`Links, ${relations.length + links.length} attached`}
+                    aria-label={`Links, ${visibleRelations.length + visibleLinks.length} attached`}
                     onClick={() => {
                       setFilesOpen(false);
                       setLinksOpen((open) => !open);
                     }}
                   >
                     <span className="pk-chip-lab">Links</span>
-                    <span className="pk-chip-txt">{relations.length + links.length}</span>
+                    <span className="pk-chip-txt">{visibleRelations.length + visibleLinks.length}</span>
                     <svg className="pk-chip-chev" viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M6 9l6 6 6-6" />
                     </svg>
@@ -3960,11 +4033,11 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                     <div className="pk-linkspanel" role="dialog" aria-label="Links">
                       <div className="pk-linklist">
                         <div className="pk-linkscroll" ref={linkScrollRef}>
-                          {relations.length === 0 && links.length === 0 && !linkFormOpen ? (
+                          {visibleRelations.length === 0 && visibleLinks.length === 0 && !linkFormOpen ? (
                             <p className="pk-links-empty">No links yet.</p>
                           ) : (
                             <div className="pk-linkrows">
-                              {relations.map((rel) => (
+                              {visibleRelations.map((rel) => (
                                 <span
                                   className="pk-linkrow"
                                   data-full={rel.label}
@@ -3983,7 +4056,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                                   />
                                 </span>
                               ))}
-                              {links.map((link) => (
+                              {visibleLinks.map((link) => (
                                 <span
                                   className="pk-linkrow"
                                   data-full={link.label}
@@ -4021,7 +4094,7 @@ export function CardPeek({ cardId, onClose, onEdit, onChanged, onRead, cardStatu
                       </div>
                       {linkFormOpen && (
                         <LinkAttachPicker
-                          kinds={["task", "page", "event", "url"]}
+                          kinds={["task", "event", "url"]}
                           selfId={cardId}
                           onAttach={(target) => void attachRelation(target)}
                         />

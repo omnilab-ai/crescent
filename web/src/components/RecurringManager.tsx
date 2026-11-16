@@ -179,10 +179,18 @@ export function RecurringManager({ boardId, lanes, entryLane, focusId, onClose, 
                   <span className="rgm-code">RPT-{task.id.replace(/[^0-9a-f]/gi, "").slice(0, 4).toUpperCase()}</span>
                 </div>
                 <div className="rgm-rule">
-                  {ruleWords(task.rule, task.interval, task.weekday, task.occurrence)}
+                  {ruleWords(
+                    task.rule,
+                    task.interval,
+                    task.weekday,
+                    task.occurrence,
+                    task.dayOfMonth,
+                    task.monthOfYear,
+                    task.atMinutes
+                  )}
                 </div>
                 <div className={`rgm-next${task.paused ? " rgm-paused" : ""}`}>
-                  <small>{task.paused ? "Paused" : "Next occurrence"}</small>
+                  <small>{task.paused ? "Paused" : "Next occurrence (HKT)"}</small>
                   {task.paused ? "Resume to schedule the next one" : formatOccurrence(task.nextAt)}
                 </div>
                 <div className="rgm-actions">

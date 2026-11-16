@@ -1,6 +1,5 @@
 /* The shared link chip language (13a), used on all three sides — the Mission
-   board card face + peek, the Chronology event editor and the Workstation info
-   rail. Two exports:
+   board card face + peek, the Chronology event editor and the card detail rail. Two exports:
 
      LinkChip        one compact 24px chip: TYPE badge + label (+ muted mono
                      meta) + an optional × where detach is allowed. The whole
@@ -308,7 +307,7 @@ export function LinkChipList({ chips }: { chips: LinkChipData[] }) {
 /* Attach picker                                                                */
 /* -------------------------------------------------------------------------- */
 
-export type PickerKind = "task" | "page" | "event" | "url";
+export type PickerKind = "task" | "event" | "url";
 
 export type AttachTarget = {
   kind: PickerKind;
@@ -322,14 +321,12 @@ type SearchResult = { id: string; title: string; subtitle: string };
 
 const KIND_SEARCH_KEY: Record<Exclude<PickerKind, "url">, string> = {
   task: "links.searchTask",
-  page: "links.searchPage",
   event: "links.searchEvent",
 };
 
 /** server search kind — the endpoint calls cards "card" not "task". */
 const KIND_ENDPOINT: Record<Exclude<PickerKind, "url">, string> = {
   task: "card",
-  page: "page",
   event: "event",
 };
 
@@ -345,7 +342,7 @@ export function LinkAttachPicker({
   onAttach: (target: AttachTarget) => void;
 }) {
   const { t } = useI18n();
-  const [kind, setKind] = useState<PickerKind>(kinds[0] ?? "page");
+  const [kind, setKind] = useState<PickerKind>(kinds[0] ?? "task");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [selected, setSelected] = useState<SearchResult | null>(null);
@@ -484,10 +481,10 @@ export function LinksSection({
   id,
   onOpen,
   hint,
-  kinds = ["task", "page", "event"],
+  kinds = ["task", "event", "url"],
   className,
 }: {
-  type: "event" | "page";
+  type: "event";
   id: string;
   onOpen: (href: string) => void;
   /** the two-way hint line from the render, already translated by the host. */
@@ -569,6 +566,10 @@ export function LinksSection({
     }
   };
 
+  /* Page-kind relations are legacy data from the removed Workstation module:
+     keep them out of the rendered list rather than offer a dead pill. */
+  const visibleItems = items.filter((rel) => rel.kind !== "page");
+
   return (
     <div className={`lsec${className ? ` ${className}` : ""}`}>
       <div className="lsec-head">
@@ -586,11 +587,11 @@ export function LinksSection({
         </button>
       </div>
 
-      {items.length === 0 ? (
+      {visibleItems.length === 0 ? (
         <p className="lc-empty">{t("links.noLinks")}</p>
       ) : (
         <div className="lc-list">
-          {items.map((rel) => (
+          {visibleItems.map((rel) => (
             <LinkChip
               key={rel.id}
               chip={relToChip(rel)}
@@ -608,7 +609,7 @@ export function LinksSection({
         <LinkAttachPicker
           kinds={kinds}
           selfId={id}
-          excludeIds={items.map((rel) => rel.targetId ?? rel.id)}
+          excludeIds={visibleItems.map((rel) => rel.targetId ?? rel.id)}
           onAttach={(target) => void attach(target)}
         />
       ) : null}

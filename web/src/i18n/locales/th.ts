@@ -142,6 +142,12 @@ const th: LocaleMessages = {
   },
   cal: {
     view: { month: "เดือน", week: "สัปดาห์", agenda: "กำหนดการ" },
+    weekStart: {
+      label: "สัปดาห์เริ่ม",
+      monday: "วันจันทร์",
+      sunday: "วันอาทิตย์",
+      failed: "บันทึกวันเริ่มสัปดาห์ไม่สำเร็จ",
+    },
     week: {
       categories: "หมวดหมู่",
       categoriesHint: "ติ๊กเพื่อแสดงในสัปดาห์",

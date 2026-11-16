@@ -142,6 +142,12 @@ const ko: LocaleMessages = {
   },
   cal: {
     view: { month: "월", week: "주", agenda: "일정" },
+    weekStart: {
+      label: "주 시작 요일",
+      monday: "월요일",
+      sunday: "일요일",
+      failed: "주 시작 요일을 저장하지 못했습니다.",
+    },
     week: {
       categories: "카테고리",
       categoriesHint: "주에 표시하려면 체크",

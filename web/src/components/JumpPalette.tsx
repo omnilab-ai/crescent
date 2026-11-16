@@ -5,12 +5,12 @@ import { useI18n } from "../i18n";
 import { isHexColour, tintChipStyle } from "../lib/pillTint";
 
 /* ---------------------------------------------------------------------------
-   ⌘K — "Jump to card, event, page or agent".
+   ⌘K — "Jump to card, event or agent".
 
    The topbar prints this field as an affordance; opening it (click, ⌘K/⌃K, or
    the "/" key) raises this palette. Results come from GET /api/user/jump and
    each row is a real destination: cards land on the board with their peek open,
-   events on the calendar day, pages on the Workspace doc, agents on the registry.
+   events on the calendar day, agents on the registry.
 
    Keyboard: ↑/↓ move, Enter opens, Esc closes. The dialog traps nothing else —
    it is a launcher, so focus returns to the trigger on close (the Shell owns
@@ -18,7 +18,7 @@ import { isHexColour, tintChipStyle } from "../lib/pillTint";
    ------------------------------------------------------------------------- */
 
 export type JumpResult = {
-  kind: "card" | "event" | "page" | "agent";
+  kind: "card" | "event" | "agent";
   id: string;
   title: string;
   meta: string | null;
@@ -118,7 +118,6 @@ export function JumpPalette({ open, onClose }: { open: boolean; onClose: () => v
   const kindLabel: Record<JumpResult["kind"], string> = {
     card: t("nav.jumpKind.card"),
     event: t("nav.jumpKind.event"),
-    page: t("nav.jumpKind.page"),
     agent: t("nav.jumpKind.agent"),
   };
 
@@ -128,11 +127,10 @@ export function JumpPalette({ open, onClose }: { open: boolean; onClose: () => v
   const metaFor = (hit: JumpResult): string | null => {
     if (!hit.meta) return null;
     if (hit.kind === "card") return hit.metaLabel ?? t(`cockpit.column.${hit.meta}`);
+    if (hit.kind !== "event") return null;
     const at = new Date(hit.meta);
     if (Number.isNaN(at.getTime())) return null;
-    return hit.kind === "event"
-      ? at.toLocaleDateString(undefined, { day: "numeric", month: "short" })
-      : at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    return at.toLocaleDateString(undefined, { day: "numeric", month: "short" });
   };
 
   const term = query.trim();

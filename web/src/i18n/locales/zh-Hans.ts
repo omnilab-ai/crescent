@@ -142,6 +142,12 @@ const zhHans: LocaleMessages = {
   },
   cal: {
     view: { month: "月", week: "周", agenda: "日程" },
+    weekStart: {
+      label: "每周起始日",
+      monday: "星期一",
+      sunday: "星期日",
+      failed: "无法保存每周起始日。",
+    },
     week: {
       categories: "分类",
       categoriesHint: "勾选以在周视图中显示",

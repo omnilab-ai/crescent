@@ -142,6 +142,12 @@ const ja: LocaleMessages = {
   },
   cal: {
     view: { month: "月", week: "週", agenda: "予定" },
+    weekStart: {
+      label: "週の始まり",
+      monday: "月曜日",
+      sunday: "日曜日",
+      failed: "週の開始日を保存できませんでした。",
+    },
     week: {
       categories: "カテゴリ",
       categoriesHint: "週に表示するにはチェック",

@@ -8,7 +8,6 @@ import { KanbanPage } from "./pages/KanbanPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { FriendsPage } from "./pages/FriendsPage";
 import { CalendarPage } from "./pages/CalendarPage";
-import { WorkspacePage } from "./pages/WorkspacePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { VaultPage } from "./pages/VaultPage";
 import type { User } from "./types";
@@ -43,7 +42,6 @@ function AppRoutes() {
             <Route path="chronology" element={<CalendarPage />} />
             <Route path="calendar" element={<CalendarPage />} />
             <Route path="vault" element={<VaultPage />} />
-            <Route path="docs" element={<WorkspacePage />} />
             <Route path="agents" element={<AgentsPage />} />
             <Route path="friends" element={<FriendsPage />} />
             <Route path="settings" element={<SettingsPage />} />

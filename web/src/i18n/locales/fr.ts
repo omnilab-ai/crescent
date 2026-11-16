@@ -142,6 +142,12 @@ const fr: LocaleMessages = {
   },
   cal: {
     view: { month: "Mois", week: "Semaine", agenda: "Agenda" },
+    weekStart: {
+      label: "La semaine commence",
+      monday: "Lundi",
+      sunday: "Dimanche",
+      failed: "Impossible d’enregistrer le premier jour de la semaine.",
+    },
     week: {
       categories: "Catégories",
       categoriesHint: "Cocher pour la semaine",

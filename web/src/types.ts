@@ -68,66 +68,6 @@ export function closedStatusKeys(statuses: BoardStatus[]): string[] {
   return [...new Set(closed)];
 }
 
-export type TableBlock = { type: "table"; rows: string[][] };
-export type ShortcutBlock = {
-  type: "shortcut";
-  label: string;
-  href: string;
-  /** W6 tick: when true the block collapses to the rendered pill only. */
-  ticked?: boolean;
-};
-/**
- * An inline file drop (Notion-style). `id` is a uuid the client generated
- * when the block was created; page_attachments.block_id points at it (no FK —
- * the block lives in the page's JSON content, not a table).
- */
-export type AttachmentBlock = { type: "attachment"; id: string };
-
-/** A workspace page may be associated with a Kanban task (chip under a block). */
-export type TaskLink = { boardId: string; cardId: string; cardTitle: string };
-
-/**
- * The Workstation block family. Flat on purpose: no nested page tree, no
- * `database` links (kanban boards have their own surface) and no `columns`
- * lanes — a row of slices was the most confusing thing in the old editor.
- */
-export type PageBlock = { taskLink?: TaskLink } & (
-  | { type: "paragraph" | "heading"; text: string; level?: 1 | 2 | 3 }
-  | { type: "todo"; text: string; checked: boolean }
-  | { type: "bullet"; text: string }
-  | { type: "divider" }
-  /** Highlighted callout: a line that has to survive being skimmed. */
-  | { type: "quote"; text: string }
-  | TableBlock
-  | ShortcutBlock
-  | AttachmentBlock
-);
-
-/** A Workstation page as the API returns it (tools still send parentId: null). */
-export type PageNode = {
-  id: string;
-  parentId: string | null;
-  title: string;
-  icon: string | null;
-  content: PageBlock[] | null;
-  position: number;
-  createdAt: string;
-  updatedAt: string;
-};
-
-/** One attachment row (GET /api/user/pages/:id/attachments). */
-export type PageAttachment = {
-  id: string;
-  pageId: string;
-  filename: string;
-  mime: string;
-  size: number;
-  blockId: string | null;
-  createdAt: string;
-  /** Joined by the list route so the files view can show the owning page. */
-  pageTitle?: string;
-};
-
 export type User = {
   id: string;
   email: string;
@@ -139,6 +79,8 @@ export type User = {
   displayName: string;
   /** Account-default IANA timezone; null = follow the browser. */
   timezone?: string | null;
+  /** Calendar first day of week: 0 = Sunday, 1 = Monday (server default). */
+  weekStart?: number | null;
   createdAt: string;
 };
 
@@ -150,6 +92,8 @@ export type ProfileUpdate = {
   /** "" clears the account timezone, putting the account back on the browser tz. */
   timezone?: string;
   locale?: string;
+  /** Calendar first day of week: 0 = Sunday, 1 = Monday. */
+  weekStart?: 0 | 1;
 };
 
 /**
@@ -231,6 +175,12 @@ export type RecurringTask = {
   interval: number;
   weekday: number | null;
   occurrence: number | null;
+  /** Minutes after 00:00 HKT (540 = 09:00). */
+  atMinutes: number;
+  /** Day of month on the HKT calendar; monthly and yearly only. */
+  dayOfMonth: number | null;
+  /** Month on the HKT calendar; yearly only. */
+  monthOfYear: number | null;
   until: string | null;
   /** Computed, never user-typed. */
   startsAt: string;
@@ -260,8 +210,6 @@ export type CardLink = {
   kind: "url" | "page" | "workspace";
   createdAt: string;
 };
-
-export type WorkspacePageRef = { id: string; title: string; icon?: string | null };
 
 export type ScopeMode = "none" | "read" | "write";
 
@@ -385,16 +333,6 @@ export type CockpitData = {
   new_tasks?: {
     week: number;
     series: { date: string; n: number }[];
-  };
-  /** Workstation totals behind the Library tile: pages, pages touched in the
-   *  last 7 days, and attached files. */
-  library?: {
-    pages: number;
-    edited_this_week: number;
-    files: number;
-    /** Pages created/edited per day over the same 7 days (activity_log), the
-     *  Library tile's line chart. */
-    series?: { date: string; n: number }[];
   };
 };
 

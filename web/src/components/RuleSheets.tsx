@@ -46,11 +46,22 @@ const RULES_SHEET_CSS = `
    --kb-* tokens live — re-declare them on the sheet so every child resolves
    (stage 19 found the portalled copy rendering tokenless). */
 .kb-config {
-  --kb-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --kb-ink: #0e1624;
-  --kb-hair: rgba(150, 170, 192, 0.5);
-  --kb-panel: rgba(255, 255, 255, 0.72);
-  --kb-ice: #0ea5e9;
+  --kb-mono: var(--frost-mono);
+  --kb-sans: var(--frost-mono);
+  --kb-ink: var(--frost-ink);
+  --kb-ink-2: var(--frost-ink-2);
+  --kb-ink-3: var(--frost-ink-3);
+  --kb-ink-4: var(--frost-ink-3);
+  --kb-steel: var(--frost-steel);
+  --kb-ice: var(--frost-ice);
+  --kb-ice-deep: var(--frost-ice-deep);
+  --kb-rose: var(--frost-rose);
+  --kb-panel: var(--frost-panel-flat);
+  --kb-panel-2: var(--frost-panel-2);
+  --kb-panel-3: var(--frost-panel-3);
+  --kb-hair: var(--frost-hair);
+  --kb-hair-soft: var(--frost-hair-soft);
+  --kb-hair-strong: var(--frost-hair-strong);
 }
 .kb-config *,
 .kb-config *::before,
@@ -69,29 +80,40 @@ const RULES_SHEET_CSS = `
 .kb-popover-close {
   margin-left: auto;
   appearance: none;
-  border: 1px solid var(--kb-hair);
-  border-radius: 7px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 6px;
   background: var(--kb-panel-2);
   color: var(--kb-ink-3);
   font-family: var(--kb-mono);
-  font-size: 10px;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
   line-height: 1;
-  padding: 5px 8px;
   cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
 .kb-popover-close:hover {
-  border-color: rgba(14, 165, 233, 0.4);
+  border-color: rgba(14, 165, 233, 0.45);
   color: var(--kb-ice-deep);
-  background: #eaf6fd;
+  background: var(--frost-ice-wash);
+}
+.kb-popover-close:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 1px;
 }
 /* ---------- filter / sort rule rows ---------- */
 /* one rule reads as one row: every cell shares a height and the native
    element keeps its keyboard / screen-reader support under our chrome */
 .kb-rule-row {
-  display: flex;
+  display: grid;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 1.4fr) 30px;
 }
 /* a cell is just a box so the caret can live inside the row */
 .kb-rule-cell {
@@ -110,19 +132,20 @@ const RULES_SHEET_CSS = `
 .kb-rule-row select,
 .kb-rule-row input {
   box-sizing: border-box;
-  min-height: 34px;
-  padding: 6px 10px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 26px 0 9px;
   border: 1px solid var(--kb-hair);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--kb-panel);
   color: var(--kb-ink);
   font-family: var(--kb-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   font-variant-numeric: tabular-nums;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  box-shadow: none;
   transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 .kb-rule-row select {
@@ -140,22 +163,32 @@ const RULES_SHEET_CSS = `
 .kb-rule-row select:hover,
 .kb-rule-row input:hover {
   border-color: rgba(14, 165, 233, 0.45);
-  background: var(--kb-panel-2);
+  background: var(--frost-panel-2);
 }
 .kb-rule-row select:focus,
 .kb-rule-row input:focus {
   outline: none;
   border-color: rgba(14, 165, 233, 0.7);
   background: var(--kb-panel);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.12);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+}
+/* the value cell is user data: never shouted in caps */
+.kb-rule-value select,
+.kb-rule-value input {
+  font-family: var(--frost-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  padding-left: 10px;
 }
 /* the sheet's chevron, dropped in the cell so it never shifts the rhythm */
 .kb-rule-caret {
   position: absolute;
-  right: 8px;
+  right: 9px;
   top: 50%;
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   transform: translateY(-50%);
   pointer-events: none;
   color: var(--kb-ink-3);
@@ -163,41 +196,44 @@ const RULES_SHEET_CSS = `
 }
 .kb-rule-cell:hover .kb-rule-caret,
 .kb-rule-cell:focus-within .kb-rule-caret { color: var(--kb-ice-deep); }
-.kb-rule-attr { flex: 1 1 140px; min-width: 110px; }
-.kb-rule-op { flex: 1 1 104px; min-width: 92px; }
-.kb-rule-value { flex: 2 1 120px; min-width: 92px; }
-/* the remove control is part of the row, not a floating button */
+.kb-rule-attr,
+.kb-rule-op,
+.kb-rule-value { flex: none; min-width: 0; }
+/* the remove control is part of the row, not a floating button: a 30px plate
+   pinned to the row's last track (so it never drifts when the value cell is
+   absent), with an invisible 40px hit area */
 .kb-rule-x {
   position: relative;
   appearance: none;
   flex: none;
-  width: 34px;
-  height: 34px;
+  grid-column: -2 / -1;
+  grid-row: 1;
+  width: 30px;
+  height: 30px;
   padding: 0;
+  display: grid;
+  place-items: center;
   border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: var(--kb-panel-2);
+  border-radius: 6px;
+  background: var(--kb-panel);
   color: var(--kb-ink-3);
-  font-family: var(--kb-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0;
   line-height: 1;
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  box-shadow: none;
   transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
+.kb-rule-x svg { display: block; }
 /* a 40px hit area without eating the row's 6px gutter */
-.kb-rule-x::after { content: ""; position: absolute; inset: -3px; }
+.kb-rule-x::after { content: ""; position: absolute; inset: -5px; }
 .kb-rule-x:hover {
   border-color: rgba(225, 29, 72, 0.35);
-  background: rgba(225, 29, 72, 0.07);
-  color: var(--kb-rose);
+  background: var(--frost-rose-wash);
+  color: var(--frost-rose);
 }
 .kb-rule-x:focus-visible {
   outline: none;
-  border-color: var(--kb-rose);
+  border-color: var(--frost-rose);
   box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
 }
 .kb-preset-label {
@@ -209,52 +245,58 @@ const RULES_SHEET_CSS = `
 }
 .kb-preset-btn {
   appearance: none;
-  padding: 3px 9px;
-  border: 1px dashed var(--kb-hair);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.6);
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 6px;
+  background: var(--kb-panel);
   color: var(--kb-ink-2);
   font-family: var(--kb-mono);
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  line-height: 1;
   cursor: pointer;
   transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
 }
 .kb-preset-btn:hover {
-  border-color: rgba(14, 165, 233, 0.4);
+  border-color: rgba(14, 165, 233, 0.45);
   color: var(--kb-ice-deep);
-  background: #eaf6fd;
+  background: var(--frost-ice-wash);
 }
 .kb-seg {
   display: inline-flex;
   border: 1px solid var(--kb-hair);
-  border-radius: 7px;
+  border-radius: 6px;
   overflow: hidden;
   background: var(--kb-panel-2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  box-shadow: none;
 }
 .kb-seg-btn {
   appearance: none;
-  padding: 4px 10px;
+  height: 22px;
+  padding: 0 9px;
   border: none;
   background: transparent;
   font-family: var(--kb-mono);
   font-size: 9px;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--kb-ink-3);
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 .kb-seg-btn + .kb-seg-btn { border-left: 1px solid var(--kb-hair); }
-.kb-seg-btn:hover { background: #eaf6fd; color: var(--kb-ice-deep); }
+.kb-seg-btn:hover { background: var(--frost-ice-wash); color: var(--kb-ice-deep); }
 .kb-seg-btn.is-on {
-  background: rgba(14, 165, 233, 0.14);
+  background: var(--frost-ice-wash);
   color: var(--kb-ice-deep);
-  box-shadow: inset 0 -2px 0 var(--kb-ice);
+  box-shadow: none;
+  border: 0;
+  outline: 1px solid var(--frost-ice);
+  outline-offset: -1px;
 }
 .kb-seg-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.35); }
 
@@ -266,13 +308,13 @@ const RULES_SHEET_CSS = `
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  /* 76px puts the card top exactly where the render puts it on a 1440x900 board */
-  padding: 76px 16px 24px;
+  /* 64px puts the card top exactly where the render puts it on a 1440x900 board */
+  padding: 64px 16px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: rgba(10, 27, 45, 0.34);
-  backdrop-filter: blur(5px) saturate(120%);
-  -webkit-backdrop-filter: blur(5px) saturate(120%);
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(6px) saturate(110%);
+  -webkit-backdrop-filter: blur(6px) saturate(110%);
   animation: kb-config-fade 0.16s ease-out;
 }
 @keyframes kb-config-fade {
@@ -281,19 +323,18 @@ const RULES_SHEET_CSS = `
 }
 .kb-config {
   position: relative;
-  /* 402px is the render's card width, edge to edge, centred on the board */
-  width: min(402px, 100%);
-  max-height: min(80vh, 760px);
+  /* four-column rows need the width; 448px gives 116/95/149 for attr/op/value */
+  width: min(448px, 100%);
+  max-height: min(82vh, 720px);
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(195, 210, 226, 0.9);
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(241, 248, 253, 0.9) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 4px 12px rgba(15, 32, 52, 0.08),
-    0 34px 70px -32px rgba(14, 42, 70, 0.55);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid var(--kb-hair-strong);
+  border-radius: 12px;
+  background: var(--kb-panel);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04),
+    0 26px 54px -26px rgba(15, 23, 42, 0.34);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   outline: none;
   animation: kb-config-rise 0.18s cubic-bezier(0.22, 0.8, 0.3, 1);
 }
@@ -301,64 +342,75 @@ const RULES_SHEET_CSS = `
   from { opacity: 0; transform: translateY(8px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
-.kb-config--sort { width: min(402px, 100%); }
+.kb-config--sort { width: min(448px, 100%); }
 .kb-config-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 15px 18px 12px;
+  padding: 11px 16px 10px;
   border-bottom: 1px solid var(--kb-hair);
+  background: var(--kb-panel-2);
+  /* the band follows the plate's 12px radius (11px inside the 1px border) */
+  border-radius: 11px 11px 0 0;
 }
 .kb-config-title {
   font-family: var(--kb-mono);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--kb-steel);
 }
 /* one quiet line under the head: a surface may explain its scope here (the
    queue says the rules apply to this widget only) */
 .kb-config-note {
-  margin: 0;
-  padding: 10px 18px 0;
+  margin: 9px 16px 0;
+  padding: 0 0 0 9px;
+  border-left: 2px solid var(--frost-ice-wash-2);
   font-family: var(--kb-mono);
   font-size: 10.5px;
   font-weight: 500;
-  letter-spacing: 0.05em;
-  line-height: 1.55;
-  color: var(--kb-ice-deep);
-  opacity: 0.78;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+  text-transform: none;
+  color: var(--kb-ink-3);
+  opacity: 1;
 }
 .kb-config-body {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 15px 18px;
+  gap: 8px;
+  padding: 12px 16px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .kb-config-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  padding: 12px 18px 15px;
+  padding: 10px 16px;
+  min-height: 52px;
   border-top: 1px solid var(--kb-hair);
+  background: var(--kb-panel-2);
+  border-radius: 0 0 11px 11px;
 }
+/* the pusher between the additive chips and the commit pair */
+.kb-spacer { flex: 1 1 auto; }
 /* A rule whose value cell is still blank: the row says so where the eye
    already is, and Apply refuses to store a filter the engine would drop. */
 .kb-rule-row--incomplete .kb-rule-value select,
 .kb-rule-row--incomplete .kb-rule-value input {
-  border-color: var(--kb-rose);
+  border-color: var(--frost-rose);
+  background: var(--frost-rose-wash);
 }
 .kb-rule-warn {
   font-family: var(--kb-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--kb-rose);
+  color: var(--frost-rose);
 }
 /* the global .btn is width:100% (mobile form default) — inside the sheet's
    one-row footer the buttons must sit side by side, per the renders */
@@ -369,116 +421,155 @@ const RULES_SHEET_CSS = `
 }
 .kb-sheet-add {
   appearance: none;
-  padding: 6px 11px;
-  border: 1px dashed rgba(14, 165, 233, 0.45);
-  border-radius: 8px;
-  background: rgba(234, 246, 253, 0.55);
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 6px;
+  background: var(--kb-panel);
   color: var(--kb-ice-deep);
   font-family: var(--kb-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+  line-height: 1;
   cursor: pointer;
   transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 .kb-sheet-add:hover {
-  border-style: solid;
-  border-color: rgba(14, 165, 233, 0.7);
-  background: #eaf6fd;
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-ice-wash);
 }
 .kb-sheet-add:focus-visible {
-  outline: none;
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 1px;
   border-style: solid;
-  border-color: var(--kb-ice-deep);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
 }
+/* the footer's ghost / primary pair: flat, no gradient, no filled slab */
+.kb-config-foot .btn {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--kb-ink-3);
+  box-shadow: none;
+  font-family: var(--kb-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+.kb-config-foot .btn:hover {
+  color: var(--kb-ink);
+  background: transparent;
+  border-color: transparent;
+}
+.kb-config-foot .btn-primary {
+  border: 1px solid rgba(14, 165, 233, 0.45);
+  background: var(--kb-panel);
+  color: var(--kb-ice-deep);
+}
+.kb-config-foot .btn-primary:hover {
+  background: var(--frost-ice-wash);
+  border-color: var(--frost-ice);
+}
+.kb-config-foot .btn:focus-visible {
+  outline: 2px solid var(--frost-ice);
+  outline-offset: 1px;
+}
+.kb-config-foot .btn:disabled { opacity: 0.45; cursor: default; }
 .kb-group {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 11px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.46);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
 }
-/* a sub-group reads as nested: dashed box, indented under its siblings, and
-   drawn to them with a hairline elbow that keeps the filleted corner of the
-   render. The elbow is a pseudo-element so it never intercepts clicks. */
+/* a sub-group reads as ONE flat plate: an ice spine on the left says
+   "nested", indented under its siblings. No dashed box, no elbow. */
 .kb-group--sub {
   position: relative;
-  margin-left: 26px;
-  border-style: dashed;
-  background: rgba(235, 245, 252, 0.6);
-}
-.kb-group--sub::before {
-  content: "";
-  position: absolute;
-  left: -16px;
-  top: -15px;
-  width: 15px;
-  height: 27px;
-  border-left: 1px solid var(--kb-hair-strong);
-  border-bottom: 1px solid var(--kb-hair-strong);
-  border-bottom-left-radius: 8px;
-  pointer-events: none;
+  margin-left: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--kb-hair);
+  border-left: 3px solid rgba(14, 165, 233, 0.45);
+  border-radius: 8px;
+  background: var(--kb-panel);
 }
 .kb-group.is-focused {
-  border-color: rgba(14, 165, 233, 0.5);
-  background: rgba(240, 250, 255, 0.72);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-panel-2);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.08);
 }
 .kb-group-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .kb-group-match {
   font-family: var(--kb-mono);
   font-size: 9px;
   font-weight: 600;
-  letter-spacing: 0.13em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--kb-ink-3);
 }
 .kb-group-x {
+  position: relative;
   appearance: none;
   margin-left: auto;
   width: 26px;
   height: 26px;
   padding: 0;
+  display: grid;
+  place-items: center;
   border: 1px solid var(--kb-hair);
-  border-radius: 7px;
-  background: var(--kb-panel-2);
+  border-radius: 6px;
+  background: var(--kb-panel);
   color: var(--kb-ink-3);
-  font-family: var(--kb-mono);
-  font-size: 10px;
+  font-size: 0;
   line-height: 1;
   cursor: pointer;
+  box-shadow: none;
   transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
+.kb-group-x svg { display: block; }
+/* a 40px hit area around the 26px plate */
+.kb-group-x::after { content: ""; position: absolute; inset: -7px; }
 .kb-group-x:hover {
   border-color: rgba(225, 29, 72, 0.35);
-  background: rgba(225, 29, 72, 0.07);
-  color: var(--kb-rose);
+  background: var(--frost-rose-wash);
+  color: var(--frost-rose);
 }
 .kb-group-x:focus-visible {
   outline: none;
-  border-color: var(--kb-rose);
+  border-color: var(--frost-rose);
   box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
 }
 .kb-joiner {
-  padding-left: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 0;
   font-family: var(--kb-mono);
   font-size: 8.5px;
   font-weight: 600;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--kb-ice-deep);
+}
+.kb-joiner::before,
+.kb-joiner::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--frost-hair-soft);
 }
 .kb-sum {
   font-family: var(--kb-mono);
@@ -497,31 +588,37 @@ const RULES_SHEET_CSS = `
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  margin-top: 3px;
-  padding: 9px 11px;
-  border: 1px solid rgba(14, 165, 233, 0.16);
-  border-radius: 9px;
-  background: rgba(234, 246, 253, 0.42);
+  margin-top: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 8px;
+  background: var(--kb-panel-2);
   font-family: var(--kb-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  line-height: 1.5;
-  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1.55;
+  text-transform: none;
   color: var(--kb-ink-2);
 }
-.kb-sum-op { color: var(--kb-ice-deep); }
-.kb-sum-paren { color: var(--kb-ink-4); }
+.kb-sum-op { color: var(--kb-ice-deep); font-weight: 600; }
+.kb-sum-paren { color: var(--kb-ink-3); }
 .kb-filter-empty {
   margin: 0;
-  padding: 6px 1px;
+  padding: 7px 1px;
   font-family: var(--kb-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--kb-ink-4);
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: var(--kb-ink-3);
 }
-.kb-sort-row { flex-wrap: nowrap; }
+.kb-sort-row {
+  display: grid;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+  grid-template-columns: 20px minmax(0, 1.15fr) minmax(0, 0.85fr) auto 30px;
+}
 /* the rank is the render's small rounded-square badge, not a bare digit */
 .kb-sort-rank {
   flex: none;
@@ -531,9 +628,9 @@ const RULES_SHEET_CSS = `
   align-items: center;
   justify-content: center;
   border: 1px solid var(--kb-hair);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.75);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  border-radius: 4px;
+  background: var(--kb-panel-2);
+  box-shadow: none;
   font-family: var(--kb-mono);
   font-size: 9.5px;
   font-weight: 700;
@@ -541,30 +638,37 @@ const RULES_SHEET_CSS = `
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.kb-sort-moves { display: flex; flex: none; gap: 2px; }
+.kb-sort-moves { display: inline-flex; flex: none; gap: 2px; }
 .kb-rule-move {
+  position: relative;
   appearance: none;
-  width: 26px;
-  height: 34px;
+  width: 24px;
+  height: 30px;
   padding: 0;
+  display: grid;
+  place-items: center;
   border: 1px solid var(--kb-hair);
-  border-radius: 7px;
-  background: var(--kb-panel-2);
+  border-radius: 6px;
+  background: var(--kb-panel);
   color: var(--kb-ink-3);
-  font-size: 11px;
+  font-size: 0;
   line-height: 1;
   cursor: pointer;
+  box-shadow: none;
   transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
+.kb-rule-move svg { display: block; }
+/* a 40px hit area without eating the row's 6px gutter */
+.kb-rule-move::after { content: ""; position: absolute; inset: -6px -2px; }
 .kb-rule-move:hover:not(:disabled) {
   border-color: rgba(14, 165, 233, 0.45);
-  background: #eaf6fd;
+  background: var(--frost-ice-wash);
   color: var(--kb-ice-deep);
 }
-.kb-rule-move:disabled { opacity: 0.32; cursor: default; }
+.kb-rule-move:disabled { opacity: 0.35; cursor: default; }
 .kb-rule-move:focus-visible {
   outline: none;
-  border-color: var(--kb-ice-deep);
+  border-color: var(--frost-ice-deep);
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
 }
 .kb-sheet-presets {
@@ -573,13 +677,36 @@ const RULES_SHEET_CSS = `
   gap: 6px;
   flex-wrap: wrap;
   margin-top: 2px;
-  /* the render cuts the preset pills off from the rules with a hairline */
+  /* the render cuts the preset chips off from the rules with a hairline */
   padding-top: 10px;
   border-top: 1px solid var(--kb-hair);
 }
-/* On a phone the render is a BOTTOM sheet: full-bleed (1px side margins),
-   rounded top corners only, flush to the bottom edge inside the safe area. */
-@media (max-width: 640px) {
+/* a rule's date value is a DatePicker, dressed like its neighbour cells */
+.kb-rule-row .kb-rule-date .dp-trigger {
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--kb-hair);
+  border-radius: 6px;
+  background: var(--kb-panel);
+  box-shadow: none;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.kb-rule-row .kb-rule-date .dp-trigger:hover {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: var(--frost-panel-2);
+}
+.kb-rule-row .kb-rule-date .dp-value {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--kb-ink);
+}
+
+/* One breakpoint for both sheets: the popup flips to a BOTTOM sheet at the
+   same width as the card peek and the select sheets (760px), full-bleed with
+   rounded top corners only, flush to the bottom edge inside the safe area.
+   Every control grows to a 40px touch target with 16px type (no iOS zoom),
+   and the rule rows collapse to attr + op + x over a full-width value. */
+@media (max-width: 760px) {
   .kb-config-overlay {
     padding: 0;
     align-items: flex-end;
@@ -589,41 +716,49 @@ const RULES_SHEET_CSS = `
     width: calc(100% - 2px);
     max-height: calc(100vh - 88px);
     margin: 0 1px;
-    border-radius: 14px 14px 0 0;
+    border-radius: 12px 12px 0 0;
     padding-bottom: env(safe-area-inset-bottom);
   }
   .kb-config--sort { width: calc(100% - 2px); }
-  .kb-config-head, .kb-config-body, .kb-config-foot { padding-left: 13px; padding-right: 13px; }
-  .kb-config-note { padding-left: 13px; padding-right: 13px; }
-  .kb-sort-row { flex-wrap: wrap; }
-  .kb-group--sub { margin-left: 18px; }
-  .kb-group--sub::before { left: -12px; width: 11px; }
-}
-
-/* a rule's date value is a DatePicker, dressed like its neighbour cells */
-.kb-rule-row .kb-rule-date .dp-trigger {
-  min-height: 34px;
-  padding: 6px 8px;
-  border: 1px solid var(--kb-hair);
-  border-radius: 8px;
-  background: var(--kb-panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
-}
-.kb-rule-row .kb-rule-date .dp-trigger:hover {
-  border-color: rgba(14, 165, 233, 0.45);
-  background: var(--kb-panel-2);
-}
-.kb-rule-row .kb-rule-date .dp-value { color: var(--kb-ink); }
-
-@media (max-width: 760px) {
+  .kb-config-head,
+  .kb-config-body,
+  .kb-config-foot { padding-left: 14px; padding-right: 14px; }
+  /* flush to the viewport bottom: the foot band has no bottom radius here */
+  .kb-config-foot { border-radius: 0; }
+  .kb-config-note { margin-left: 14px; margin-right: 14px; }
+  .kb-group--sub { margin-left: 8px; }
   .kb-rule-row select,
   .kb-rule-row input,
-  .kb-rule-row .kb-rule-date .dp-trigger { min-height: 44px; }
-  .kb-rule-attr,
-  .kb-rule-op { flex: 1 1 calc(50% - 30px); min-width: 0; }
-  .kb-rule-value { flex: 1 1 calc(100% - 46px); min-width: 0; }
-  .kb-rule-x { width: 38px; height: 44px; margin-left: auto; }
+  .kb-rule-row .kb-rule-date .dp-trigger {
+    height: 40px;
+    min-height: 40px;
+    font-size: 16px;
+  }
+  .kb-rule-value select,
+  .kb-rule-value input { font-size: 16px; }
+  .kb-rule-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px; }
+  .kb-rule-value { grid-column: 1 / 3; }
+  .kb-rule-x { width: 40px; height: 40px; grid-row: 1; }
+  .kb-rule-x::after { inset: 0; }
+  .kb-sheet-add,
+  .kb-config-foot .btn { height: 40px; min-height: 40px; }
+  .kb-seg-btn { height: 30px; }
+  .kb-seg-btn + .kb-seg-btn { min-width: 40px; }
+  /* sort rows: two lines, rank / attr / dir / x over the move buttons */
+  .kb-sort-row {
+    grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1fr) 40px;
+    grid-template-areas:
+      "rank attr dir x"
+      "moves moves moves moves";
+    row-gap: 6px;
+  }
+  .kb-sort-rank { grid-area: rank; }
+  .kb-sort-row .kb-rule-attr { grid-area: attr; }
+  .kb-sort-row .kb-rule-op { grid-area: dir; }
+  .kb-sort-moves { grid-area: moves; justify-self: start; }
+  .kb-sort-row .kb-rule-x { grid-area: x; justify-self: end; }
+  .kb-rule-move { width: 40px; height: 40px; }
+  .kb-preset-btn { height: 34px; }
 }
 `;
 
@@ -977,7 +1112,15 @@ export function FilterRulesSheet<Card>({
           aria-label={t("sheet.removeRule")}
           onClick={() => removeRule(path, index)}
         >
-          x
+          <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M4 4l8 8M12 4l-8 8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
       </div>
     );
@@ -1059,7 +1202,15 @@ export function FilterRulesSheet<Card>({
                 removeGroupAt(path);
               }}
             >
-              x
+              <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M4 4l8 8M12 4l-8 8"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           )}
         </div>
@@ -1121,7 +1272,7 @@ export function FilterRulesSheet<Card>({
           <button type="button" className="kb-sheet-add" onClick={addGroupToFocusedGroup}>
             {t("sheet.addGroup")}
           </button>
-          <span style={{ flex: 1 }} />
+          <span className="kb-spacer" />
           {incompleteCount > 0 && (
             <span className="kb-rule-warn" role="status">
               {t("sheet.ruleNeedsValue", { count: incompleteCount })}
@@ -1286,7 +1437,16 @@ export function SortRulesSheet<Card>({
                   disabled={i === 0}
                   onClick={() => moveSortDraft(i, -1)}
                 >
-                  ↑
+                  <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M4 10l4-4 4 4"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </button>
                 <button
                   type="button"
@@ -1295,7 +1455,16 @@ export function SortRulesSheet<Card>({
                   disabled={i === sortDrafts.length - 1}
                   onClick={() => moveSortDraft(i, 1)}
                 >
-                  ↓
+                  <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M4 6l4 4 4-4"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </button>
               </span>
               <button
@@ -1304,7 +1473,15 @@ export function SortRulesSheet<Card>({
                 aria-label={t("sheet.removeSort")}
                 onClick={() => setSortDrafts((prev) => prev.filter((_, j) => j !== i))}
               >
-                x
+                <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M4 4l8 8M12 4l-8 8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
               </button>
             </div>
           ))}

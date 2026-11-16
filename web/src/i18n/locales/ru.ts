@@ -142,6 +142,12 @@ const ru: LocaleMessages = {
   },
   cal: {
     view: { month: "Месяц", week: "Неделя", agenda: "Повестка" },
+    weekStart: {
+      label: "Неделя начинается",
+      monday: "Понедельник",
+      sunday: "Воскресенье",
+      failed: "Не удалось сохранить начало недели.",
+    },
     week: {
       categories: "Категории",
       categoriesHint: "Отметьте для недели",

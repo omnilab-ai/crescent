@@ -272,8 +272,13 @@ function bookedMinutes(items: CalWeekItem[]): number {
  * This week's numbers: what is booked, how loaded the week is against working
  * hours, which day carries the most, and where the free windows sit. Free
  * windows only consider Mon–Fri — a weekend is not "free capacity".
+ *
+ * `firstDay` (0 = Sunday, 1 = Monday) is the account's first day of week, so
+ * the working-day test below reads the real weekday rather than the column
+ * index: a Sunday-first week starts on a weekend day and must still leave
+ * Sunday out of the free-window maths.
  */
-export function weekStats(days: CalWeekDay[], dows: string[]): CalWeekStats {
+export function weekStats(days: CalWeekDay[], dows: string[], firstDay = 1): CalWeekStats {
   let count = 0;
   let booked = 0;
   let busiestDow = "";
@@ -293,7 +298,8 @@ export function weekStats(days: CalWeekDay[], dows: string[]): CalWeekStats {
       busiestDow = dows[index] ?? "";
     }
 
-    if (index > 4) return; // Mon–Fri only
+    const dow = (firstDay + index) % 7;
+    if (dow === 0 || dow === 6) return; // Mon–Fri only
     const spans = day.items
       .filter((item) => !isPointKind(item))
       .map((item) => spanOf(item))

@@ -1285,6 +1285,29 @@ export function kanbanRoutes(auth: "user" | "agent"): Hono<AppEnv> {
 
 
 
+  /**
+   * The board's tag vocabulary: every distinct tag currently on a card.
+   * Tags are free-form strings with no option table, so this is the only
+   * source a picker can offer "tags we already use" without duplicating the
+   * board payload. Read-only and additive.
+   */
+  r.get("/boards/:boardId/tags", guard("read"), async (c) => {
+    const boardId = c.req.param("boardId");
+    if (!UUID_PATTERN.test(boardId)) {
+      return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    }
+    const [board] = await db.select({ id: boards.id }).from(boards).where(eq(boards.id, boardId));
+    if (!board) return c.json({ error: "not_found", message: "No board with that id." }, 404);
+    const rows = (await db.execute(sql`
+      select distinct v.value #>> '{}' as tag
+        from cards
+        cross join lateral jsonb_array_elements(cards.tags) as v(value)
+       where cards.board_id = ${boardId}::uuid
+       order by tag
+    `)) as unknown as { tag: string }[];
+    return c.json({ tags: rows.map((row) => row.tag) });
+  });
+
   // --- Board statuses (user-managed) ----------------------------------------
   r.get("/boards/:boardId/statuses", guard("read"), async (c) => {
     const boardId = c.req.param("boardId");

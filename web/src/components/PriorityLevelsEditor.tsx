@@ -12,8 +12,9 @@ import { api, ApiError } from "../api/client";
    fallbacks. Every commit writes PATCH /api/user/prefs {priorities: [...]};
    when the endpoint is absent the list reverts locally and the reason is
    said inline, the same fallback the brief uses for tag colours. Self-
-   contained styling: a scoped <style> that only reads --pk-* tokens, so it
-   inherits the brief's look wherever it renders inside .pk-pane.
+   contained styling: a scoped <style> that only reads the locked --frost-*
+   tokens, so the ribbon popover and this editor share one palette wherever
+   it renders inside .pk-pane.
    ------------------------------------------------------------------------- */
 
 export type PriorityLevel = { id: string; label: string; value: number; color: string };
@@ -47,34 +48,48 @@ export type PriorityLevelsEditorProps = {
   onClose: () => void;
 };
 
-/* scoped under .pk-pe; colours come only from the brief's --pk-* tokens */
+/* scoped under .pk-pe; colours come only from the locked frost tokens, so the
+   ribbon popover and this editor cannot drift apart */
 const PRIORITY_EDITOR_CSS = `
-.pk-pe { display: flex; flex-direction: column; gap: 7px; margin-top: 9px; padding: 10px 11px; border: 1px solid var(--pk-hair-2); border-radius: 10px; background: var(--pk-panel); }
+.pk-pe { display: flex; flex-direction: column; gap: 0; margin-top: 9px; padding: 0; border: 1px solid var(--frost-hair-strong); border-radius: 12px; background: var(--frost-panel-flat); }
 .pk-pe *, .pk-pe *::before, .pk-pe *::after { box-sizing: border-box; }
-.pk-pe-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.pk-pe-title { font-family: var(--pk-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--pk-ink-4); }
-.pk-pe-close { appearance: none; border: 1px solid var(--pk-hair-2); border-radius: 7px; background: var(--pk-panel-2); padding: 3px 8px; font-family: var(--pk-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--pk-ink-3); cursor: pointer; }
-.pk-pe-close:hover { color: var(--pk-ice-deep); border-color: var(--pk-ice); }
-.pk-pe-close:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
-.pk-pe-note { margin: 0; font-family: var(--pk-mono); font-size: 8.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1.5; color: var(--pk-ink-4); }
-.pk-pe-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pk-pe-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--frost-hair-soft); }
+.pk-pe-title { font-family: var(--frost-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--frost-steel); }
+.pk-pe-close { margin-left: auto; appearance: none; height: 30px; min-width: 30px; padding: 0 8px; border: 1px solid var(--frost-hair-strong); border-radius: 6px; background: var(--frost-panel-2); color: var(--frost-ink-3); font-family: var(--frost-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; line-height: 1; cursor: pointer; }
+.pk-pe-close:hover { border-color: rgba(14, 165, 233, 0.45); color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
+.pk-pe-close:focus-visible { outline: 2px solid var(--frost-ice); outline-offset: 1px; }
+.pk-pe-note { margin: 0; padding: 8px 12px 6px; font-family: var(--frost-mono); font-size: 9.5px; font-weight: 500; letter-spacing: 0.02em; line-height: 1.45; text-transform: none; color: var(--frost-ink-3); }
+/* the same row grid as the board's priorities popover: swatch / label / weight / actions */
+.pk-pe-row { display: grid; flex-wrap: nowrap; align-items: center; gap: 6px; grid-template-columns: 20px minmax(0, 1fr) 52px auto; padding: 3px 12px; }
 /* the swatch IS the colour input: a native picker layered invisibly on top */
-.pk-pe-swatch { position: relative; flex: none; width: 22px; height: 22px; border: 1px solid var(--pk-hair-3); border-radius: 7px; overflow: hidden; cursor: pointer; }
+.pk-pe-swatch { position: relative; width: 20px; height: 20px; border-radius: 5px; border: 1px solid var(--frost-hair-strong); overflow: hidden; cursor: pointer; }
 .pk-pe-swatch input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: none; background: transparent; opacity: 0; cursor: pointer; }
-.pk-pe-swatch:focus-within { outline: 2px solid var(--pk-ice); outline-offset: 1px; }
-.pk-pe-label { flex: 1 1 84px; min-width: 64px; min-height: 26px; padding: 4px 7px; border: 1px solid var(--pk-hair-2); border-radius: 8px; background: var(--pk-panel-2); color: var(--pk-ink); font-family: var(--pk-sans); font-size: 12px; }
-.pk-pe-value { flex: none; width: 46px; min-height: 26px; padding: 4px 4px; border: 1px solid var(--pk-hair-2); border-radius: 8px; background: var(--pk-panel-2); color: var(--pk-ink); font-family: var(--pk-mono); font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
-.pk-pe-label:focus-visible, .pk-pe-value:focus-visible { outline: none; border-color: var(--pk-ice); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pk-ice) 14%, transparent); }
-.pk-pe-value:disabled { background: var(--pk-panel-3); color: var(--pk-ink-4); cursor: not-allowed; }
-.pk-pe-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
-.pk-pe-btn { appearance: none; min-width: 22px; height: 22px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--pk-ink-3); font-family: var(--pk-mono); font-size: 11px; line-height: 1; cursor: pointer; }
-.pk-pe-btn:hover:not(:disabled) { border-color: var(--pk-hair-3); color: var(--pk-ice-deep); background: var(--pk-panel-2); }
-.pk-pe-btn:disabled { opacity: 0.35; cursor: default; }
-.pk-pe-btn:focus-visible { outline: 2px solid var(--pk-ice); outline-offset: 2px; }
-.pk-pe-btn--x:hover:not(:disabled) { color: var(--pk-rose); border-color: var(--pk-rose); }
-.pk-pe-err { flex: 1 1 100%; margin: 0; font-family: var(--pk-mono); font-size: 8.5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; line-height: 1.5; color: var(--pk-rose); }
-.pk-pe-foot { display: flex; align-items: center; gap: 6px; padding-top: 1px; }
-.pk-pe-foot .pk-pe-add { border-color: var(--pk-hair-2); background: var(--pk-panel-2); }
+.pk-pe-swatch:focus-within { box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16); }
+.pk-pe-label { height: 30px; min-height: 30px; min-width: 0; padding: 0 8px; border: 1px solid var(--frost-hair); border-radius: 6px; background: var(--frost-panel-flat); color: var(--frost-ink); font-family: var(--frost-mono); font-size: 12.5px; }
+.pk-pe-value { width: 52px; height: 30px; min-height: 30px; padding: 0 4px; border: 1px solid var(--frost-hair); border-radius: 6px; background: var(--frost-panel-flat); color: var(--frost-ink); font-family: var(--frost-mono); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
+.pk-pe-label:focus-visible, .pk-pe-value:focus-visible { outline: none; border-color: rgba(14, 165, 233, 0.7); box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14); }
+.pk-pe-value:disabled { background: var(--frost-panel-3); color: var(--frost-ink-3); border-color: var(--frost-hair); cursor: not-allowed; }
+.pk-pe-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: 0; }
+.pk-pe-btn { position: relative; appearance: none; min-width: 22px; height: 30px; padding: 0; display: grid; place-items: center; font-size: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--frost-ink-3); line-height: 1; cursor: pointer; }
+.pk-pe-btn svg { display: block; }
+.pk-pe-btn::after { content: ""; position: absolute; inset: -5px -3px; }
+.pk-pe-btn:hover:not(:disabled) { border-color: var(--frost-hair); color: var(--frost-ice-deep); background: var(--frost-ice-wash); }
+.pk-pe-btn:disabled { opacity: 0.3; cursor: default; }
+.pk-pe-btn:focus-visible { outline: none; border-color: var(--frost-ice); box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16); }
+.pk-pe-btn--x:hover:not(:disabled) { border-color: rgba(225, 29, 72, 0.3); color: var(--frost-rose); background: var(--frost-rose-wash); }
+.pk-pe-err { grid-column: 1 / -1; margin: 2px 0 0; font-family: var(--frost-mono); font-size: 9.5px; letter-spacing: 0.02em; text-transform: none; color: #be123c; }
+.pk-pe-foot { display: flex; align-items: center; gap: 6px; padding: 8px 12px 10px; border-top: 1px solid var(--frost-hair-soft); }
+.pk-pe-foot .pk-pe-add, .pk-pe-foot .pk-pe-reset { height: 24px; min-height: 24px; padding: 0 9px; border: 1px solid var(--frost-hair); border-radius: 6px; background: var(--frost-panel-flat); color: var(--frost-ink-2); font-family: var(--frost-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.pk-pe-foot .pk-pe-add { color: var(--frost-ice-deep); }
+.pk-pe-foot .pk-pe-add:hover:not(:disabled), .pk-pe-foot .pk-pe-reset:hover:not(:disabled) { border-color: rgba(14, 165, 233, 0.45); background: var(--frost-ice-wash); }
+.pk-pe-foot .pk-pe-add:disabled { opacity: 0.45; cursor: default; }
+/* the peek stacks to one column at 760px: legal touch targets, no iOS zoom */
+@media (max-width: 760px) {
+  .pk-pe-label, .pk-pe-value { height: 40px; min-height: 40px; font-size: 16px; }
+  .pk-pe-btn { min-width: 30px; height: 40px; }
+  .pk-pe-btn::after { inset: 0; }
+  .pk-pe-foot .pk-pe-add, .pk-pe-foot .pk-pe-reset { height: 40px; min-height: 40px; }
+}
 `;
 
 export function PriorityLevelsEditor({ levels, onLevelsChange, onClose }: PriorityLevelsEditorProps) {
@@ -374,7 +389,16 @@ export function PriorityLevelsEditor({ levels, onLevelsChange, onClose }: Priori
                 disabled={index <= 1}
                 onClick={() => moveLevel(index, -1)}
               >
-                ↑
+                <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M4 10l4-4 4 4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
               <button
                 type="button"
@@ -383,7 +407,16 @@ export function PriorityLevelsEditor({ levels, onLevelsChange, onClose }: Priori
                 disabled={isNone || index >= draftLevels.length - 1}
                 onClick={() => moveLevel(index, 1)}
               >
-                ↓
+                <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M4 6l4 4 4-4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </button>
               <button
                 type="button"
@@ -392,7 +425,15 @@ export function PriorityLevelsEditor({ levels, onLevelsChange, onClose }: Priori
                 disabled={!canDeleteLevel(index)}
                 onClick={() => deleteLevel(index)}
               >
-                x
+                <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M4 4l8 8M12 4l-8 8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
               </button>
             </div>
             {prioError?.id === level.id && (
