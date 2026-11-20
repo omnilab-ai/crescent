@@ -1336,20 +1336,25 @@ function TagFilterMenu({
    The same count component is rendered on the card face and inside the detail
    pop-up; both read one loaded grant map, so the two surfaces cannot disagree.
    A failed fetch renders "unknown", never a false zero. */
-type Grantee = { id: string; name: string; active: boolean; tags: string[] };
+type Grantee = { id: string; name: string; active: boolean; tags: string[]; access: "tags" | "all" };
 type GrantsState = "loading" | "ready" | "unknown";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-/** Agents whose granted tags intersect this item's tags. Grants are per tag,
- *  matched case-insensitively exactly as the server's tagsIntersect() does. */
+/**
+ * Agents that can read this item. Mirrors the server exactly: an `all` agent
+ * reads everything regardless of tags, a tagged item matches on intersection
+ * (case-insensitively), and an item with NO tags is reachable only by an agent
+ * holding the empty-tag grant.
+ */
 function granteesFor(item: VaultItem, grantees: Grantee[]): Grantee[] {
-  if (item.tags.length === 0) return [];
   const keys = new Set(item.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean));
-  return grantees.filter((agent) =>
-    agent.tags.some((tag) => keys.has(tag.trim().toLowerCase())),
-  );
+  return grantees.filter((agent) => {
+    if (agent.access === "all") return true;
+    if (keys.size === 0) return agent.tags.some((tag) => tag === "");
+    return agent.tags.some((tag) => keys.has(tag.trim().toLowerCase()));
+  });
 }
 
 function GrantControl({
@@ -1385,7 +1390,7 @@ function GrantControl({
       : state === "unknown"
         ? "Agent access could not be loaded."
         : tags.length === 0
-          ? "No tags \u2014 no agent can read this."
+          ? "No tags \u2014 only an agent granted Untagged can read this."
           : "No agent \u2014 tags are not granted.";
 
   return (
@@ -1442,7 +1447,7 @@ function GrantControl({
                   <span className="t">{agent.name}</span>
                   {!agent.active && <span className="inactive">&middot; inactive</span>}
                 </span>
-                <span className="vt-gscope">read</span>
+                <span className="vt-gscope">{agent.access === "all" ? "all" : "read"}</span>
               </div>
             ))
           ) : (
@@ -1627,7 +1632,7 @@ export function VaultPage() {
       const agents = Array.isArray(data.agents) ? data.agents : [];
       const rows = await Promise.all(
         agents.map(async (agent) => {
-          const grants = await api<{ tags?: string[] }>(
+          const grants = await api<{ tags?: string[]; access?: "tags" | "all" }>(
             `/api/user/agents/${agent.id}/vault-grants`,
           );
           return {
@@ -1635,7 +1640,8 @@ export function VaultPage() {
             name: agent.name,
             active: agent.active,
             tags: Array.isArray(grants.tags) ? grants.tags : [],
-          };
+            access: grants.access === "all" ? "all" : "tags",
+          } as Grantee;
         }),
       );
       setGrantees(rows);

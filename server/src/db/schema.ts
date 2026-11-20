@@ -247,6 +247,19 @@ export const agents = pgTable("agents", {
   tokenHash: text("token_hash").notNull().unique(),
   active: boolean("active").default(true).notNull(),
   /**
+   * Which credentials this agent may read.
+   *
+   * `tags` (default) — access is the intersection of an item's tags with the
+   * agent's vault_grants allowlist. The EMPTY tag in that allowlist grants the
+   * untagged credentials no named tag can ever reach.
+   * `all` — the allowlist is ignored outright, so a tag created tomorrow and a
+   * credential saved tomorrow are readable with no further configuration.
+   *
+   * A column rather than a sentinel grant row: the mode stays legible in the
+   * schema and cannot be shadowed by a real tag string.
+   */
+  vaultAccess: text("vault_access").$type<"tags" | "all">().default("tags").notNull(),
+  /**
    * The human this key belongs to. Set from the session user that created the
    * agent, so agent-initiated writes know whose data to touch — the Comms feed
    * in particular (a notification always belongs to exactly one user's feed).

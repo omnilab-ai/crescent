@@ -631,6 +631,75 @@ const AGENTS_CSS = `
   letter-spacing: 0.1em;
   color: var(--ag-ice-deep);
 }
+.ag-vault-all {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--ag-line-soft);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.6);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.ag-vault-all.is-on {
+  border-color: rgba(14, 165, 233, 0.42);
+  background: var(--frost-ice-wash);
+}
+.ag-vault-all-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ag-vault-all-t {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ag-ink);
+}
+.ag-vault-all-s {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ag-ink-3);
+}
+.ag-sw {
+  appearance: none;
+  position: relative;
+  flex: none;
+  margin-top: 1px;
+  width: 28px;
+  height: 15px;
+  padding: 0;
+  border: 1px solid var(--ag-line);
+  border-radius: 999px;
+  background: rgba(15, 32, 52, 0.08);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.ag-sw > i {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(15, 32, 52, 0.28);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+.ag-sw.is-on {
+  background: var(--ag-ice);
+  border-color: var(--ag-ice);
+}
+.ag-sw.is-on > i {
+  transform: translateX(13px);
+  background: #fff;
+}
+.ag-sw:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.ag-sw:focus-visible {
+  outline: 2px solid var(--ag-ice);
+  outline-offset: 2px;
+}
 .ag-vault-note {
   margin: 0;
   font-size: 11.5px;
@@ -1069,6 +1138,13 @@ export function AgentsPage() {
    */
   const [grantTags, setGrantTags] = useState<string[]>([]);
   const [savedGrants, setSavedGrants] = useState<string[]>([]);
+  /**
+   * `tags` — access is the allowlist below. `all` — the allowlist is ignored and
+   * every credential is readable, including ones saved tomorrow. Switching back
+   * restores the previous selection because the server keeps the rows underneath.
+   */
+  const [grantAccess, setGrantAccess] = useState<"tags" | "all">("tags");
+  const [savedAccess, setSavedAccess] = useState<"tags" | "all">("tags");
   const [vaultTags, setVaultTags] = useState<string[]>([]);
   const [grantsLoading, setGrantsLoading] = useState(false);
   const [grantsSaving, setGrantsSaving] = useState(false);
@@ -1295,6 +1371,8 @@ export function AgentsPage() {
     // clear the previous agent's grants before the new ones land
     setGrantTags([]);
     setSavedGrants([]);
+    setGrantAccess("tags");
+    setSavedAccess("tags");
     setGrantsError(null);
     void loadVaultAccess(agent.id);
   }
@@ -1303,6 +1381,8 @@ export function AgentsPage() {
     setEditingId(null);
     setGrantTags([]);
     setSavedGrants([]);
+    setGrantAccess("tags");
+    setSavedAccess("tags");
     setGrantsError(null);
   }
 
@@ -1312,12 +1392,17 @@ export function AgentsPage() {
     setGrantsError(null);
     try {
       const [grants, vault] = await Promise.all([
-        api<{ tags: string[] }>(`/api/user/agents/${agentId}/vault-grants`),
+        api<{ tags: string[]; access?: "tags" | "all" }>(
+          `/api/user/agents/${agentId}/vault-grants`
+        ),
         api<{ items: Array<{ tags?: string[] }> }>("/api/user/vault"),
       ]);
       const granted = Array.isArray(grants.tags) ? grants.tags : [];
+      const access = grants.access === "all" ? "all" : "tags";
       setGrantTags(granted);
       setSavedGrants(granted);
+      setGrantAccess(access);
+      setSavedAccess(access);
       const seen = new Set<string>();
       for (const item of vault.items ?? []) {
         for (const tag of item.tags ?? []) if (tag) seen.add(tag);
@@ -1336,13 +1421,19 @@ export function AgentsPage() {
     setGrantsSaving(true);
     setGrantsError(null);
     try {
-      const res = await api<{ tags: string[] }>(`/api/user/agents/${editingId}/vault-grants`, {
-        method: "PUT",
-        body: JSON.stringify({ tags: grantTags }),
-      });
+      const res = await api<{ tags: string[]; access?: "tags" | "all" }>(
+        `/api/user/agents/${editingId}/vault-grants`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ tags: grantTags, access: grantAccess }),
+        }
+      );
       const next = Array.isArray(res.tags) ? res.tags : grantTags;
+      const nextAccess = res.access === "all" ? "all" : "tags";
       setGrantTags(next);
       setSavedGrants(next);
+      setGrantAccess(nextAccess);
+      setSavedAccess(nextAccess);
     } catch (err) {
       setGrantsError(err instanceof Error ? err.message : "Failed to save vault access.");
     } finally {
@@ -1384,14 +1475,23 @@ export function AgentsPage() {
 
   const activeCount = agents.filter((a) => a.active).length;
 
-  /** Picker choices: vault tags in use, plus anything already granted. */
+  /**
+   * Picker choices: the untagged grant first — it is the only way to reach a
+   * credential saved without tags — then vault tags in use, then anything
+   * already granted. The empty id IS the untagged marker the server stores.
+   */
   const grantOptions: SelectSheetOption[] = (() => {
     const seen = new Set<string>();
     for (const tag of vaultTags) if (tag) seen.add(tag);
     for (const tag of grantTags) if (tag) seen.add(tag);
-    return [...seen].sort((a, b) => a.localeCompare(b)).map((tag) => ({ id: tag, label: tag }));
+    const named: SelectSheetOption[] = [...seen]
+      .sort((a, b) => a.localeCompare(b))
+      .map((tag) => ({ id: tag, label: tag }));
+    return [{ id: "", label: "Untagged" }, ...named];
   })();
+  const accessIsAll = grantAccess === "all";
   const grantsDirty =
+    grantAccess !== savedAccess ||
     grantTags.length !== savedGrants.length ||
     grantTags.some((tag) => !savedGrants.includes(tag));
 
@@ -1658,9 +1758,11 @@ export function AgentsPage() {
                           <span className="ag-vault-k">Vault access</span>
                           {draftScopes.vault !== "none" && !grantsLoading && (
                             <span className="ag-vault-count">
-                              {grantTags.length === 0
-                                ? "no tags granted"
-                                : `${grantTags.length} tag${grantTags.length === 1 ? "" : "s"} granted`}
+                              {accessIsAll
+                                ? "all credentials"
+                                : grantTags.length === 0
+                                  ? "no tags granted"
+                                  : `${grantTags.length} tag${grantTags.length === 1 ? "" : "s"} granted`}
                             </span>
                           )}
                         </div>
@@ -1671,6 +1773,28 @@ export function AgentsPage() {
                           <p className="ag-vault-note">Loading vault access…</p>
                         ) : (
                           <>
+                            <div className={`ag-vault-all${accessIsAll ? " is-on" : ""}`}>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={accessIsAll}
+                                aria-label={`All passwords: ${accessIsAll ? "on" : "off"}. Ignore tags and read every credential.`}
+                                className={`ag-sw${accessIsAll ? " is-on" : ""}`}
+                                onClick={() => setGrantAccess(accessIsAll ? "tags" : "all")}
+                                disabled={grantsSaving}
+                              >
+                                <i />
+                              </button>
+                              <span className="ag-vault-all-text">
+                                <span className="ag-vault-all-t">All passwords</span>
+                                <span className="ag-vault-all-s">
+                                  {accessIsAll
+                                    ? "On. Reads every credential, including any added later — no tag needed."
+                                    : "Off. Reads only the tags granted below."}
+                                </span>
+                              </span>
+                            </div>
+
                             <SelectSheet
                               mode="multi"
                               creatable
@@ -1678,25 +1802,33 @@ export function AgentsPage() {
                               value={grantTags}
                               onChange={setGrantTags}
                               options={grantOptions}
-                              placeholder="No tags granted"
+                              placeholder={
+                                accessIsAll ? "Ignored — all passwords" : "No tags granted"
+                              }
                               aria-label="Vault credential tags"
-                              disabled={grantsSaving}
+                              disabled={grantsSaving || accessIsAll}
                             />
                             <p className="ag-vault-note">
-                              Agents can only read credentials whose tags they are granted.
+                              {accessIsAll
+                                ? "Tags are kept but not applied while All passwords is on."
+                                : "Agents can only read credentials whose tags they are granted."}
                             </p>
-                            {grantTags.length === 0 ? (
-                              <p className="ag-vault-none">
-                                No tags granted, so this agent cannot read any credential yet.
-                              </p>
-                            ) : (
+                            {grantTags.length > 0 ? (
                               <div className="ag-vault-chips">
                                 {grantTags.map((tag) => (
-                                  <span key={tag} className="ag-vault-chip" title={tag}>
-                                    {tag}
+                                  <span
+                                    key={tag || "untagged"}
+                                    className="ag-vault-chip"
+                                    title={tag || "Untagged"}
+                                  >
+                                    {tag || "Untagged"}
                                   </span>
                                 ))}
                               </div>
+                            ) : accessIsAll ? null : (
+                              <p className="ag-vault-none">
+                                No tags granted, so this agent cannot read any credential yet.
+                              </p>
                             )}
                             <div className="ag-vault-actions">
                               <button

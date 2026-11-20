@@ -85,11 +85,28 @@ function normalizeTags(raw: string[] | undefined): string[] {
   return out;
 }
 
-/** True when at least one item tag is granted. Empty grants never match. */
+/**
+ * The empty tag is a real grant, not a blank: it authorises the credentials that
+ * carry NO tags. Nothing else can reach them, because intersection with an
+ * empty tag list is always empty.
+ */
+const UNTAGGED_GRANT = "";
+
+/**
+ * True when an item's tags meet the agent's allowlist.
+ *
+ * - a TAGGED item matches when any of its tags is granted
+ * - an UNTAGGED item matches only when the empty-tag grant is held
+ * - an empty allowlist matches nothing on its own (callers deny outright)
+ */
 function tagsIntersect(itemTags: string[], grantedTags: string[]): boolean {
-  if (!itemTags.length || !grantedTags.length) return false;
-  const granted = new Set(grantedTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
-  return itemTags.some((tag) => granted.has(tag.trim().toLowerCase()));
+  const granted = new Set(grantedTags.map((tag) => tag.trim().toLowerCase()));
+  // A blank tag is not a tag. Strip them BEFORE matching, otherwise an item
+  // carrying " " alongside real tags would answer to the untagged grant — an
+  // item is untagged only when nothing meaningful is left.
+  const item = itemTags.map((tag) => tag.trim().toLowerCase()).filter(Boolean);
+  if (!item.length) return granted.has(UNTAGGED_GRANT);
+  return item.some((tag) => granted.has(tag));
 }
 
 const tagListSchema = z.array(z.string().max(200)).max(200);
@@ -538,16 +555,43 @@ async function grantedTags(agentId: string): Promise<string[]> {
   return rows.map((row) => row.tag);
 }
 
+/**
+ * One agent's vault access, both halves of it: the explicit mode and the tag
+ * allowlist. `all` ignores the allowlist entirely — that is the whole point of
+ * the mode, so every caller must branch on `mode` before consulting `tags`.
+ */
+type VaultAccess = { mode: "tags" | "all"; tags: string[] };
+
+async function vaultAccessFor(agentId: string): Promise<VaultAccess> {
+  const [row] = await db
+    .select({ access: agents.vaultAccess })
+    .from(agents)
+    .where(eq(agents.id, agentId));
+  return {
+    mode: row?.access === "all" ? "all" : "tags",
+    tags: await grantedTags(agentId),
+  };
+}
+
+/** True when a specific item is readable by this access grant. */
+function canReadItem(itemTags: string[], access: VaultAccess): boolean {
+  return access.mode === "all" || tagsIntersect(itemTags, access.tags);
+}
+
 export const agentVaultRoutes = new Hono<AppEnv>();
 
 agentVaultRoutes.get("/vault", requireAgentScope("vault", "read"), async (c) => {
   const agent = c.get("agent");
-  const tags = await grantedTags(agent.id);
-  // Deny by default: no grants, nothing to list.
-  if (!tags.length) return c.json({ items: [] });
+  const access = await vaultAccessFor(agent.id);
+  // Deny by default: tag mode with no grants means nothing to list. An `all`
+  // agent is never filtered by tags, so it skips the denial entirely.
+  if (access.mode === "tags" && !access.tags.length) return c.json({ items: [] });
 
   const rows = await db.select().from(vaultItems).orderBy(desc(vaultItems.updatedAt));
-  const visible = rows.filter((row) => tagsIntersect(row.tags ?? [], tags));
+  const visible =
+    access.mode === "all"
+      ? rows
+      : rows.filter((row) => tagsIntersect(row.tags ?? [], access.tags));
   return c.json({
     items: visible.map((item) => ({
       id: item.id,
@@ -642,11 +686,13 @@ agentVaultRoutes.post("/vault/generate", requireAgentScope("vault", "read"), asy
   }
   const body = parsed.data;
 
-  const granted = new Set(
-    (await grantedTags(agent.id)).map((tag) => tag.trim().toLowerCase()).filter(Boolean)
-  );
+  const access = await vaultAccessFor(agent.id);
+  // An `all` agent may tag a generated credential with anything, including a tag
+  // invented on the spot. A tag-scoped agent may only reuse what it was granted.
+  const granted = new Set(access.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean));
   const tags = normalizeTags(body.tags);
-  if (!tags.length || tags.some((tag) => !granted.has(tag.toLowerCase()))) {
+  const tagAllowed = access.mode === "all" || tags.every((tag) => granted.has(tag.toLowerCase()));
+  if (!tags.length || !tagAllowed) {
     return c.json(
       {
         error: "tag_not_granted",
@@ -701,12 +747,12 @@ agentVaultRoutes.post("/vault/generate", requireAgentScope("vault", "read"), asy
 agentVaultRoutes.post("/vault/:id/reveal", requireAgentScope("vault", "read"), async (c) => {
   const agent = c.get("agent");
   const id = c.req.param("id");
-  const tags = await grantedTags(agent.id);
+  const access = await vaultAccessFor(agent.id);
 
   const [item] = await db.select().from(vaultItems).where(eq(vaultItems.id, id));
   // Unknown id and un-granted item are indistinguishable: 404 both ways so the
   // response never leaks which ids exist.
-  if (!item || !tagsIntersect(item.tags ?? [], tags)) {
+  if (!item || !canReadItem(item.tags ?? [], access)) {
     return c.json({ error: "not_found", message: "No credential with that id." }, 404);
   }
 

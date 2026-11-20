@@ -34,21 +34,34 @@ const putScopesSchema = z.object({
 /**
  * Vault grants are tags, not ids: replace the whole allowlist in one call. Any
  * tag string is accepted — a grant may name a tag that no item carries yet.
+ *
+ * `access` is optional so an older client that only sends `tags` keeps working
+ * and means `tags` (never a silent widening to `all`).
  */
 const putVaultGrantsSchema = z.object({
   tags: z.array(z.string().max(200)).max(200),
+  access: z.enum(["tags", "all"]).optional(),
 });
 
 const MAX_GRANT_TAGS = 30;
 const MAX_GRANT_TAG_LENGTH = 40;
 
-/** Trim, dedupe (case-insensitive), cap length and count. Order preserved. */
+/**
+ * Trim, dedupe (case-insensitive), cap length and count. Order preserved.
+ *
+ * The EMPTY tag is meaningful and survives normalisation: it is the grant that
+ * authorises credentials carrying no tags at all. Only an exactly-empty string
+ * counts as that marker — whitespace-only input is still discarded, so junk in
+ * the payload cannot silently widen an agent to every untagged credential.
+ */
 function normalizeGrantTags(raw: string[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const value of raw) {
-    const tag = value.trim().slice(0, MAX_GRANT_TAG_LENGTH).trim();
-    if (!tag) continue;
+    const untagged = value === "";
+    if (!untagged && !value.trim()) continue;
+    const tag = untagged ? "" : value.trim().slice(0, MAX_GRANT_TAG_LENGTH).trim();
+    if (!untagged && !tag) continue;
     const key = tag.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -517,7 +530,10 @@ agentAdminRoutes.put("/agents/:id/scopes", async (c) => {
 
 agentAdminRoutes.get("/agents/:id/vault-grants", async (c) => {
   const id = c.req.param("id");
-  const [agent] = await db.select({ id: agents.id }).from(agents).where(eq(agents.id, id));
+  const [agent] = await db
+    .select({ id: agents.id, access: agents.vaultAccess })
+    .from(agents)
+    .where(eq(agents.id, id));
   if (!agent) {
     return c.json({ error: "not_found", message: "No agent with that id." }, 404);
   }
@@ -526,7 +542,8 @@ agentAdminRoutes.get("/agents/:id/vault-grants", async (c) => {
     .from(vaultGrants)
     .where(eq(vaultGrants.agentId, id))
     .orderBy(vaultGrants.tag);
-  return c.json({ tags: rows.map((row) => row.tag) });
+  // The empty tag sorts first, which is exactly where the picker shows it.
+  return c.json({ tags: rows.map((row) => row.tag), access: agent.access });
 });
 
 agentAdminRoutes.put("/agents/:id/vault-grants", async (c) => {
@@ -548,18 +565,24 @@ agentAdminRoutes.put("/agents/:id/vault-grants", async (c) => {
   }
 
   const tags = normalizeGrantTags(parsed.data.tags);
+  const access = parsed.data.access ?? "tags";
   await db.delete(vaultGrants).where(eq(vaultGrants.agentId, id));
   if (tags.length) {
     await db.insert(vaultGrants).values(tags.map((tag) => ({ agentId: id, tag })));
   }
+  // Mode is independent of the allowlist: switching to `all` keeps the rows
+  // underneath, so switching back restores the previous selection.
+  await db.update(agents).set({ vaultAccess: access }).where(eq(agents.id, id));
 
   logAgentAction(
     c,
     "scope_change",
-    tags.length
-      ? `agent "${agent.name}" vault tags: ${tags.join(", ")}`
-      : `agent "${agent.name}" vault tags cleared`
+    access === "all"
+      ? `agent "${agent.name}" vault access: all credentials`
+      : tags.length
+        ? `agent "${agent.name}" vault tags: ${tags.map((tag) => tag || "(untagged)").join(", ")}`
+        : `agent "${agent.name}" vault tags cleared`
   );
 
-  return c.json({ tags });
+  return c.json({ tags, access });
 });
