@@ -12,6 +12,9 @@ access + kanban + activity log) and the app shell (login, agents, kanban, cockpi
 ## Run it
 
 ```bash
+# 0. configure (one-time)
+cp .env.example .env   # then edit the values
+
 # 1. database (reads POSTGRES_PASSWORD from .env)
 npm run db:up
 
@@ -130,3 +133,17 @@ The app must be correct with N tabs open at once. Audited behavior and decisions
 - Revoke deactivates the agent (`active=false`) and keeps history; no un-revoke yet.
 - `.env` holds all secrets and is gitignored. DATABASE_URL:
   `postgres://crescent@127.0.0.1:5437/crescent` (password in `.env`).
+
+
+## License
+
+Copyright (C) 2026 Sky Linking Limited.
+
+Licensed under the GNU Affero General Public License, version 3 or any later
+version (SPDX: `AGPL-3.0-or-later`) — see [`LICENSE`](LICENSE).
+
+You are free to use, study, modify and self-host this software under those
+terms. If you modify it and let other people interact with it remotely over
+a network, you must offer them the corresponding source of your version
+(AGPL v3 §13). Commercial licensing (freedom from copyleft) is available
+from Sky Linking Limited.
