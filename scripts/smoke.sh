@@ -67,6 +67,7 @@ expect_status "$CODE" 200
 
 step "1. register user (single-user app, fresh email each run)"
 USED_EXISTING="no"
+PG_CONTAINER="${SMOKE_PG_CONTAINER:-crescent-postgres}"
 LOGIN_EMAIL="$EMAIL"
 LOGIN_PASSWORD="$PASSWORD"
 CODE=$(req POST /api/user/register "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}")
@@ -81,10 +82,10 @@ else
     echo "PASS register closed as expected on rerun (already_registered)"
     PASS_COUNT=$((PASS_COUNT + 1))
     USED_EXISTING="yes"
-    LOGIN_EMAIL=$(docker exec crescent-postgres psql -U crescent -d crescent -tAc \
+    LOGIN_EMAIL=$(docker exec "$PG_CONTAINER" psql -U crescent -d crescent -tAc \
       "SELECT email FROM users ORDER BY created_at LIMIT 1" | head -n 1 | tr -d '[:space:]')
     if [ -z "$LOGIN_EMAIL" ]; then
-      echo "FAIL could not read the existing user's email from postgres (docker exec crescent-postgres psql)."
+      echo "FAIL could not read the existing user's email from postgres (docker exec $PG_CONTAINER psql)."
       echo "Is the crescent-postgres container running?"
       printf '\n=== RESULT: %d passed, %d failed ===\n' "$PASS_COUNT" "$((FAIL_COUNT + 1))"
       rm -rf "$WORKDIR"
@@ -174,15 +175,15 @@ CARD_ID=$(jsonval "$WORKDIR/last.json" card.id)
 CARD_COL=$(jsonval "$WORKDIR/last.json" card.column)
 echo "card id: $CARD_ID (column=$CARD_COL)"
 
-step "9. agent moves card inbox -> doing"
-CODE=$(req_agent PATCH "/api/agent/cards/$CARD_ID/move" "$TOKEN" '{"column":"doing","position":1}')
+step "9. agent moves card inbox -> active"
+CODE=$(req_agent PATCH "/api/agent/cards/$CARD_ID/move" "$TOKEN" '{"column":"active","position":1}')
 expect_status "$CODE" 200
 CARD_COL=$(jsonval "$WORKDIR/last.json" card.column)
-if [ "$CARD_COL" = "doing" ]; then
-  echo "PASS card now in doing"
+if [ "$CARD_COL" = "active" ]; then
+  echo "PASS card now in active"
   PASS_COUNT=$((PASS_COUNT + 1))
 else
-  echo "FAIL card column is '$CARD_COL', expected doing"
+  echo "FAIL card column is '$CARD_COL', expected active"
   FAIL_COUNT=$((FAIL_COUNT + 1))
 fi
 

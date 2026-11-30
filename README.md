@@ -20,6 +20,7 @@ npm run db:up
 
 # 2. schema
 npm run db:push
+npm run db:sql      # additive SQL migrations (idempotent)
 
 # 3. API + web (two shells)
 npm run dev:server   # http://127.0.0.1:4300
@@ -85,7 +86,7 @@ actor labels on mobile. It has loading / empty (`No activity yet`) / error state
 
 `scripts/smoke.sh` runs: register → login (cookie) → create agent (token once) →
 create board → agent without scope gets `403 missing_scope` → grant scope → agent
-creates card → agent moves card to `doing` → revoke agent → agent gets `403
+creates card → agent moves card to `active` → revoke agent → agent gets `403
 agent_revoked` → user creates a board/card/event → an active test agent makes a scoped
 call → `GET /api/user/activity` is checked (window, user total, agent total, revoked
 agent excluded, non-empty per-day bucket) → `GET /api/user/cockpit` still works. It is
