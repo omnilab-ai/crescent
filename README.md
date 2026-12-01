@@ -128,7 +128,7 @@ The app must be correct with N tabs open at once. Audited behavior and decisions
 ## Notes / known gaps (Phase 1)
 
 - Single-user only; no password reset, no rate limiting.
-- Session tokens are stored plaintext in `sessions` ; agent
+- Session tokens are stored plaintext in `sessions`; agent tokens are hashed.
   tokens are hashed.
 - Drag-and-drop moves a card to the end of the target column (no intra-column reorder).
 - Revoke deactivates the agent (`active=false`) and keeps history; no un-revoke yet.

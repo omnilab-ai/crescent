@@ -35,3 +35,6 @@ server/data/
 
 # user-dropped documents (never commit personal files)
 documents/
+
+# agent session plans (local only)
+.hermes/
